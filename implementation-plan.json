@@ -1,5 +1,5 @@
 {
-  "plan_version": "1.5",
+  "plan_version": "1.6",
   "resolved_decisions": [
     {
       "id": "OQ-01",
@@ -342,6 +342,9 @@
         ],
         [
           "M4-09"
+        ],
+        [
+          "M4-10"
         ]
       ]
     },
@@ -2516,6 +2519,53 @@
         "Firewall del VPS: solo porte HTTP(S), listener BitTorrent e UDP necessarie",
         "Verificare che l'announce cessi alla fine delle sessioni",
         "Log di staging senza dati sensibili"
+      ]
+    },
+    {
+      "id": "M4-10",
+      "parent_id": "T0",
+      "milestone": "M4 - Percorso pochi seeder",
+      "executor": "agent",
+      "title": "Escalation al gateway VPS dal sito in produzione",
+      "description": "Nel report di diagnostica della revisione M4-09 (2026-11-24) l'unica sessione escalata (motivo `slow`, dopo 91 s) è finita `unavailable` con 5 upgrade WebSocket verso `/v1/tunnel` del VPS e 0 accettati (= MAX_VPS_ATTEMPTS: ogni tentativo è fallito prima o durante l'announce; un announce rifiutato darebbe 1 upgrade), 0 byte sul percorso VPS in tutte le sessioni, mentre `/peers` e `/metadata` sullo stesso VPS rispondevano. Trovare e correggere la causa (proxy inverso senza inoltro di `Upgrade`/`Connection`, `ALLOWED_ORIGINS` senza l'origine del sito, `PUBLIC_VPS_GATEWAY_URL`/`PUBLIC_SEEDERS_URL` errati, firewall, `TUNNEL_INBOUND_ADDR` assente) e rendere il guasto diagnosticabile senza DevTools: (1) uno script di smoke test `scripts/check-vps-tunnel.mjs` che, dato l'URL del gateway e l'origine del sito, esegue l'upgrade con `Origin` e `Sec-WebSocket-Protocol: magnet-tunnel.v1`, invia un frame `announce` per un info-hash casuale e riporta in chiaro l'esito di ogni passo (DNS/TCP/TLS, stato HTTP dell'upgrade, sottoprotocollo, stato dell'announce: ACTIVE o rifiutato e perché); (2) la diagnostica dell'engine distingue, per i tentativi verso il VPS, connessione non aperta / chiusa dopo l'apertura (con il close code) / announce rifiutato, e il report e il menu Diagnostica lo mostrano; (3) una sezione di troubleshooting in `docs/operations.md` (escalation `unavailable`). Indizio: `services/seeders/deploy/nginx-magnet-stream.conf` non inoltra `Upgrade`/`Connection` (docs/operations.md lo rimandava a M5-04) e ha `proxy_read_timeout 40s`: senza upgrade il servizio riceve un GET semplice e risponde 426 `websocket_required`. Aggiungere al vhost una `location /v1/tunnel` con upgrade e timeout adeguati ai tunnel (anticipando quella parte di M5-04) e verificarla con lo smoke test. Verifica del 2026-11-24 su produzione: `/v1/tunnel` risponde 404 come una rotta sconosciuta (anche senza upgrade, dove il codice attuale risponde 426) mentre `/metadata` (M3-09) esiste: il binario sul VPS è precedente a M4-01 e va ridistribuito. L'host è dietro il proxy di Cloudflare: `$remote_addr` in nginx è un IP di Cloudflare, quindi `X-Real-IP` (CLIENT_IP_HEADER) va ricavato da `CF-Connecting-IP` (real_ip con gli intervalli di Cloudflare) o i limiti per IP diventano condivisi tra tutti i client; documentarlo in `docs/operations.md` e nel vhost.",
+      "depends_on": [
+        "M4-09"
+      ],
+      "parallel_with": [
+        "M5-01",
+        "M5-02",
+        "M5-03"
+      ],
+      "blocked_by_open_questions": [],
+      "out_of_scope": [
+        "Cambiare le regole di escalation (escalation.ts) o i limiti del gateway",
+        "Eseguire git commit, push o deploy (la correzione della configurazione del VPS e dei vars di deploy la applica l'umano)"
+      ],
+      "acceptance_criteria": [
+        "Causa identificata e documentata; la configurazione corretta è descritta in `docs/operations.md`",
+        "`node scripts/check-vps-tunnel.mjs` contro lo stack locale (`startVpsGateway`) termina con exit 0 e contro un gateway con origine non ammessa, proxy senza upgrade o inbound spento termina con exit 1 e un messaggio che nomina la causa",
+        "Il report di diagnostica distingue i tre esiti dei tentativi verso il VPS, senza indirizzi, URL completi o info-hash",
+        "Verifica umana in produzione: una sessione escalata termina `joined` e il report mostra byte sul percorso VPS > 0",
+        "`npm run verify` termina con exit 0 e `npm run e2e` resta verde",
+        "Nessun commit o push eseguito: le modifiche restano nel working tree per la revisione umana"
+      ],
+      "automated_tests": [
+        {
+          "type": "unit",
+          "covers": "Classificazione degli esiti dei tentativi VPS nell'engine e nel report"
+        },
+        {
+          "type": "integration",
+          "covers": "Smoke test contro il gateway VPS locale: esito positivo, origine rifiutata, inbound spento"
+        }
+      ],
+      "functional_test": [
+        "1. `node scripts/check-vps-tunnel.mjs --gateway https://<vps> --origin https://<sito>` → tutti i passi ok",
+        "2. Sessione reale su un torrent lento o con pochi seeder: escalation `joined`, byte VPS > 0 nel menu Diagnostica"
+      ],
+      "security": [
+        "Lo script non stampa segreti né indirizzi di peer; l'info-hash dell'announce è casuale e l'announce viene ritirato subito",
+        "Nessun segreto in codice, fixture o config versionati: solo variabili d'ambiente / secret store"
       ]
     },
     {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { EngineSnapshot } from "$lib/torrent/engine";
 import type { SessionDiag } from "$lib/torrent/session-protocol";
-import { RecoveryRecorder, SessionRecorder } from "./recorder";
+import { RecoveryRecorder, SessionRecorder, lastEscalationOf } from "./recorder";
 import { newRecovery, newSession } from "./records";
 import { quantile, MS_BOUNDS } from "./stats";
 
@@ -204,7 +204,7 @@ function diag(over: Partial<SessionDiag> = {}): SessionDiag {
 		untestedHighWater: 3,
 		scout: { state: "done", streams: 1, peers: 40, alive: 5, seeds: 2, dead: 30, unknown: 5, rejected: 1, info: "accepted", firstPeerMs: 300 },
 		upload: { enabled: true, bytes: 0, unchoked: 0, messages: 0 },
-		escalation: { state: "idle", reason: null, afterMs: null, upgrades: 0, accepted: 0 },
+		escalation: { state: "idle", reason: null, afterMs: null, upgrades: 0, accepted: 0, attempts: { notOpened: {}, closed: {}, refused: {} } },
 		paths: { cloudflare: { downloaded: 0, uploaded: 0, connections: 0 }, vps: { downloaded: 0, uploaded: 0, connections: 0 } },
 		...over,
 	};
@@ -227,8 +227,10 @@ describe("SessionRecorder", () => {
 		recorder.update(diag({ upload: { enabled: true, bytes: 131_072, unchoked: 1, messages: 2 } }));
 		recorder.update(diag({ paths: { cloudflare: { downloaded: 1_000, uploaded: 10, connections: 2 }, vps: { downloaded: 3_000, uploaded: 0, connections: 1 } } }));
 		recorder.update(diag({ paths: { cloudflare: { downloaded: 2_000, uploaded: 5, connections: 1 }, vps: { downloaded: 0, uploaded: 0, connections: 0 } } }));
-		recorder.update(diag({ escalation: { state: "joined", reason: "few_peers", afterMs: 90_500, upgrades: 1, accepted: 2 } }));
-		recorder.update(diag({ escalation: { state: "unavailable", reason: "few_peers", afterMs: 90_500, upgrades: 1, accepted: 1 } }));
+		recorder.update(diag({ escalation: { state: "joined", reason: "few_peers", afterMs: 90_500, upgrades: 1, accepted: 2, attempts: { notOpened: { error: 2 }, closed: {}, refused: {} } } }));
+		recorder.update(
+			diag({ escalation: { state: "unavailable", reason: "few_peers", afterMs: 90_500, upgrades: 1, accepted: 1, attempts: { notOpened: { error: 1 }, closed: { "4002": 1 }, refused: { unsupported: 1 } } } }),
+		);
 		now = 7_500;
 		recorder.listed("vps");
 		expect(record).toMatchObject({ lookup: "listed", lookupMs: 7_500, retries: 1, metadata: { source: "vps", ms: 900 } });
@@ -236,7 +238,15 @@ describe("SessionRecorder", () => {
 		expect(record.tunnel.dials.untried).toEqual({ attempted: 6, succeeded: 1, failed: { refused: 2, timeout: 3 } });
 		expect(record.scout).toMatchObject({ alive: 5, dead: 30, info: "accepted" });
 		expect(record.tunnel.upload).toEqual({ enabled: true, bytes: 131_072, unchoked: 2, messages: 2 });
-		expect(record.tunnel.escalation).toEqual({ state: "unavailable", reason: "few_peers", afterMs: 90_500, upgrades: 1, accepted: 2 });
+		// Failed VPS attempts (M4-10): running totals, the most seen per cause.
+		expect(record.tunnel.escalation).toEqual({
+			state: "unavailable",
+			reason: "few_peers",
+			afterMs: 90_500,
+			upgrades: 1,
+			accepted: 2,
+			attempts: { notOpened: { error: 2 }, closed: { "4002": 1 }, refused: { unsupported: 1 } },
+		});
 		// Bytes by path: running totals, the most seen.
 		expect(record.tunnel.paths).toEqual({ cloudflare: { downloaded: 2_000, uploaded: 10, connections: 2 }, vps: { downloaded: 3_000, uploaded: 0, connections: 1 } });
 		recorder.end();
@@ -244,6 +254,25 @@ describe("SessionRecorder", () => {
 		expect(record.tunnel.connected).toBe(4);
 		expect(finished).toBe(1);
 		expect(changes).toBeGreaterThan(3);
+	});
+
+	it("reads the last escalation back from a record, old or forged (M4-10)", () => {
+		const s = newSession();
+		// Never escalated: nothing to show.
+		expect(lastEscalationOf(s)).toBeNull();
+		s.tunnel.escalation = { state: "unavailable", reason: "slow", afterMs: 91_000, upgrades: 5, accepted: 0, attempts: { notOpened: { error: 5 }, closed: {}, refused: {} } };
+		expect(lastEscalationOf(s)).toEqual({ state: "unavailable", reason: "slow", upgrades: 5, accepted: 0, attempts: { notOpened: { error: 5 }, closed: {}, refused: {} } });
+		// A record from before M4-10 (no attempts) stays readable.
+		delete s.tunnel.escalation.attempts;
+		expect(lastEscalationOf(s)?.attempts).toEqual({ notOpened: {}, closed: {}, refused: {} });
+		// A forged one (IndexedDB is the page's to edit) shows no address.
+		s.tunnel.escalation.attempts = { notOpened: { "198.51.100.7": 1 }, closed: {}, refused: {} };
+		expect(lastEscalationOf(s)?.attempts).toEqual({ notOpened: {}, closed: {}, refused: {} });
+		(s.tunnel.escalation as unknown as Record<string, unknown>).state = "pwned";
+		expect(lastEscalationOf(s)).toBeNull();
+		// Records from before M4-06 have no escalation at all.
+		delete s.tunnel.escalation;
+		expect(lastEscalationOf(s)).toBeNull();
 	});
 
 	it("marks a session closed while looking as left", () => {

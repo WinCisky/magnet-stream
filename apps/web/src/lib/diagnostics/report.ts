@@ -6,7 +6,16 @@ import type { Environment } from "./env";
 import { measurementRow, phaseMetrics } from "./phase";
 import type { Milestone, PlaybackRecord, RecoveryRecord, SessionRecord, Timed, VisitRecord } from "./records";
 import { MS_BOUNDS, RATE_BOUNDS, add, bump, hist, merge, mergeCounts, quantile, type Counts, type Hist } from "./stats";
-import { GATEWAY_PATHS, emptyPaths, type GatewayPathName, type PathDiag } from "$lib/torrent/session-protocol";
+import {
+	GATEWAY_PATHS,
+	VPS_ATTEMPT_OUTCOMES,
+	emptyPaths,
+	emptyVpsAttempts,
+	parseVpsAttempts,
+	type GatewayPathName,
+	type PathDiag,
+	type VpsAttemptsDiag,
+} from "$lib/torrent/session-protocol";
 
 export type Status = "good" | "fair" | "poor" | "no data";
 
@@ -210,6 +219,8 @@ function tunnel(sessions: SessionRecord[]): PartHealth {
 	for (const c of Object.values(byClass)) mergeCounts(allFailed, c.failed);
 	const top = topKey(allFailed);
 	const paths = pathTotals(used);
+	const attempts = attemptTotals(used);
+	const hint = attemptsHint(attempts);
 	const share = (k: string) => {
 		const c = byClass[k];
 		return c.attempted ? `${pct(c.succeeded / c.attempted)} (${c.succeeded}/${c.attempted})` : "none";
@@ -226,7 +237,8 @@ function tunnel(sessions: SessionRecord[]): PartHealth {
 			(unchokeP50 !== null ? `; first unchoke within ${sec(unchokeP50)} for half, ${sec(unchokeP90)} for 90%` : "; never unchoked") +
 			`; median peers connected ${median(used.map((s) => s.tunnel.connected))}, delivering ${median(used.map((s) => s.tunnel.delivering))}` +
 			(top ? `; most common dial failure: ${top}` : "") +
-			`; received ${mbOf(paths.cloudflare.downloaded)} MB through Cloudflare, ${mbOf(paths.vps.downloaded)} MB through the VPS`,
+			`; received ${mbOf(paths.cloudflare.downloaded)} MB through Cloudflare, ${mbOf(paths.vps.downloaded)} MB through the VPS` +
+			attemptsSummary(attempts),
 		details: {
 			sessions: used.length,
 			reachedShare: round(reached),
@@ -257,6 +269,16 @@ function tunnel(sessions: SessionRecord[]): PartHealth {
 				unavailable: used.filter((s) => s.tunnel.escalation?.state === "unavailable").length,
 				inboundPeers: sum(used, (s) => s.tunnel.escalation?.accepted ?? 0),
 				medianAfterMs: median(used.flatMap((s) => (s.tunnel.escalation?.afterMs != null ? [s.tunnel.escalation.afterMs] : []))),
+				// Failed attempts on the VPS gateway (M4-10), summed: WebSockets that never
+				// opened (by cause), that closed after opening (by close code), announces
+				// refused (by status). Records from before M4-10 count nothing.
+				failedAttempts: {
+					notOpened: total(attempts.notOpened),
+					closed: total(attempts.closed),
+					refused: total(attempts.refused),
+					byCause: attempts,
+				},
+				...(hint ? { hint } : {}),
 			},
 			// Bytes by the gateway that carried them (M4-08): totals, and sessions with any byte on each.
 			paths: {
@@ -266,6 +288,52 @@ function tunnel(sessions: SessionRecord[]): PartHealth {
 			},
 		},
 	};
+}
+
+/** Failed VPS attempts by outcome and cause, summed over sessions (each record checked: it comes from IndexedDB). */
+function attemptTotals(sessions: SessionRecord[]): VpsAttemptsDiag {
+	const out = emptyVpsAttempts();
+	for (const s of sessions) {
+		const a = s.tunnel.escalation?.attempts === undefined ? null : parseVpsAttempts(s.tunnel.escalation.attempts);
+		if (!a) continue;
+		for (const outcome of VPS_ATTEMPT_OUTCOMES) bumpAll(out[outcome], a[outcome]);
+	}
+	return out;
+}
+
+function bumpAll(into: Counts, from: Record<string, number>): void {
+	for (const [k, v] of Object.entries(from)) {
+		if (into[k] === undefined && Object.keys(into).length >= 16) continue;
+		into[k] = (into[k] ?? 0) + v;
+	}
+}
+
+function total(counts: Record<string, number>): number {
+	return Object.values(counts).reduce((a, b) => a + b, 0);
+}
+
+const causes = (counts: Record<string, number>) =>
+	Object.entries(counts)
+		.sort((a, b) => b[1] - a[1])
+		.map(([k, v]) => `${k} ${v}`)
+		.join(", ");
+
+function attemptsSummary(a: VpsAttemptsDiag): string {
+	const parts: string[] = [];
+	if (total(a.notOpened)) parts.push(`${total(a.notOpened)} never opened (${causes(a.notOpened)})`);
+	if (total(a.closed)) parts.push(`${total(a.closed)} closed after opening (${causes(a.closed)})`);
+	if (total(a.refused)) parts.push(`${total(a.refused)} announces refused (${causes(a.refused)})`);
+	return parts.length ? `; VPS gateway attempts failed: ${parts.join(", ")}` : "";
+}
+
+/** What to look at first (docs/operations.md › Escalation `unavailable`). */
+function attemptsHint(a: VpsAttemptsDiag): string | null {
+	if (total(a.notOpened) > 0)
+		return "WebSockets to the VPS gateway never opened: run scripts/check-vps-tunnel.mjs against it (404: binary older than M4-01; 426: nginx does not forward the upgrade; 403: origin not in ALLOWED_ORIGINS)";
+	if (a.refused.unsupported) return "the VPS gateway takes no inbound peers: TUNNEL_INBOUND_ADDR is unset or clashes with DHT_PORT";
+	if (a.refused.limit_reached) return "the VPS gateway's announce limits were reached (TUNNEL_ANNOUNCES_*)";
+	if (total(a.closed) > 0) return "WebSockets to the VPS gateway closed after opening: check its logs (tunnel.session_end) and nginx's timeouts on /v1/tunnel";
+	return null;
 }
 
 function pathConnections(s: SessionRecord): number {

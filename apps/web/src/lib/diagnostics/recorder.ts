@@ -8,7 +8,21 @@
 import type { EngineObserver, EngineSnapshot } from "$lib/torrent/engine";
 import type { FileRange, Metainfo } from "@magnet-stream/engine/metainfo";
 import type { LookupFailure, LookupProgress } from "$lib/torrent/lookup-wait";
-import { GATEWAY_PATHS, emptyPaths, type MetadataOrigin, type PathsDiag, type SessionDiag } from "$lib/torrent/session-protocol";
+import {
+	ESCALATION_REASONS,
+	ESCALATION_STATES,
+	GATEWAY_PATHS,
+	VPS_ATTEMPT_OUTCOMES,
+	emptyPaths,
+	emptyVpsAttempts,
+	parseVpsAttempts,
+	type EscalationReasonName,
+	type EscalationStateName,
+	type MetadataOrigin,
+	type PathsDiag,
+	type SessionDiag,
+	type VpsAttemptsDiag,
+} from "$lib/torrent/session-protocol";
 import type { PlayerEvent } from "$lib/player/player";
 import { allVisits, clearVisits, countVisits, pruneVisits, putVisit } from "./db";
 import { detectEnvironment } from "./env";
@@ -232,6 +246,24 @@ export class Diagnostics {
 		return last?.tunnel.paths ? { cloudflare: { ...last.tunnel.paths.cloudflare }, vps: { ...last.tunnel.paths.vps } } : null;
 	}
 
+	/**
+	 * The escalation of the latest torrent session that escalated (M4-10;
+	 * null: none recorded): its state and its failed attempts on the VPS
+	 * gateway, read back from IndexedDB and checked.
+	 */
+	async lastEscalation(): Promise<LastEscalation | null> {
+		await this.flush();
+		let visits = await allVisits().catch(() => [] as VisitRecord[]);
+		const current = this.visit;
+		if (current && this.active) visits = [...visits.filter((v) => v.id !== current.id), current];
+		const sessions = visits.flatMap((v) => v.sessions ?? []).sort((a, b) => a.startedAt - b.startedAt);
+		for (const s of sessions.reverse()) {
+			const e = lastEscalationOf(s);
+			if (e) return e;
+		}
+		return null;
+	}
+
 	async clear(): Promise<void> {
 		await clearVisits().catch(() => {});
 		if (this.visit) this.visit = newVisit(this.visit.env, BUILD);
@@ -274,6 +306,30 @@ export class Diagnostics {
 		const data = new TextEncoder().encode(`${this.ids().salt}:${infoHash.toLowerCase()}`);
 		return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", data))).slice(0, 12);
 	}
+}
+
+/** The escalation of one session, for the Diagnostics menu (M4-10). */
+export interface LastEscalation {
+	state: EscalationStateName;
+	reason: EscalationReasonName | null;
+	/** WebSockets opened to the VPS gateway. */
+	upgrades: number;
+	/** Inbound peers it handed over. */
+	accepted: number;
+	/** Failed attempts by outcome (empty in records from before M4-10). */
+	attempts: VpsAttemptsDiag;
+}
+
+/** A session's escalation, if it escalated, checked field by field (records come from IndexedDB). */
+export function lastEscalationOf(s: SessionRecord): LastEscalation | null {
+	const e = s?.tunnel?.escalation as Record<string, unknown> | undefined;
+	if (!e || typeof e !== "object") return null;
+	const state = ESCALATION_STATES.find((x) => x === e.state);
+	const reason = ESCALATION_REASONS.find((x) => x === e.reason) ?? null;
+	const upgrades = Number.isSafeInteger(e.upgrades) && (e.upgrades as number) >= 0 ? (e.upgrades as number) : 0;
+	const accepted = Number.isSafeInteger(e.accepted) && (e.accepted as number) >= 0 ? (e.accepted as number) : 0;
+	if (!state || (reason === null && upgrades === 0)) return null;
+	return { state, reason, upgrades, accepted, attempts: parseVpsAttempts(e.attempts) ?? emptyVpsAttempts() };
 }
 
 /**
@@ -580,6 +636,7 @@ export class SessionRecorder {
 			afterMs: e.afterMs ?? kept?.afterMs ?? null,
 			upgrades: Math.max(kept?.upgrades ?? 0, e.upgrades),
 			accepted: Math.max(kept?.accepted ?? 0, e.accepted),
+			attempts: mergeAttempts(kept?.attempts, e.attempts),
 		};
 		// Running totals: the most seen, so a late update never lowers them.
 		const paths = (t.paths ??= emptyPaths());
@@ -603,6 +660,23 @@ export class SessionRecorder {
 		this.changed();
 		this.finished();
 	}
+}
+
+/**
+ * Failed VPS attempts (M4-10): the engine's running totals, so the most
+ * seen per key (a late update never lowers them).
+ */
+function mergeAttempts(kept: VpsAttemptsDiag | undefined, next: VpsAttemptsDiag | undefined): VpsAttemptsDiag {
+	const out = parseVpsAttempts(kept) ?? emptyVpsAttempts();
+	const add = parseVpsAttempts(next);
+	if (!add) return out;
+	for (const outcome of VPS_ATTEMPT_OUTCOMES) {
+		for (const [k, v] of Object.entries(add[outcome])) {
+			if (out[outcome][k] === undefined && Object.keys(out[outcome]).length >= 16) continue;
+			out[outcome][k] = Math.max(out[outcome][k] ?? 0, v);
+		}
+	}
+	return out;
 }
 
 function copyDials(d: SessionDiag["dials"]["scout"]): SessionDiag["dials"]["scout"] {

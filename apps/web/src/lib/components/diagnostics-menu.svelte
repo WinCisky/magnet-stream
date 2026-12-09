@@ -5,7 +5,7 @@
 	import TrashIcon from "@lucide/svelte/icons/trash";
 	import { Button } from "$lib/components/ui/button/index.js";
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
-	import { diagnostics } from "$lib/diagnostics/recorder";
+	import { diagnostics, type LastEscalation } from "$lib/diagnostics/recorder";
 	import type { PhaseMetrics } from "$lib/diagnostics/phase";
 	import type { PathsDiag } from "$lib/torrent/session-protocol";
 
@@ -14,6 +14,7 @@
 	let lastRow: string | null = $state(null);
 	let upload: { enabled: boolean; bytes: number; unchoked: number; messages: number } | null = $state(null);
 	let paths: PathsDiag | null = $state(null);
+	let escalation: LastEscalation | null = $state(null);
 	let copied = $state(false);
 	let busy = $state(false);
 	let error: string | null = $state(null);
@@ -28,7 +29,16 @@
 		lastRow = phase?.lastRow ?? null;
 		upload = await diagnostics.lastUpload().catch(() => null);
 		paths = await diagnostics.lastPaths().catch(() => null);
+		escalation = await diagnostics.lastEscalation().catch(() => null);
 	}
+
+	const total = (counts: Record<string, number>) => Object.values(counts).reduce((a, b) => a + b, 0);
+	/** "error ×5, timeout ×1": cause names and close codes only. */
+	const causes = (counts: Record<string, number>) =>
+		Object.entries(counts)
+			.sort((a, b) => b[1] - a[1])
+			.map(([k, v]) => `${k.replaceAll("_", " ")} ×${v}`)
+			.join(", ");
 
 	const mb = (bytes: number) => (bytes / 1e6).toFixed(1);
 
@@ -121,6 +131,27 @@
 					<span data-metric="path-cloudflare-mb" data-bytes={paths.cloudflare.downloaded}>{mb(paths.cloudflare.downloaded)} MB</span>
 					<span>Received through the VPS</span>
 					<span data-metric="path-vps-mb" data-bytes={paths.vps.downloaded}>{mb(paths.vps.downloaded)} MB</span>
+				</span>
+			{/if}
+			{#if escalation}
+				<span class="mt-1 font-medium">VPS relay (last escalated session)</span>
+				<span class="grid grid-cols-[1fr_auto] gap-x-3 tabular-nums" data-testid="escalation-metrics" data-state={escalation.state}>
+					<span>State</span>
+					<span data-metric="escalation-state">{escalation.state}</span>
+					<span>Connections opened to it</span>
+					<span data-metric="escalation-upgrades">{escalation.upgrades}</span>
+					<span>Never opened</span>
+					<span data-metric="vps-not-opened" data-count={total(escalation.attempts.notOpened)} class:text-destructive={total(escalation.attempts.notOpened) > 0}>
+						{total(escalation.attempts.notOpened) ? causes(escalation.attempts.notOpened) : "0"}
+					</span>
+					<span>Closed after opening</span>
+					<span data-metric="vps-closed" data-count={total(escalation.attempts.closed)} class:text-destructive={total(escalation.attempts.closed) > 0}>
+						{total(escalation.attempts.closed) ? causes(escalation.attempts.closed) : "0"}
+					</span>
+					<span>Announce refused</span>
+					<span data-metric="vps-refused" data-count={total(escalation.attempts.refused)} class:text-destructive={total(escalation.attempts.refused) > 0}>
+						{total(escalation.attempts.refused) ? causes(escalation.attempts.refused) : "0"}
+					</span>
 				</span>
 			{/if}
 			{#if error}

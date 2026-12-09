@@ -113,6 +113,54 @@ export interface EscalationDiag {
 	upgrades: number;
 	/** Inbound peers it handed over this session. */
 	accepted: number;
+	/**
+	 * The failed attempts on the VPS gateway, by outcome (M4-10). Required
+	 * from the worker; absent in records from before it.
+	 */
+	attempts?: VpsAttemptsDiag;
+}
+
+/** The outcomes a failed attempt on the VPS gateway can have (M4-10). */
+export const VPS_ATTEMPT_OUTCOMES = ["notOpened", "closed", "refused"] as const;
+export type VpsAttemptOutcomeName = (typeof VPS_ATTEMPT_OUTCOMES)[number];
+
+/**
+ * Failed attempts on the VPS gateway (counts by cause, M4-10):
+ * `notOpened` by why the WebSocket never opened (`error`, `timeout`,
+ * `subprotocol`), `closed` (opened, then closed) by WebSocket close code
+ * or `no_answer`, `refused` (the announce) by AnnounceStatus name.
+ */
+export type VpsAttemptsDiag = Record<VpsAttemptOutcomeName, Record<string, number>>;
+
+export function emptyVpsAttempts(): VpsAttemptsDiag {
+	return { notOpened: {}, closed: {}, refused: {} };
+}
+
+/** A cause name or a close code: lower-case letters, digits, `_` (never an address, nor `__proto__`). */
+const ATTEMPT_KEY = /^[a-z0-9][a-z0-9_]{0,31}$/;
+const MAX_ATTEMPT_KEYS = 16;
+
+/**
+ * Validate failed-attempt counts (from the worker or read back from
+ * IndexedDB): the three outcomes, each at most 16 keys of the shape above
+ * with non-negative integer counts. Anything else: null.
+ */
+export function parseVpsAttempts(value: unknown): VpsAttemptsDiag | null {
+	const a = record(value);
+	if (!a) return null;
+	const out = emptyVpsAttempts();
+	for (const outcome of VPS_ATTEMPT_OUTCOMES) {
+		const counts = record(a[outcome]);
+		if (!counts || Array.isArray(counts)) return null;
+		const entries = Object.entries(counts);
+		if (entries.length > MAX_ATTEMPT_KEYS) return null;
+		for (const [k, v] of entries) {
+			// (`constructor` fits the shape, but would read as inherited when merged.)
+			if (!ATTEMPT_KEY.test(k) || k in Object.prototype || !count(v)) return null;
+			out[outcome][k] = v as number;
+		}
+	}
+	return out;
 }
 
 /** The session on a thin swarm, for the page (no addresses). */
@@ -411,12 +459,15 @@ function parseEscalationDiag(value: unknown): EscalationDiag | null {
 	if (!ESCALATION_STATES.includes(e.state as EscalationStateName)) return null;
 	if (e.reason !== null && !ESCALATION_REASONS.includes(e.reason as EscalationReasonName)) return null;
 	if (!nullableCount(e.afterMs) || !count(e.upgrades) || !count(e.accepted)) return null;
+	const attempts = parseVpsAttempts(e.attempts);
+	if (!attempts) return null;
 	return {
 		state: e.state as EscalationStateName,
 		reason: e.reason as EscalationReasonName | null,
 		afterMs: e.afterMs as number | null,
 		upgrades: e.upgrades as number,
 		accepted: e.accepted as number,
+		attempts,
 	};
 }
 

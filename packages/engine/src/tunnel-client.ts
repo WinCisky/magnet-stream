@@ -124,6 +124,50 @@ export class TunnelOpenError extends Error {
 	}
 }
 
+/**
+ * Why the WebSocket to a gateway did not open (M4-10): `error` (the upgrade
+ * was refused, i.e. an HTTP status other than 101, or DNS, TCP or TLS
+ * failed: a page cannot tell which, `scripts/check-vps-tunnel.mjs` can),
+ * `timeout` (no answer in time), `subprotocol` (it opened without
+ * `magnet-tunnel.v1`).
+ */
+export type TunnelConnectFailure = "error" | "timeout" | "subprotocol";
+
+/** The WebSocket to the gateway never opened (TunnelClient.connect). */
+export class TunnelConnectError extends Error {
+	readonly kind: TunnelConnectFailure;
+	constructor(kind: TunnelConnectFailure, message: string) {
+		super(message);
+		this.name = "TunnelConnectError";
+		this.kind = kind;
+	}
+}
+
+/**
+ * The session's WebSocket ended. `code` is the WebSocket close code: the
+ * gateway's (docs/tunnel-protocol.md › Session lifetime: 4000 idle, 4001
+ * session timeout, 4002 shutdown, 1002 protocol error...), 1006 when it
+ * dropped without a close frame (an `error` event), 1005 when the close
+ * carried no code, 1002 when this client closed it on a protocol error,
+ * 1000 when this client closed it.
+ */
+export class TunnelSessionError extends Error {
+	readonly code: number;
+	constructor(code: number, message: string) {
+		super(message);
+		this.name = "TunnelSessionError";
+		this.code = code;
+	}
+}
+
+/** The gateway sent no `announced` for an `announce` in time. */
+export class TunnelAnnounceTimeoutError extends Error {
+	constructor() {
+		super("no answer to announce");
+		this.name = "TunnelAnnounceTimeoutError";
+	}
+}
+
 export class TunnelClosedError extends Error {
 	readonly reason: number;
 	constructor(reason: number) {
@@ -195,8 +239,9 @@ export class TunnelClient {
 		}
 		ws.binaryType = "arraybuffer";
 		ws.addEventListener("message", (e) => this.onMessage(e.data));
-		ws.addEventListener("close", (e) => this.end(new Error(`tunnel WebSocket closed (${e.code ?? "?"})`)));
-		ws.addEventListener("error", () => this.end(new Error("tunnel WebSocket error")));
+		ws.addEventListener("close", (e) => this.end(new TunnelSessionError(e.code ?? 1005, `tunnel WebSocket closed (${e.code ?? "?"})`)));
+		// An error event on an open WebSocket: it closes without a close frame (1006).
+		ws.addEventListener("error", () => this.end(new TunnelSessionError(1006, "tunnel WebSocket error")));
 	}
 
 	/** Open a WebSocket to `url` (…/v1/tunnel) and wait until it is ready. */
@@ -204,23 +249,29 @@ export class TunnelClient {
 		const factory: WebSocketFactory = options.factory ?? ((u, p) => new WebSocket(u, p) as unknown as WebSocketLike);
 		const ws = factory(url, SUBPROTOCOL);
 		return new Promise((resolve, reject) => {
+			let opened = false;
 			const timer = setTimeout(() => {
+				reject(new TunnelConnectError("timeout", "tunnel WebSocket did not open in time"));
 				ws.close();
-				reject(new Error("tunnel WebSocket did not open in time"));
 			}, options.timeoutMs ?? 10_000);
 			ws.addEventListener("open", () => {
+				opened = true;
 				clearTimeout(timer);
 				if (ws.protocol !== SUBPROTOCOL) {
 					ws.close(1002, "subprotocol");
-					reject(new Error(`gateway does not speak ${SUBPROTOCOL}`));
+					reject(new TunnelConnectError("subprotocol", `gateway does not speak ${SUBPROTOCOL}`));
 					return;
 				}
 				resolve(new TunnelClient(ws, options));
 			});
-			ws.addEventListener("error", () => {
+			const failed = () => {
+				if (opened) return;
 				clearTimeout(timer);
-				reject(new Error("tunnel WebSocket failed to open"));
-			});
+				reject(new TunnelConnectError("error", "tunnel WebSocket failed to open"));
+			};
+			ws.addEventListener("error", failed);
+			// A close before `open` (a refused upgrade) without an error event first.
+			ws.addEventListener("close", failed);
 		});
 	}
 
@@ -276,7 +327,7 @@ export class TunnelClient {
 				const list = this.announceWaits.get(key);
 				const i = list?.findIndex((w) => w.timer === timer) ?? -1;
 				if (list && i >= 0) list.splice(i, 1);
-				reject(new Error("no answer to announce"));
+				reject(new TunnelAnnounceTimeoutError());
 			}, request.timeoutMs ?? 10_000);
 			const list = this.announceWaits.get(key) ?? [];
 			list.push({ resolve, reject, timer });
@@ -476,12 +527,12 @@ export class TunnelClient {
 		try {
 			this.ws.close(1002, "protocol error");
 		} catch {}
-		this.end(error);
+		this.end(new TunnelSessionError(1002, error.message));
 	}
 
 	private end(error?: Error): void {
 		if (this.ended) return;
-		this.ended = error ?? new Error("tunnel closed");
+		this.ended = error ?? new TunnelSessionError(1000, "tunnel closed");
 		this.batcher?.cancel();
 		for (const p of this.pending.values()) {
 			clearTimeout(p.timer);

@@ -90,8 +90,44 @@ The same service is the fallback tunnel gateway (`GET /v1/tunnel`, M4-01):
 its `Origin` check reads the same `ALLOWED_ORIGINS`, and its limits are the
 `TUNNEL_*` variables of `magnet-stream.env.example` (Cloudflare's names and
 defaults). It runs as the dedicated unprivileged user of the systemd unit
-and needs no secret. Forwarding WebSocket upgrades through nginx is part of
-the production setup (M5-04).
+and needs no secret.
+
+**nginx in front of it** (`services/seeders/deploy/nginx-magnet-stream.conf`,
+M4-10). Two things the vhost must do, or escalation fails for every
+session:
+
+- **Forward WebSocket upgrades on `/v1/tunnel`.** `Upgrade` and
+  `Connection` are hop-by-hop headers: nginx drops them unless told
+  otherwise, and the service then gets a plain `GET` and answers **426**
+  `websocket_required`. The vhost's `location = /v1/tunnel` sets
+  `proxy_http_version 1.1`, `Upgrade $http_upgrade` and `Connection`
+  from a `map` (`$magnet_stream_connection_upgrade`, a name of its own so
+  it cannot clash with another vhost's), no buffering, and idle timeouts
+  of 600 s (`proxy_read_timeout`, `proxy_send_timeout`: nginx resets
+  them on traffic either way, so they only need to be well above the
+  page's 30 s ping and the service's 90 s idle timeout; the 2 h session cap
+  is the service's, `TUNNEL_SESSION_TIMEOUT_S`). The rest of the site
+  (`location /`) keeps `proxy_read_timeout 40s` for the 30 s `/peers`
+  stream.
+- **Take the client IP from `CF-Connecting-IP`.** The host is behind
+  Cloudflare's proxy, so nginx's `$remote_addr` is a Cloudflare address.
+  The service's per-IP limits (`/peers`, tunnel upgrades, sockets and
+  announces per IP) key on `X-Real-IP` (`CLIENT_IP_HEADER`); with
+  Cloudflare's address in it, all clients share one budget (30 upgrades a
+  minute, 4 announced info-hashes, 6 announce rounds a minute) and get 429
+  or `LIMIT_REACHED` as soon as a few are active. The vhost lists
+  Cloudflare's ranges in `set_real_ip_from` with `real_ip_header
+  CF-Connecting-IP` (ngx_http_realip_module, in the Debian/Ubuntu
+  packages), so `X-Real-IP $remote_addr` carries the real client; a request
+  from outside those ranges keeps its own address, so the header cannot be
+  forged by going around Cloudflare. Cloudflare's ranges change rarely:
+  refresh the list from <https://www.cloudflare.com/ips/> (`ips-v4`,
+  `ips-v6`) when they announce a change. Cloudflare must also have
+  WebSockets enabled for the zone (*Network › WebSockets*, on by default);
+  its idle timeout (100 s) is above the page's 30 s ping.
+
+After changing the vhost: `sudo nginx -t && sudo systemctl reload nginx`,
+then the smoke test (*Escalation `unavailable`* below).
 
 For swarms whose seeders sit behind NAT, a session may ask this gateway to
 announce itself and accept inbound peers (M4-02, docs/tunnel-protocol.md ›
@@ -179,8 +215,11 @@ objecting to BitTorrent traffic or peers block its ranges):
 
 1. Make sure the VPS gateway answers browsers: `ALLOWED_ORIGINS` in
    `/etc/magnet-stream/magnet-stream.env` contains the site's origin, and
-   nginx forwards WebSocket upgrades on `/v1/tunnel` (M5-04).
-   `curl -i https://<vps>/health` → `200`.
+   nginx forwards WebSocket upgrades on `/v1/tunnel` (the vhost's
+   `location = /v1/tunnel`, *VPS origin* above).
+   `curl -i https://<vps>/health` → `200`, and
+   `node scripts/check-vps-tunnel.mjs --gateway https://<vps> --origin https://<site>`
+   → every step `ok`.
 2. Set the environment variable `PUBLIC_DEFAULT_GATEWAY=vps` in the
    GitHub environment `production` (and `PUBLIC_VPS_GATEWAY_URL` if the
    tunnel endpoint is not on the `PUBLIC_SEEDERS_URL` host).
@@ -227,13 +266,155 @@ file list is being looked up.
 An invalid value fails `astro build` with `invalid gateway configuration:
 …`. The VPS needs `TUNNEL_INBOUND_ADDR` (see *VPS origin*); without it the
 announce is refused and the page shows that the relay could not join. The
-diagnostics report counts escalated sessions, by reason, and the inbound
-peers (`health.tunnel.details.escalation`).
+diagnostics report counts escalated sessions, by reason, the inbound
+peers and the failed attempts on the VPS gateway by outcome
+(`health.tunnel.details.escalation`; see *Escalation `unavailable`*).
 
 Locally, the "only NATed peers" scenario: `npm run stack -w tools/e2e -- --nat` prints a
 magnet and the `npm run dev -w apps/web` command with the variables (short
 thresholds); the page shows the escalation, the seed connects in through
 the VPS, and the notice that the swarm is slower than the video.
+
+## Escalation `unavailable`
+
+The page shows that the relay could not join, the Diagnostics menu's *VPS
+relay* lines are red, or an exported report has sessions with
+`health.tunnel.details.escalation.unavailable` > 0 and no bytes through the
+VPS (`paths.vps.downloaded` 0). The session tried the VPS gateway and gave
+up: after up to 5 WebSockets (`upgrades`, retried 5, 10, 20, 40 s apart) or
+at the first refused announce.
+
+### What happened on 2026-11-24 (M4-09 review, root cause)
+
+The only escalated session ended `unavailable` after 5 upgrades, 0
+accepted, 0 bytes through the VPS, while `/peers` and `/metadata` on the
+same host answered. Five upgrades is the retry limit, so no WebSocket ever
+got as far as an answered announce (a refused announce stops at one).
+Checked on production the same day: `GET /v1/tunnel` answered **404**, as
+for an unknown route, even without an upgrade (the current code answers
+426 there), while `/metadata` (M3-09) existed: **the binary on the VPS
+predates M4-01** and has no tunnel gateway. Behind it, two more faults
+would have failed the same way once the binary was current:
+
+1. **nginx did not forward the upgrade.** The vhost's single `location /`
+   had no `Upgrade`/`Connection` forwarding (it was left to M5-04) and
+   `proxy_read_timeout 40s`: every upgrade would reach the service as a
+   plain `GET` and get **426** `websocket_required` (verified with the old
+   vhost in front of a current binary). Fixed in the vhost: `location =
+   /v1/tunnel` (*VPS origin › nginx in front of it*).
+2. **The client IP was Cloudflare's.** `X-Real-IP $remote_addr` carried a
+   Cloudflare address: every client shared the per-IP limits. Fixed in the
+   vhost with `real_ip_header CF-Connecting-IP` for Cloudflare's ranges.
+
+A page cannot see why a WebSocket upgrade failed (the browser reports
+only an error and close code 1006), so the diagnostics now say which of
+three things happened, and a smoke test reproduces the escalation's first
+steps from a shell.
+
+### The smoke test
+
+From any machine with Node (no install; the repository checkout is
+enough):
+
+```sh
+node scripts/check-vps-tunnel.mjs --gateway https://<vps> --origin https://<site>
+# optional: also check the inbound port through the firewall, on the VPS's
+# own address (not a Cloudflare-proxied name), while the announce is active
+node scripts/check-vps-tunnel.mjs --gateway https://<vps> --origin https://<site> --inbound <vps-ip>:6883
+```
+
+`--gateway` is the site's `PUBLIC_VPS_GATEWAY_URL` (or `PUBLIC_SEEDERS_URL`
+when that is unset), `--origin` the `SITE_URL` origin. It runs DNS, TCP,
+TLS, the WebSocket upgrade of `/v1/tunnel` with that `Origin` and
+`Sec-WebSocket-Protocol: magnet-tunnel.v1`, checks the subprotocol, sends
+`announce` for a random info-hash (no tracker), `withdraw`s it at once and
+closes, one line per step; exit 0 only when all are `ok`, else 1 with the
+likely cause. It prints no resolved address and no info-hash. The announce
+is real: for a moment the gateway announces that random info-hash to its
+default trackers and the DHT (one announce round of the 6 per client IP per
+minute), then `stopped`.
+
+| Step fails with | Likely cause | Fix |
+|---|---|---|
+| DNS `ENOTFOUND` | wrong host in the URL | `PUBLIC_VPS_GATEWAY_URL` / `PUBLIC_SEEDERS_URL`, the DNS record |
+| TCP `ECONNREFUSED`, timeout | nginx down, firewall on 443 | `systemctl status nginx`, `ufw status` |
+| TLS | expired or wrong certificate, `http` port | `certbot renew`, the URL's scheme |
+| upgrade **404** | binary older than M4-01 (no `/v1/tunnel`), or another service at that URL | redeploy (below); the URL |
+| upgrade **426** `websocket_required` (or a 200 page) | nginx does not forward `Upgrade`/`Connection` | the vhost's `location = /v1/tunnel`, reload nginx |
+| upgrade **403** `origin_not_allowed` | the site's origin is not in `ALLOWED_ORIGINS` | add it, `systemctl restart magnet-stream` |
+| upgrade **403** without that code | a Cloudflare WAF / firewall rule or an nginx `deny` | the rule |
+| upgrade **429** | per-IP limit; for everyone at once: nginx passes Cloudflare's address | wait a minute; `real_ip_header CF-Connecting-IP` |
+| upgrade **502/503/504** | nginx cannot reach the service | `systemctl status magnet-stream`, `proxy_pass` vs `BIND_ADDR` |
+| upgrade **52x** (through Cloudflare) | Cloudflare cannot reach or trust the origin | nginx, firewall for Cloudflare's ranges, origin certificate |
+| subprotocol missing | old binary, or a proxy dropping `Sec-WebSocket-Protocol` | redeploy; the proxy |
+| announce `UNSUPPORTED` | `TUNNEL_INBOUND_ADDR` unset, or on `DHT_PORT` (logged at startup) | set it (e.g. `0.0.0.0:6883`), restart |
+| announce `LIMIT_REACHED` | `TUNNEL_ANNOUNCES_*` or announce rounds used up | retry in a minute; check the limits |
+| announce `INTERNAL_ERROR` | the inbound port could not be opened (taken) | `ss -lntup`, `journalctl -u magnet-stream` |
+| no answer / closed 1002 | a binary older than M4-02, or a proxy buffering frames | redeploy; `proxy_buffering off` |
+| inbound TCP (with `--inbound`) | the inbound port is closed in the firewall | `ufw allow 6883/tcp` and `6883/udp` |
+
+The smoke test cannot check UDP (uTP on the inbound port): open it with
+the TCP rule. `npm run e2e:check-vps -w tools/e2e` runs the script against
+local gateways (all ok; origin refused; inbound off; a proxy without
+upgrade; a 404 binary; a closed port; TLS on a plain port).
+
+### Reading the diagnostics
+
+The engine counts every failed attempt on the VPS gateway once, by what
+went wrong (M4-10), with cause names and close codes only (no address, URL
+or info-hash):
+
+| Outcome | Keys | Means |
+|---|---|---|
+| never opened (`notOpened`) | `error` | the upgrade got an HTTP status other than 101, or DNS/TCP/TLS failed (the page cannot tell which: run the smoke test) |
+| | `timeout` | no answer to the upgrade within 10 s |
+| | `subprotocol` | it opened without `magnet-tunnel.v1` |
+| closed after opening (`closed`) | a WebSocket close code (`1006`, `4000`, `4002`, `1002`, ...) | the WebSocket opened, then closed before the session was done with it: 1006 dropped (a proxy timeout or reset), 4000 idle, 4001 session timeout, 4002 gateway shutdown, 1002 protocol error (docs/tunnel-protocol.md › Session lifetime) |
+| | `no_answer` | the announce got no answer within 10 s |
+| announce refused (`refused`) | `unsupported`, `limit_reached`, `internal_error`, `stopped` | the `announced` status (docs/tunnel-protocol.md › Announce and inbound connections) |
+
+Where to find them: the Diagnostics menu, *VPS relay (last escalated
+session)*: state, connections opened, then *Never opened*, *Closed after
+opening*, *Announce refused* by cause; in the exported report, per session
+`visits[].sessions[].tunnel.escalation.attempts`, and summed in
+`health.tunnel.details.escalation.failedAttempts` (`notOpened`, `closed`,
+`refused`, `byCause`) with a `hint` naming the first thing to check and a
+line in the tunnel summary. Records from before M4-10 have no `attempts`
+and count nothing. The 2026-11-24 session would read `notOpened: { error:
+5 }`.
+
+### Redeploy (by hand, on the VPS)
+
+1. **Binary** (from the repository's current `main`):
+
+   ```sh
+   cd /tmp/magnet-stream && git pull      # or a fresh clone
+   cargo build --release -p magnet-seeders
+   sudo systemctl stop magnet-stream
+   sudo cp target/release/magnet-seeders /opt/magnet-stream/magnet-stream
+   sudo systemctl start magnet-stream
+   curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8096/v1/tunnel   # 426 (not 404): the route exists
+   ```
+
+2. **Environment** (`/etc/magnet-stream/magnet-stream.env`, compare with
+   `services/seeders/deploy/magnet-stream.env.example`): `ALLOWED_ORIGINS`
+   has the site's origin; `TUNNEL_INBOUND_ADDR` is set (e.g.
+   `0.0.0.0:6883`), not on `DHT_PORT`; `CLIENT_IP_HEADER=X-Real-IP`.
+   Firewall: `sudo ufw allow 6883/tcp && sudo ufw allow 6883/udp`. Then
+   `sudo systemctl restart magnet-stream` and check
+   `journalctl -u magnet-stream -n 50` (no "TUNNEL_INBOUND_ADDR uses DHT_PORT ... inbound peers are off" warning; the startup `cfg` line shows `inbound_addr: Some(...)`).
+3. **nginx**: copy the new `services/seeders/deploy/nginx-magnet-stream.conf`
+   over `/etc/nginx/sites-available/magnet-stream`, keeping your
+   `server_name` and the `listen 443 ssl` / certificate lines certbot added
+   (or re-run `sudo certbot --nginx -d <host>`), then
+   `sudo nginx -t && sudo systemctl reload nginx`.
+4. **Site variables**: `PUBLIC_VPS_GATEWAY_URL` (or `PUBLIC_SEEDERS_URL`) of
+   the GitHub environment `production` point at this host over `https`;
+   `SITE_URL`'s origin is the `--origin` above.
+5. **Check**: the smoke test from your machine → every step `ok`. Then a
+   real session on a slow or thinly seeded torrent: the escalation reaches
+   `joined`, and the Diagnostics menu shows bytes received through the VPS
+   (*Data path*) and no failed attempts (*VPS relay*).
 
 ## Configuration the deploy sets
 

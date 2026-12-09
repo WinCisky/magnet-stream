@@ -174,6 +174,40 @@ describe("buildReport", () => {
 		expect(out.health.tunnel.summary).toContain("received 3.0 MB through Cloudflare, 5.0 MB through the VPS");
 	});
 
+	it("tells the three outcomes of failed VPS attempts apart (M4-10), and reads older records", () => {
+		const escalated = (attempts: NonNullable<NonNullable<SessionRecord["tunnel"]["escalation"]>["attempts"]> | undefined) =>
+			session((s) => {
+				s.tunnel.escalation = { state: "unavailable", reason: "slow", afterMs: 91_000, upgrades: 5, accepted: 0, ...(attempts ? { attempts } : {}) };
+			});
+		const notOpened = escalated({ notOpened: { error: 5 }, closed: {}, refused: {} });
+		const closed = escalated({ notOpened: {}, closed: { "1006": 2, no_answer: 1 }, refused: {} });
+		const refused = escalated({ notOpened: {}, closed: {}, refused: { unsupported: 1 } });
+		const older = escalated(undefined);
+		const forged = escalated({ notOpened: { "203.0.113.9:443": 7 }, closed: {}, refused: {} });
+		const out = report([visit([recovery(healthy)], (v) => (v.sessions = [notOpened, closed, refused, older, forged]))]);
+		const e = (out.health.tunnel.details as { escalation: Record<string, unknown> }).escalation;
+		expect(e).toMatchObject({
+			unavailable: 5,
+			failedAttempts: {
+				notOpened: 5,
+				closed: 3,
+				refused: 1,
+				byCause: { notOpened: { error: 5 }, closed: { "1006": 2, no_answer: 1 }, refused: { unsupported: 1 } },
+			},
+		});
+		expect(e.hint).toMatch(/check-vps-tunnel/);
+		expect(out.health.tunnel.summary).toContain("VPS gateway attempts failed: 5 never opened (error 5), 3 closed after opening (1006 2, no_answer 1), 1 announces refused (unsupported 1)");
+		// No address, URL or info-hash in what the report adds.
+		expect(JSON.stringify(e)).not.toMatch(/\d+\.\d+\.\d+\.\d+|wss?:\/\/|[0-9a-f]{40}/);
+		// Only refusals: the hint names the inbound setting.
+		const onlyRefused = report([visit([recovery(healthy)], (v) => (v.sessions = [refused]))]);
+		expect((onlyRefused.health.tunnel.details as { escalation: { hint?: string } }).escalation.hint).toMatch(/TUNNEL_INBOUND_ADDR/);
+		// Nothing failed: no hint, no summary part.
+		const fine = report([visit([recovery(healthy)], (v) => (v.sessions = [session()]))]);
+		expect((fine.health.tunnel.details as { escalation: { hint?: string } }).escalation.hint).toBeUndefined();
+		expect(fine.health.tunnel.summary).not.toContain("VPS gateway attempts");
+	});
+
 	it("grades playback: quick starts are good, failures and long waits are not", () => {
 		const watched = (tune: (p: NonNullable<RecoveryRecord["playback"]>) => void) =>
 			recovery((r) => {

@@ -72,7 +72,14 @@ describe("session messages", () => {
 			untestedHighWater: 3,
 			scout: { state: "done", streams: 1, peers: 30, alive: 4, seeds: 1, dead: 20, unknown: 6, rejected: 0, info: "rejected", firstPeerMs: 120 },
 			upload: { enabled: true, bytes: 1_048_576, unchoked: 2, messages: 3 },
-			escalation: { state: "joined", reason: "few_peers", afterMs: 91_000, upgrades: 1, accepted: 2 },
+			escalation: {
+				state: "joined",
+				reason: "few_peers",
+				afterMs: 91_000,
+				upgrades: 3,
+				accepted: 2,
+				attempts: { notOpened: { error: 1 }, closed: { "1006": 1, no_answer: 0 }, refused: {} },
+			},
 			paths: { cloudflare: { downloaded: 4_194_304, uploaded: 65_536, connections: 2 }, vps: { downloaded: 1_048_576, uploaded: 0, connections: 1 } },
 		};
 		expect(parseWorkerMessage({ type: "diag", diag })).toEqual({ type: "diag", diag });
@@ -88,6 +95,21 @@ describe("session messages", () => {
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, escalation: { ...diag.escalation, state: "maybe" } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, escalation: { ...diag.escalation, reason: "1.2.3.4" } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, escalation: { ...diag.escalation, accepted: -1 } } })).toBeNull();
+		// Failed VPS attempts (M4-10): the three outcomes, cause names and close codes only.
+		const attempts = diag.escalation.attempts;
+		const withAttempts = (a: unknown) => ({ type: "diag", diag: { ...diag, escalation: { ...diag.escalation, attempts: a } } });
+		expect(parseWorkerMessage(withAttempts(undefined))).toBeNull();
+		expect(parseWorkerMessage(withAttempts({ notOpened: {}, closed: {} }))).toBeNull();
+		expect(parseWorkerMessage(withAttempts({ ...attempts, notOpened: { "203.0.113.5:443": 1 } }))).toBeNull();
+		expect(parseWorkerMessage(withAttempts({ ...attempts, closed: { "wss://vps.example.org/v1/tunnel": 1 } }))).toBeNull();
+		expect(parseWorkerMessage(withAttempts({ ...attempts, refused: { ["ab".repeat(20) + "x".repeat(10)]: 1 } }))).toBeNull();
+		expect(parseWorkerMessage(withAttempts({ ...attempts, refused: { unsupported: -1 } }))).toBeNull();
+		expect(parseWorkerMessage(withAttempts({ ...attempts, refused: { unsupported: 1.5 } }))).toBeNull();
+		expect(parseWorkerMessage(withAttempts({ ...attempts, refused: [3] }))).toBeNull();
+		expect(parseWorkerMessage(withAttempts({ ...attempts, refused: JSON.parse('{"__proto__": 1}') }))).toBeNull();
+		expect(parseWorkerMessage(withAttempts({ ...attempts, refused: { constructor: 1 } }))).toBeNull();
+		const tooMany = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`c${i}`, 1]));
+		expect(parseWorkerMessage(withAttempts({ ...attempts, closed: tooMany }))).toBeNull();
 		// Bytes by path (M4-08): both paths, non-negative integers.
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: undefined } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { cloudflare: diag.paths.cloudflare } } })).toBeNull();

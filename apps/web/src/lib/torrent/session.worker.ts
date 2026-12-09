@@ -44,6 +44,7 @@ import {
 	type PeerBook,
 	type PieceSource,
 	type Recovery,
+	type VpsAttempts,
 } from "@magnet-stream/engine";
 import { MetadataRace } from "./metadata-race.ts";
 import { LookupWait, failureMessage, type LookupFacts, type LookupFailure, type LookupProgress } from "./lookup-wait.ts";
@@ -57,6 +58,7 @@ import {
 	type MetadataOrigin,
 	type ScoutStreamStats,
 	type SessionDiag,
+	type VpsAttemptsDiag,
 	type WorkerMessage,
 } from "./session-protocol.ts";
 
@@ -714,12 +716,23 @@ function diagOf(l: Lookup): SessionDiag {
 			afterMs: d.escalation.afterMs === null ? null : Math.max(0, Math.round(d.escalation.afterMs)),
 			upgrades: d.escalation.upgrades,
 			accepted: d.accepted,
+			attempts: vpsAttempts(d.escalation.attempts),
 		},
 		paths: {
 			cloudflare: { ...d.paths.cloudflare },
 			vps: { ...d.paths.vps },
 		},
 	};
+}
+
+/** Failed VPS attempts by outcome (M4-10): cause names and close codes only, at most 16 each. */
+function vpsAttempts(a: VpsAttempts): VpsAttemptsDiag {
+	const keep = (counts: Record<string, number>) => {
+		const out: Record<string, number> = {};
+		for (const [k, v] of Object.entries(counts).slice(0, 16)) if (/^[a-z0-9][a-z0-9_]{0,31}$/.test(k) && Number.isInteger(v) && v >= 0) out[k] = v;
+		return out;
+	};
+	return { notOpened: keep(a.notOpened), closed: keep(a.closed), refused: keep(a.refused) };
 }
 
 function stop(): void {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AnnounceStatus, CloseReason, FailReason, SUBPROTOCOL, Transport, decodeMessage, encodeFrames, type Frame } from "@magnet-stream/tunnel-protocol";
-import { TunnelClient, TunnelOpenError, type WebSocketLike } from "../src/index.ts";
+import { TunnelAnnounceTimeoutError, TunnelClient, TunnelConnectError, TunnelOpenError, TunnelSessionError, type WebSocketLike } from "../src/index.ts";
 
 class FakeWebSocket implements WebSocketLike {
 	binaryType = "blob";
@@ -139,6 +139,47 @@ describe("TunnelClient", () => {
 		const p = TunnelClient.connect("ws://x", { factory: () => ws });
 		ws.open("");
 		await expect(p).rejects.toThrow(/does not speak/);
+		await expect(p).rejects.toMatchObject({ name: "TunnelConnectError", kind: "subprotocol" });
+	});
+
+	it("tells why a WebSocket did not open, and how an open one ended (M4-10)", async () => {
+		// A refused upgrade: error then close, never open.
+		const refused = new FakeWebSocket();
+		const a = TunnelClient.connect("ws://x", { factory: () => refused });
+		refused.emit("error");
+		refused.emit("close", { code: 1006 });
+		await expect(a).rejects.toBeInstanceOf(TunnelConnectError);
+		await expect(a).rejects.toMatchObject({ kind: "error" });
+		// A close alone before open is a refusal too (no wait for the timeout).
+		const closed = new FakeWebSocket();
+		const b = TunnelClient.connect("ws://x", { factory: () => closed, timeoutMs: 60_000 });
+		closed.emit("close", { code: 1006 });
+		await expect(b).rejects.toMatchObject({ kind: "error" });
+		const silent = new FakeWebSocket();
+		await expect(TunnelClient.connect("ws://x", { factory: () => silent, timeoutMs: 5 })).rejects.toMatchObject({ kind: "timeout" });
+
+		// Open, then the gateway closes it: the announce fails with the close code.
+		const { ws, tunnel } = await client();
+		const announce = tunnel.announce({ infoHash, peerId });
+		let ended: Error | undefined;
+		tunnel.onClose = (e) => (ended = e);
+		ws.emit("close", { code: 4002 });
+		await expect(announce).rejects.toBeInstanceOf(TunnelSessionError);
+		await expect(announce).rejects.toMatchObject({ code: 4002 });
+		expect(ended).toMatchObject({ code: 4002 });
+		// Dropped without a close frame: 1006.
+		const second = await client();
+		second.tunnel.onClose = (e) => (ended = e);
+		second.ws.emit("error");
+		expect(ended).toMatchObject({ code: 1006 });
+		// No answer to an announce.
+		const third = await client();
+		await expect(third.tunnel.announce({ infoHash, peerId, timeoutMs: 5 })).rejects.toBeInstanceOf(TunnelAnnounceTimeoutError);
+		// A protocol error from the gateway: we close with 1002.
+		const fourth = await client();
+		fourth.tunnel.onClose = (e) => (ended = e);
+		fourth.ws.emit("message", { data: "text" });
+		expect(ended).toMatchObject({ code: 1002 });
 	});
 
 	it("counts messages and frames", async () => {

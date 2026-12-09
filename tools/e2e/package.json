@@ -9,6 +9,7 @@
 		"e2e:scout": "node src/scout-session.ts",
 		"e2e:corrupt": "node src/corrupt-session.ts",
 		"e2e:inbound": "node src/inbound-session.ts",
+		"e2e:check-vps": "node src/check-vps-tunnel-session.ts",
 		"e2e:vps": "E2E_GATEWAY=vps node src/tunnel-download.ts && E2E_GATEWAY=vps node src/scout-session.ts && E2E_GATEWAY=vps node src/corrupt-session.ts",
 		"e2e:browser": "node src/browser-session.ts",
 		"e2e:browser:vps": "PUBLIC_DEFAULT_GATEWAY=vps node src/browser-session.ts",

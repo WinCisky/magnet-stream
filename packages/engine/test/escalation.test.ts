@@ -7,7 +7,21 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { AnnounceStatus, SUBPROTOCOL, decodeMessage, encodeFrames, formatAddress, type Frame } from "@magnet-stream/tunnel-protocol";
 import { makeTorrent, type FakeTorrent } from "@magnet-stream/fake-peer";
-import { ConnectionManager, ESCALATION_DEFAULTS, Escalation, escalationConfig, parseInfoDict, type EscalationInput, type Metainfo, type WebSocketLike } from "../src/index.ts";
+import {
+	ConnectionManager,
+	ESCALATION_DEFAULTS,
+	Escalation,
+	TunnelAnnounceTimeoutError,
+	TunnelConnectError,
+	TunnelSessionError,
+	announceStatusName,
+	classifyVpsFailure,
+	escalationConfig,
+	parseInfoDict,
+	type EscalationInput,
+	type Metainfo,
+	type WebSocketLike,
+} from "../src/index.ts";
 
 describe("escalation state machine (simulated clock)", () => {
 	const base: EscalationInput = { now: 0, active: true, delivering: 3, scoutExhausted: true, rate: 2_000_000, bitrate: 1_000_000 };
@@ -203,6 +217,12 @@ class FakeGateways {
 	readonly peers = new Map<string, PeerScript>();
 	/** Gateways (by host:port) that answer `announce` with this status (others: UNSUPPORTED). */
 	readonly announceStatus = new Map<string, number>();
+	/**
+	 * Gateways (by host:port) that misbehave (M4-10): `refuse` the upgrade
+	 * (error, close 1006, never open), stay `silent` on `announce`, or close
+	 * the WebSocket with a code on `announce`.
+	 */
+	readonly broken = new Map<string, "refuse" | "silent" | { closeOnAnnounce: number }>();
 	readonly timers = new Set<ReturnType<typeof setTimeout>>();
 	readonly torrent: FakeTorrent;
 	constructor(torrent: FakeTorrent) {
@@ -213,6 +233,13 @@ class FakeGateways {
 		const ws = new FakeSocket(url);
 		this.sockets.push(ws);
 		ws.onFrames = (frames) => this.onFrames(ws, frames);
+		if (this.broken.get(new URL(url).host) === "refuse") {
+			queueMicrotask(() => {
+				ws.emit("error");
+				ws.close(1006);
+			});
+			return ws;
+		}
 		queueMicrotask(() => {
 			ws.readyState = 1;
 			ws.protocol = protocol === SUBPROTOCOL ? SUBPROTOCOL : "";
@@ -243,6 +270,12 @@ class FakeGateways {
 				}
 				this.later(() => this.connect(ws, f.conn, script), 1);
 			} else if (f.type === "announce") {
+				const broken = this.broken.get(new URL(ws.url).host);
+				if (typeof broken === "object") {
+					this.later(() => ws.close(broken.closeOnAnnounce), 1);
+					continue;
+				}
+				if (broken === "silent") continue;
 				const status = this.announceStatus.get(new URL(ws.url).host) ?? AnnounceStatus.UNSUPPORTED;
 				this.later(() => ws.deliver({ type: "announced", conn: 0, infoHash: f.infoHash, status }), 1);
 			} else if (f.type === "data") {
@@ -460,6 +493,92 @@ describe("connection manager escalation (scripted gateway)", () => {
 		// UNSUPPORTED: the tunnel is closed again, and the session says so.
 		await until(() => mgr!.swarmHealth().escalation === "unavailable");
 		expect(world!.on("vps.test:8080")[0].readyState).toBe(3);
+	});
+
+	it("classifies a failed VPS attempt by the error it ended with (M4-10)", () => {
+		expect(classifyVpsFailure(new TunnelConnectError("error", "x"))).toEqual({ outcome: "notOpened", key: "error" });
+		expect(classifyVpsFailure(new TunnelConnectError("timeout", "x"))).toEqual({ outcome: "notOpened", key: "timeout" });
+		expect(classifyVpsFailure(new TunnelConnectError("subprotocol", "x"))).toEqual({ outcome: "notOpened", key: "subprotocol" });
+		expect(classifyVpsFailure(new TunnelSessionError(4002, "x"))).toEqual({ outcome: "closed", key: "4002" });
+		expect(classifyVpsFailure(new TunnelSessionError(1006, "x"))).toEqual({ outcome: "closed", key: "1006" });
+		expect(classifyVpsFailure(new TunnelSessionError(99_999, "x"))).toEqual({ outcome: "closed", key: "other" });
+		expect(classifyVpsFailure(new TunnelAnnounceTimeoutError())).toEqual({ outcome: "closed", key: "no_answer" });
+		// Before any WebSocket (a URL the runtime refused): not opened.
+		expect(classifyVpsFailure(new SyntaxError("bad url"))).toEqual({ outcome: "notOpened", key: "error" });
+		expect(announceStatusName(AnnounceStatus.UNSUPPORTED)).toBe("unsupported");
+		expect(announceStatusName(AnnounceStatus.LIMIT_REACHED)).toBe("limit_reached");
+		expect(announceStatusName(200)).toBe("internal_error");
+	});
+
+	it("counts VPS attempts that never opened, closed after opening, or were refused, once each (M4-10)", async () => {
+		const none = { notOpened: {}, closed: {}, refused: {} };
+		const cases: { broken?: "refuse" | { closeOnAnnounce: number }; status?: number; expected: object }[] = [
+			{ broken: "refuse", expected: { ...none, notOpened: { error: 1 } } },
+			{ broken: { closeOnAnnounce: 4002 }, expected: { ...none, closed: { "4002": 1 } } },
+			{ status: AnnounceStatus.UNSUPPORTED, expected: { ...none, refused: { unsupported: 1 } } },
+			{ status: AnnounceStatus.LIMIT_REACHED, expected: { ...none, refused: { limit_reached: 1 } } },
+			{ status: AnnounceStatus.ACTIVE, expected: none },
+		];
+		for (const c of cases) {
+			const { meta } = await setup({ peers: [{ gapMs: 40 }], escalation: { gatewayUrl: VPS, escalateAfterMs: 200 } });
+			if (c.broken) world!.broken.set("vps.test:8080", c.broken);
+			if (c.status !== undefined) world!.announceStatus.set("vps.test:8080", c.status);
+			mgr!.recover({ offset: 0, size: meta.totalLength });
+			await until(() => world!.on("vps.test:8080").length === 1);
+			await until(() => {
+				const a = mgr!.diagnostics().escalation.attempts;
+				return Object.keys({ ...a.notOpened, ...a.closed, ...a.refused }).length > 0 || mgr!.swarmHealth().escalation === "joined";
+			});
+			await sleep(50);
+			const e = mgr!.diagnostics().escalation;
+			expect(e.attempts).toEqual(c.expected);
+			expect(e.upgrades).toBe(1);
+			// Names and codes only: no address, URL or info-hash.
+			expect(JSON.stringify(e.attempts)).not.toMatch(/vps\.test|127\.0\.0\.1|[0-9a-f]{40}/);
+			mgr!.stop();
+			world!.stop();
+		}
+	});
+
+	it("counts a VPS WebSocket that closes after joining, with its close code (M4-10)", async () => {
+		// Slow enough to still be downloading when the VPS comes back (5 s later).
+		const { meta } = await setup({ peers: [{ gapMs: 80 }], size: 2 * 1024 * 1024, escalation: { gatewayUrl: VPS, escalateAfterMs: 200 } });
+		world!.announceStatus.set("vps.test:8080", AnnounceStatus.ACTIVE);
+		mgr!.recover({ offset: 0, size: meta.totalLength });
+		await until(() => mgr!.swarmHealth().escalation === "joined");
+		// The gateway shuts down (code 4002): counted once, as closed after opening.
+		world!.on("vps.test:8080")[0].close(4002);
+		expect(mgr!.diagnostics().escalation.attempts).toEqual({ notOpened: {}, closed: { "4002": 1 }, refused: {} });
+		// It comes back after the retry delay: a second upgrade, joined again.
+		await until(() => world!.on("vps.test:8080").length === 2, 8_000);
+		await until(() => mgr!.swarmHealth().escalation === "joined");
+		expect(mgr!.diagnostics().escalation).toMatchObject({ upgrades: 2, attempts: { notOpened: {}, closed: { "4002": 1 }, refused: {} } });
+	}, 15_000);
+
+	it("a VPS WebSocket that closes while its announce is pending uses one retry, not two", async () => {
+		const { meta } = await setup({ peers: [{ gapMs: 80 }], size: 2 * 1024 * 1024, escalation: { gatewayUrl: VPS, escalateAfterMs: 200 } });
+		world!.broken.set("vps.test:8080", { closeOnAnnounce: 4002 });
+		mgr!.recover({ offset: 0, size: meta.totalLength });
+		await until(() => world!.on("vps.test:8080").length === 1);
+		await until(() => Object.keys(mgr!.diagnostics().escalation.attempts.closed).length > 0);
+		const failedAt = Date.now();
+		// First retry after VPS_RETRY_MS (5 s); counted twice it would wait 10 s.
+		await until(() => world!.on("vps.test:8080").length === 2, 8_000);
+		expect(Date.now() - failedAt).toBeLessThan(8_000);
+		expect(mgr!.swarmHealth().escalation).toBe("joining");
+	}, 15_000);
+
+	it("does not count a VPS WebSocket the session closed itself while its announce was pending (M4-10)", async () => {
+		const { meta } = await setup({ peers: [{ gapMs: 20 }], escalation: { gatewayUrl: VPS, escalateAfterMs: 200 } });
+		world!.broken.set("vps.test:8080", "silent");
+		const rec = mgr!.recover({ offset: 0, size: meta.totalLength });
+		await until(() => world!.on("vps.test:8080")[0]?.sent.some((f) => f.type === "announce") === true);
+		// The file completes before the gateway answers, and the page suspends the session: it retires the VPS WebSocket.
+		expect(await rec.done).toBe(true);
+		mgr!.suspend();
+		await until(() => world!.on("vps.test:8080")[0].readyState === 3);
+		await sleep(50);
+		expect(mgr!.diagnostics().escalation.attempts).toEqual({ notOpened: {}, closed: {}, refused: {} });
 	});
 
 	it("without a VPS gateway, never escalates and raises no error", async () => {

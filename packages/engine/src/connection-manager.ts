@@ -101,7 +101,17 @@ import { Picker, type BlockCancel, type PickedBlock, type PickerConfig, type Pic
 import { connectionScore, type ScoreFacts } from "./score.ts";
 import { replacementVictim, requestAllowance, shouldAddSocket, type RateSample, type SlotView } from "./slots.ts";
 import type { Transport } from "./transport.ts";
-import { AnnounceStatus, TunnelClient, TunnelOpenError, failReasonName, type AcceptedPeer, type WebSocketFactory } from "./tunnel-client.ts";
+import {
+	AnnounceStatus,
+	TunnelAnnounceTimeoutError,
+	TunnelClient,
+	TunnelConnectError,
+	TunnelOpenError,
+	TunnelSessionError,
+	failReasonName,
+	type AcceptedPeer,
+	type WebSocketFactory,
+} from "./tunnel-client.ts";
 import { UPLOAD_DEFAULTS, Uploader, type UploadOptions, type UploadStats } from "./upload.ts";
 import { DEFAULT_BATCH_MS } from "./upstream.ts";
 import { V2Verifier, verifierFor, type PieceVerifier } from "./verify.ts";
@@ -452,6 +462,56 @@ export interface EscalationDiagnostics {
 	belowBitrate: boolean;
 	/** Escalations withdrawn because the session's own peers were enough again. */
 	withdrawals: number;
+	/** What went wrong with the attempts on the VPS gateway (M4-10). */
+	attempts: VpsAttempts;
+}
+
+/**
+ * The failed attempts of the escalation on the VPS gateway (M4-10), each
+ * counted once, by outcome. Keys are cause names and close codes only
+ * (never an address, a URL or an info-hash).
+ */
+export interface VpsAttempts {
+	/**
+	 * WebSockets that never opened, by cause (TunnelConnectFailure): `error`
+	 * (the upgrade was refused with an HTTP status, or DNS, TCP or TLS
+	 * failed), `timeout`, `subprotocol`.
+	 */
+	notOpened: Record<string, number>;
+	/**
+	 * WebSockets that opened, then closed before the session was done with
+	 * them, by WebSocket close code (`"1006"`, `"4002"`, ...); `no_answer`:
+	 * the gateway answered no `announce` in time.
+	 */
+	closed: Record<string, number>;
+	/** Announces the gateway refused or ended, by AnnounceStatus name (`unsupported`, `limit_reached`, ...). */
+	refused: Record<string, number>;
+}
+
+export type VpsAttemptOutcome = keyof VpsAttempts;
+
+/** A close code as a diagnostics key: 1000–4999, else `other`. */
+function closeCodeKey(code: number): string {
+	return Number.isInteger(code) && code >= 1000 && code <= 4999 ? String(code) : "other";
+}
+
+/** An AnnounceStatus as a diagnostics key (unknown statuses are INTERNAL_ERROR, docs/tunnel-protocol.md). */
+export function announceStatusName(status: number): string {
+	return (Object.entries(AnnounceStatus).find(([, v]) => v === status)?.[0] ?? "INTERNAL_ERROR").toLowerCase();
+}
+
+/**
+ * Where a failed attempt on the VPS gateway goes in the diagnostics, from
+ * the error it ended with (M4-10): the WebSocket never opened, or it
+ * closed after opening (with its close code, or `no_answer` when the
+ * announce got no answer).
+ */
+export function classifyVpsFailure(error: unknown): { outcome: "notOpened" | "closed"; key: string } {
+	if (error instanceof TunnelConnectError) return { outcome: "notOpened", key: error.kind };
+	if (error instanceof TunnelSessionError) return { outcome: "closed", key: closeCodeKey(error.code) };
+	if (error instanceof TunnelAnnounceTimeoutError) return { outcome: "closed", key: "no_answer" };
+	// Anything else came before a WebSocket existed (a URL the runtime refused).
+	return { outcome: "notOpened", key: "error" };
 }
 
 /** What the upload did (no addresses). */
@@ -616,6 +676,10 @@ export class ConnectionManager {
 	private vpsAttempts = 0;
 	private vpsRetryAt = 0;
 	private vpsUpgrades = 0;
+	/** Failed VPS attempts by outcome (M4-10). */
+	private readonly vpsFailures: VpsAttempts = { notOpened: {}, closed: {}, refused: {} };
+	/** The VPS WebSocket whose announce openVps still waits for (its failure is counted there, not in onVpsClosed). */
+	private vpsAnnouncing: Sock | undefined;
 	/** The VPS `/peers` stream is still running (its live candidates may not be in yet). */
 	private discovering = false;
 	/** BEP 55 bookkeeping (undefined: hole punching off). */
@@ -823,6 +887,11 @@ export class ConnectionManager {
 				upgrades: this.vpsUpgrades,
 				belowBitrate: this.escalation.belowBitrate,
 				withdrawals: this.escalation.withdrawals,
+				attempts: {
+					notOpened: { ...this.vpsFailures.notOpened },
+					closed: { ...this.vpsFailures.closed },
+					refused: { ...this.vpsFailures.refused },
+				},
 			},
 			holepunch: this.holepunchStats,
 			paths: this.pathStats,
@@ -1017,10 +1086,14 @@ export class ConnectionManager {
 			sock.client.announce({ infoHash: this.opts.infoHash, peerId: this.peerId, trackers }).then(
 				(status) => {
 					if (this.vps !== sock || this.escalationState !== "joining") return;
+					if (status !== AnnounceStatus.ACTIVE) this.noteVps("refused", announceStatusName(status));
 					this.escalationState = status === AnnounceStatus.ACTIVE ? "joined" : "unavailable";
 				},
-				() => {
-					if (this.vps === sock && this.escalationState === "joining") this.escalationState = "unavailable";
+				(e: unknown) => {
+					if (this.vps !== sock || this.escalationState !== "joining") return;
+					// A WebSocket that closed meanwhile was counted by onVpsClosed.
+					if (!sock.client.closed) this.noteVpsFailure(e);
+					this.escalationState = "unavailable";
 				},
 			);
 			return;
@@ -1029,10 +1102,14 @@ export class ConnectionManager {
 			// The session's own WebSockets go to the VPS: announce there (kept across reconnects).
 			this.announce(trackers).then(
 				(status) => {
-					if (this.escalationState === "joining") this.escalationState = status === AnnounceStatus.ACTIVE ? "joined" : "unavailable";
+					if (this.escalationState !== "joining") return;
+					if (status !== AnnounceStatus.ACTIVE) this.noteVps("refused", announceStatusName(status));
+					this.escalationState = status === AnnounceStatus.ACTIVE ? "joined" : "unavailable";
 				},
-				() => {
-					if (this.escalationState === "joining") this.escalationState = "unavailable";
+				(e: unknown) => {
+					if (this.escalationState !== "joining") return;
+					this.noteVpsFailure(e);
+					this.escalationState = "unavailable";
 				},
 			);
 			return;
@@ -1059,31 +1136,54 @@ export class ConnectionManager {
 			const opened: Sock = { client, path: "vps", untested: 0, untestedHeld: [], emptySince: this.now() };
 			sock = opened;
 			this.vps = opened;
-			client.onClose = () => this.onVpsClosed(opened);
+			client.onClose = (error) => this.onVpsClosed(opened, error);
 			client.onAccept = (peer) => this.onAccepted(opened, peer);
 			// The gateway ended the announce on its own (a shutdown, a limit).
 			client.onAnnounced = (_infoHash, status) => {
 				// (The STOPPED that answers our own withdraw finds the state `left`.)
 				const announcing = this.escalationState === "joined" || this.escalationState === "joining";
-				if (this.vps === opened && announcing && status !== AnnounceStatus.ACTIVE) this.escalationState = "unavailable";
+				if (this.vps === opened && announcing && status !== AnnounceStatus.ACTIVE) {
+					this.noteVps("refused", announceStatusName(status));
+					this.escalationState = "unavailable";
+				}
 			};
+			this.vpsAnnouncing = opened;
 			const status = await client.announce({ infoHash: this.opts.infoHash, peerId: this.peerId, trackers });
+			if (this.vpsAnnouncing === opened) this.vpsAnnouncing = undefined;
 			if (this.vps !== opened) return;
 			if (status === AnnounceStatus.ACTIVE) {
 				this.escalationState = "joined";
 				this.vpsAttempts = 0;
 			} else {
 				// This gateway takes no inbound peers (or no more): nothing to gain from it.
+				this.noteVps("refused", announceStatusName(status));
 				this.escalationState = "unavailable";
 				this.retireVps();
 			}
-		} catch {
+		} catch (e) {
+			// Not opened, or its announce failed; not a WebSocket we retired ourselves meanwhile.
+			const failed = sock === undefined || this.vpsAnnouncing === sock;
+			if (sock && this.vpsAnnouncing === sock) this.vpsAnnouncing = undefined;
 			if (this.stopped) return;
+			if (failed) this.noteVpsFailure(e);
 			if (sock && this.vps === sock) this.retireVps();
 			this.vpsFailed();
 		} finally {
 			this.vpsOpening = false;
 		}
+	}
+
+	/** Count one failed VPS attempt (diagnostics only: the escalation's rules do not read it). */
+	private noteVps(outcome: VpsAttemptOutcome, key: string): void {
+		const counts = this.vpsFailures[outcome];
+		// Keys are from small fixed sets; the cap only bounds the record.
+		if (counts[key] === undefined && Object.keys(counts).length >= 16) return;
+		counts[key] = (counts[key] ?? 0) + 1;
+	}
+
+	private noteVpsFailure(error: unknown): void {
+		const { outcome, key } = classifyVpsFailure(error);
+		this.noteVps(outcome, key);
 	}
 
 	/** The VPS WebSocket could not be opened or answered nothing: try again later, a few times. */
@@ -1093,11 +1193,16 @@ export class ConnectionManager {
 		else this.vpsRetryAt = this.now() + VPS_RETRY_MS * 2 ** (this.vpsAttempts - 1);
 	}
 
-	private onVpsClosed(sock: Sock): void {
+	private onVpsClosed(sock: Sock, error?: Error): void {
 		if (this.vps !== sock) return;
 		this.vps = undefined;
+		// While openVps waits for the announce, the failure is counted there
+		// (once, in the diagnostics and in the retry budget: its catch runs
+		// vpsFailed when the pending announce is rejected).
+		const announcing = this.vpsAnnouncing === sock;
+		if (!announcing && !this.stopped) this.noteVpsFailure(error ?? new TunnelSessionError(1005, "closed"));
 		this.dropLivesOf(sock);
-		if (this.escalationState === "joined" || this.escalationState === "joining") this.vpsFailed();
+		if (!announcing && (this.escalationState === "joined" || this.escalationState === "joining")) this.vpsFailed();
 	}
 
 	/** Close the VPS WebSocket on purpose (its inbound peers go with it). */
@@ -1105,6 +1210,8 @@ export class ConnectionManager {
 		const sock = this.vps;
 		if (!sock) return;
 		this.vps = undefined;
+		// Closed on purpose: its pending announce is no failure.
+		if (this.vpsAnnouncing === sock) this.vpsAnnouncing = undefined;
 		sock.client.onClose = undefined;
 		sock.client.close();
 		this.dropLivesOf(sock);

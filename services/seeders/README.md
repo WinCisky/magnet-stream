@@ -270,8 +270,13 @@ Cloudflare gateway (`docs/tunnel-protocol.md`, subprotocol
   gateway dialling and with the client dialling in, run by
   `npm run e2e:interop -w tools/e2e` (Docker; docs/decisions/utp.md ›
   Interoperability).
-- nginx must forward WebSocket
-  upgrades on `/v1/tunnel` (production setup: M5-04).
+- nginx must forward WebSocket upgrades on `/v1/tunnel` (the `location =
+  /v1/tunnel` of `deploy/nginx-magnet-stream.conf`, M4-10; without it the
+  service gets a plain GET and answers 426 `websocket_required`), and
+  behind Cloudflare take the client IP from `CF-Connecting-IP` (same
+  file). Check a deployment end to end with
+  `node scripts/check-vps-tunnel.mjs --gateway https://<vps> --origin https://<site>`
+  (docs/operations.md › Escalation `unavailable`).
 
 ## Configuration
 

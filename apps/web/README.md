@@ -200,6 +200,13 @@ bottom marks where playback last read.
   version and SHA-256s in `scripts/codecs.json`, so the site serves them
   itself. After upgrading `@libmedia/avplayer`, set
   the new version there and run `node scripts/fetch-codecs.mjs --update`.
+  The list holds every SIMD decoder libmedia can ask for, plus the
+  resampler and stretch-pitcher; the player's `getWasm`
+  (`src/lib/player/codecs.ts`) hands libmedia only files in that list, so
+  a missing one is "no decoder" rather than Pages' HTML page fed to
+  `WebAssembly.compileStreaming`. `codecs.test.ts` checks the codec → file
+  table and the list against the installed bundle; `check:dist` checks
+  every listed file is in the build.
   `scripts/vite-libmedia.mjs` copies libmedia's lazily loaded format chunks
   next to its bundle.
 - **Licenses.** libmedia is LGPL-3.0-or-later, used unmodified from npm.

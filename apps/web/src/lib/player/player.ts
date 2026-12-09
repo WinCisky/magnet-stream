@@ -14,7 +14,7 @@
 
 import type AVPlayerType from "@libmedia/avplayer";
 import { averageBitrate, byteAt, waitForBuffer, type BufferView, type HoldResult } from "./buffering";
-import { codecName, extensionOf, wasmBaseUrl } from "./codecs";
+import { codecName, extensionOf, shippedWasmUrl, wasmBaseUrl, type WasmKind } from "./codecs";
 import { ReadCursor } from "./cursor";
 import { AVI_HEADER_BYTES, fixAviFourcc, normalizeSubtitle, webGpuFlickers } from "./quirks";
 import type { ByteSource, SubtitleSource } from "./source";
@@ -416,6 +416,8 @@ export class VideoPlayer implements MediaPlayer {
 			const player = new AVPlayer({
 				container: this.opts.container,
 				wasmBaseUrl: wasmBaseUrl(),
+				// Only files the site ships (null: libmedia has no wasm for it).
+				getWasm: ((kind: WasmKind, codecId?: number) => shippedWasmUrl(kind, codecId)) as unknown as ConstructorParameters<typeof AVPlayerType>[0]["getWasm"],
 				enableHardware: true,
 				enableWebCodecs: true,
 				enableWebGPU: !webGpuFlickers(navigator.userAgent),

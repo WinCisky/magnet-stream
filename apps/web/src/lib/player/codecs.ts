@@ -1,9 +1,120 @@
 // Codec names for the UI and diagnostics, and where libmedia finds its
 // wasm decoders: served by the site itself (scripts/fetch-codecs.mjs).
 
+import manifest from "../../../scripts/codecs.json";
+
 /** libmedia's `${base}/decode/<codec>-simd.wasm` and friends. */
 export function wasmBaseUrl(): string {
 	return new URL(`${import.meta.env.BASE_URL.replace(/\/?$/, "/")}libmedia`, location.href).href;
+}
+
+/**
+ * libmedia's (1.3.1) decoder file per FFmpeg `AVCodecID`, as its own
+ * resource lookup names them (`codecs.test.ts` checks this table against
+ * the installed bundle).
+ */
+const DECODER_FILES: Record<number, string> = {
+	2: "mpeg2video",
+	27: "h264",
+	30: "theora",
+	86018: "aac",
+	86019: "ac3",
+	86056: "eac3",
+	86020: "dca",
+	86017: "mp3",
+	173: "hevc",
+	196: "vvc",
+	12: "mpeg4",
+	225: "av1",
+	86051: "speex",
+	86076: "opus",
+	86028: "flac",
+	86021: "vorbis",
+	139: "vp8",
+	167: "vp9",
+	86022: "dvaudio",
+	24: "dvvideo",
+	3: "h261",
+	4: "h263",
+	20: "h263",
+	19: "h263",
+	14: "msmpeg4",
+	15: "msmpeg4",
+	16: "msmpeg4",
+	5: "msmpeg4",
+	6: "msmpeg4",
+	68: "msmpeg4",
+	69: "msmpeg4",
+	86036: "ra",
+	86057: "ra",
+	86073: "ra",
+	86023: "wma",
+	86024: "wma",
+	86052: "wma",
+	86054: "wma",
+	86053: "wma",
+	17: "wmv",
+	18: "wmv",
+	71: "wmv",
+	7: "mjpeg",
+	61: "png",
+	171: "webp",
+	97: "gif",
+	96: "tiff",
+	78: "bmp",
+};
+
+export type WasmKind = "decoder" | "resampler" | "stretchpitcher";
+
+/**
+ * The file (under `libmedia/`, SIMD build) libmedia would load for a
+ * resource, or null when it has none for that codec.
+ */
+export function wasmFile(kind: WasmKind, codecId?: number): string | null {
+	if (kind === "resampler") return "resample/resample-simd.wasm";
+	if (kind === "stretchpitcher") return "stretchpitch/stretchpitch-simd.wasm";
+	if (codecId === undefined) return null;
+	let name: string | undefined;
+	if (codecId > 65536 && codecId <= 65572) name = "pcm";
+	else if (codecId >= 69632 && codecId <= 69683) name = "adpcm";
+	else name = Object.hasOwn(DECODER_FILES, codecId) ? DECODER_FILES[codecId] : undefined;
+	return name ? `decode/${name}-simd.wasm` : null;
+}
+
+/** The files the site serves (scripts/codecs.json). */
+const SHIPPED: ReadonlySet<string> = new Set(Object.keys(manifest.files));
+
+/** libmedia's own SIMD probe (a module with a v128 op and shared memory). */
+const SIMD_PROBE = "AGFzbQEAAAABBQFgAAF7AhIBA2VudgZtZW1vcnkCAwGAgAIDAgEACgoBCABBAP0ABAAL";
+
+let simd: boolean | undefined;
+function hasSimd(): boolean {
+	if (simd === undefined) {
+		try {
+			simd = WebAssembly.validate(Uint8Array.from(atob(SIMD_PROBE), (c) => c.charCodeAt(0)));
+		} catch {
+			simd = false;
+		}
+	}
+	return simd;
+}
+
+/**
+ * libmedia's `getWasm`: the URL of a decoder (resampler, …) only when the
+ * site ships it, else null, so libmedia falls back (WebCodecs) or reports
+ * the codec as unsupported. Without it libmedia fetches any name it knows
+ * and the host's HTML fallback page reaches `WebAssembly.compileStreaming`.
+ * Only the SIMD builds are shipped.
+ */
+export function shippedWasmUrl(
+	kind: WasmKind,
+	codecId?: number,
+	base: string = wasmBaseUrl(),
+	simdSupported: boolean = hasSimd(),
+): string | null {
+	const file = wasmFile(kind, codecId);
+	if (!file || !simdSupported || !SHIPPED.has(file)) return null;
+	return `${base.replace(/\/$/, "")}/${file}`;
 }
 
 /** FFmpeg `AVCodecID`s (libmedia uses the same numbers). */

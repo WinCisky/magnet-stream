@@ -31,6 +31,14 @@ if (problems.length === 0) {
 	}
 	check(existsSync(`${dist}_astro`) && readdirSync(`${dist}_astro`).some((f) => f.endsWith(".js")), "dist/_astro has no scripts");
 	check(existsSync(`${dist}libmedia`), "dist/libmedia (player codecs) is missing");
+	// Every codec file the player may ask for, as wasm: a missing one makes
+	// the host answer with its HTML page.
+	const codecs = JSON.parse(readFileSync(new URL("./codecs.json", import.meta.url), "utf8"));
+	for (const file of Object.keys(codecs.files)) {
+		const path = `${dist}libmedia/${file}`;
+		const wasm = existsSync(path) && readFileSync(path).subarray(0, 4).equals(Buffer.from([0, 0x61, 0x73, 0x6d]));
+		check(wasm, `dist/libmedia/${file} is missing or not wasm`);
+	}
 	// The streaming service worker at the root (its scope is its folder), and no other.
 	check(existsSync(`${dist}stream-sw.js`), "dist/stream-sw.js (streaming service worker) is missing");
 	check(!existsSync(`${dist}coi-sw.js`), "dist/coi-sw.js is back: isolation comes from _headers");
