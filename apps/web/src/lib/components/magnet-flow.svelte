@@ -4,6 +4,7 @@
 	import type { Metainfo } from "@magnet-stream/engine/metainfo";
 	import { LOOKUP_CAP_MS, type TorrentMetadata } from "$lib/magnet/api";
 	import { LookupFailedError, PageSession, type LookupResult } from "$lib/torrent/page-session";
+	import { TorrentInputError, readTorrentFile } from "$lib/torrent/torrent-input";
 	import type { LookupProgress } from "$lib/torrent/lookup-wait";
 	import { isVideoFile } from "$lib/magnet/files";
 	import { diagnostics, type SessionRecorder } from "$lib/diagnostics/recorder";
@@ -95,10 +96,15 @@
 		}
 	}
 
+	/**
+	 * `opts.torrent`: the bytes of the .torrent file `magnetUri` was made
+	 * from (IMP-01): the worker lists the files from it at once. The URL and
+	 * the saved list keep the magnet, so a reload resumes from session memory.
+	 */
 	async function runVerification(
 		magnetUri: string,
 		fileIndexParam: number | null,
-		opts: { push: boolean }
+		opts: { push: boolean; torrent?: ArrayBuffer }
 	) {
 		abortController?.abort();
 		const controller = new AbortController();
@@ -113,7 +119,7 @@
 
 		// The same magnet after a failed lookup: look again in its session
 		// (open WebSockets, peer book and back-offs kept), not from scratch.
-		const again = failed !== null && failed.magnet === magnetUri && session !== null && session.retryable;
+		const again = !opts.torrent && failed !== null && failed.magnet === magnetUri && session !== null && session.retryable;
 		let current: PageSession;
 		let run: () => Promise<LookupResult>;
 		if (again && session) {
@@ -123,7 +129,8 @@
 			run = () => current.retry();
 		} else {
 			current = openSession();
-			run = () => current.lookup(magnetUri, { capMs: LOOKUP_CAP_MS });
+			const torrent = opts.torrent;
+			run = () => current.lookup(magnetUri, { capMs: LOOKUP_CAP_MS, ...(torrent ? { torrent } : {}) });
 		}
 		const recorder = sessionRecorder;
 
@@ -294,6 +301,24 @@
 		runVerification(value, failed?.magnet === value ? failed.file : null, { push: true });
 	}
 
+	/** A .torrent file picked or dropped: read and checked here, then looked up like its magnet. */
+	async function handleFile(file: File) {
+		if (verifying) return;
+		error = null;
+		let input;
+		try {
+			input = await readTorrentFile(file);
+		} catch (e) {
+			diagnostics.count("invalid_torrent_file");
+			error = e instanceof TorrentInputError ? e.message : "The .torrent file couldn't be read.";
+			return;
+		}
+		if (verifying) return;
+		diagnostics.count("torrent_file_opened");
+		searchFromVideo = false;
+		runVerification(input.magnet, null, { push: true, torrent: input.bytes });
+	}
+
 	function handleRetry() {
 		if (verifying || !failed) return;
 		diagnostics.count("lookup_retried");
@@ -367,6 +392,7 @@
 		progress={lookupProgress}
 		onSubmit={handleSubmit}
 		onRetry={failed ? handleRetry : undefined}
+		onFile={(file) => void handleFile(file)}
 		onShowSaved={() => {
 			diagnostics.count("saved_opened");
 			navigate("saved");

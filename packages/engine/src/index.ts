@@ -18,6 +18,7 @@ export * from "./escalation.ts";
 export * from "./holepunch.ts";
 export * from "./peers-stream.ts";
 export * from "./magnet.ts";
+export * from "./torrent-file.ts";
 export * from "./metadata.ts";
 export * from "./verify.ts";
 export * from "./hashes.ts";
@@ -48,6 +49,7 @@ export {
 	BencodeError,
 	decodeBencode,
 	decodeBencodePrefix,
+	dictValueSpan,
 	encodeBencode,
 	type BencodeDict,
 	type BencodeInput,

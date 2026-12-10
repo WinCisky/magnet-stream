@@ -11,6 +11,7 @@ const MAX_PEER_HINTS = 50;
 /** `ws=` web seeds kept from a magnet (the engine uses at most MAX_WEB_SEEDS of those it accepts, webseed.ts). */
 const MAX_MAGNET_WEB_SEEDS = 16;
 const MAX_URL = 2048;
+const MAX_TRACKER_URL = 1024;
 const MAX_NAME = 1024;
 
 export interface Magnet {
@@ -61,7 +62,7 @@ export function parseMagnet(input: string): Magnet {
 	const trackers = params
 		.getAll("tr")
 		.map((t) => t.trim())
-		.filter((t) => /^(udp|https?|wss?):\/\/[^\s]+$/i.test(t) && t.length <= 1024)
+		.filter(isTrackerUrl)
 		.slice(0, MAX_TRACKERS);
 	const peers = params
 		.getAll("x.pe")
@@ -71,7 +72,7 @@ export function parseMagnet(input: string): Magnet {
 	const webSeeds = params
 		.getAll("ws")
 		.map((w) => w.trim())
-		.filter((w) => /^https?:\/\/[^\s]+$/i.test(w) && w.length <= MAX_URL)
+		.filter(isWebSeedUrl)
 		.slice(0, MAX_MAGNET_WEB_SEEDS);
 	const dn = params.get("dn");
 	return {
@@ -84,6 +85,39 @@ export function parseMagnet(input: string): Magnet {
 		peers: [...new Set(peers)],
 		webSeeds: [...new Set(webSeeds)],
 	};
+}
+
+/** A tracker a magnet may name (`udp`, `http(s)`, `ws(s)`; its host is checked where it is used). */
+export function isTrackerUrl(url: string): boolean {
+	return /^(udp|https?|wss?):\/\/[^\s]+$/i.test(url) && url.length <= MAX_TRACKER_URL;
+}
+
+/** A web seed a magnet may name (http(s); webseed.ts checks the host before any request). */
+export function isWebSeedUrl(url: string): boolean {
+	return /^https?:\/\/[^\s]+$/i.test(url) && url.length <= MAX_URL;
+}
+
+/**
+ * The magnet link of a `Magnet` (a .torrent's, torrent-file.ts): `xt`
+ * (btih and/or btmh), `dn`, then `ws=` and `tr=` while the link stays
+ * within MAX_MAGNET_LENGTH (those that don't fit are left out).
+ * `parseMagnet` of the result gives the same info-hashes.
+ */
+export function magnetUri(m: Pick<Magnet, "infoHashHex" | "v1" | "v2" | "name" | "trackers" | "webSeeds">): string {
+	let out = "magnet:?";
+	const xt: string[] = [];
+	if (m.v1) xt.push(`xt=urn:btih:${m.v1}`);
+	if (m.v2) xt.push(`xt=urn:btmh:1220${m.v2}`);
+	if (xt.length === 0) xt.push(`xt=urn:btih:${m.infoHashHex}`);
+	out += xt.join("&");
+	const add = (key: string, value: string) => {
+		const part = `&${key}=${encodeURIComponent(value)}`;
+		if (out.length + part.length <= MAX_MAGNET_LENGTH) out += part;
+	};
+	if (m.name) add("dn", m.name.slice(0, MAX_NAME));
+	for (const w of m.webSeeds) add("ws", w);
+	for (const t of m.trackers) add("tr", t);
+	return out;
 }
 
 /** 40 hex or 32 base32 → lowercase hex; undefined if neither. */

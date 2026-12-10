@@ -320,3 +320,56 @@ export function parseSize(text: string): number {
 	if (!Number.isSafeInteger(n) || n <= 0) throw new RangeError(`bad size "${text}"`);
 	return n;
 }
+
+export interface TorrentFileOptions {
+	/** `announce`: the first tracker. */
+	announce?: string;
+	/** `announce-list` (BEP 12): tiers of trackers. */
+	announceList?: readonly (readonly string[])[];
+	/** The top-level `url-list` (BEP 19 web seeds, outside the info dict: where real torrents put them). */
+	urlList?: string | readonly string[];
+	/** `comment`, `created by`, `creation date`: ignored by readers. */
+	comment?: string;
+	/** v2 and hybrid: write the `piece layers` dict (default true). */
+	pieceLayers?: boolean;
+	/** Extra top-level keys, written as given (odd shapes for refusal tests). */
+	extra?: Record<string, BValue>;
+}
+
+/**
+ * The bytes of a real .torrent file for `torrent`: its info dict copied
+ * byte for byte (`torrent.info`, never re-encoded), beside the trackers
+ * and the top-level `url-list`.
+ */
+export function torrentFile(torrent: FakeTorrent, options: TorrentFileOptions = {}): Uint8Array {
+	const outer: Record<string, BValue> = { ...(options.extra ?? {}) };
+	if (options.announce !== undefined) outer.announce = options.announce;
+	if (options.announceList !== undefined) outer["announce-list"] = options.announceList.map((tier) => [...tier]);
+	if (options.urlList !== undefined) outer["url-list"] = typeof options.urlList === "string" ? options.urlList : [...options.urlList];
+	if (options.comment !== undefined) outer.comment = options.comment;
+	outer["created by"] = "fake-peer";
+	outer["creation date"] = 1_700_000_000;
+	const text = new TextEncoder();
+	const raw = new Map<string, Uint8Array>();
+	if (options.pieceLayers !== false && torrent.pieceLayers.size > 0) {
+		// Keys are the 32-byte pieces roots (binary): encoded by hand, sorted as raw bytes.
+		const roots = [...torrent.pieceLayers.keys()].sort();
+		const layer: Uint8Array[] = [text.encode("d")];
+		for (const root of roots) {
+			const hashes = torrent.pieceLayers.get(root)!;
+			layer.push(text.encode("32:"), Buffer.from(root, "hex"), text.encode(`${hashes.length}:`), hashes);
+		}
+		layer.push(text.encode("e"));
+		raw.set("piece layers", concat(layer));
+	}
+	raw.set("info", torrent.info);
+	const parts: Uint8Array[] = [text.encode("d")];
+	const keys = [...Object.keys(outer), ...raw.keys()].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+	for (const key of keys) {
+		const name = Buffer.from(key);
+		parts.push(text.encode(`${name.length}:`), name);
+		parts.push(raw.get(key) ?? bencode(outer[key]));
+	}
+	parts.push(text.encode("e"));
+	return concat(parts);
+}

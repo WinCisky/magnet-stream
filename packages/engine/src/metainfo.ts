@@ -175,7 +175,7 @@ export async function parseInfoDict(bytes: Uint8Array, expected: string | Expect
 }
 
 /** BEP 19 `url-list`: one string or a list of them (anything else is ignored); bounded. */
-function webSeedList(value: Bencoded | undefined): string[] {
+export function webSeedList(value: Bencoded | undefined): string[] {
 	const items = value instanceof Uint8Array ? [value] : Array.isArray(value) ? value.slice(0, 64) : [];
 	const out: string[] = [];
 	for (const item of items) {

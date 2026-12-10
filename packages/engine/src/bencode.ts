@@ -98,6 +98,27 @@ export function decodeBencodePrefix(data: Uint8Array, limits: BencodeLimits = {}
 	return { value: result, length: at };
 }
 
+/**
+ * Where the value of `key` sits in a bencoded top-level dict: its exact
+ * bytes are `data.subarray(start, end)` (a .torrent's `info`, hashed as it
+ * appears, never re-encoded). Undefined: no such key. Decode the whole
+ * buffer with decodeBencode first: this only walks the dict's entries.
+ */
+export function dictValueSpan(data: Uint8Array, key: string, limits: BencodeLimits = {}): { start: number; end: number } | undefined {
+	if (data[0] !== 0x64 /* d */) throw new BencodeError("not a dict at byte 0");
+	let at = 1;
+	for (;;) {
+		if (at >= data.length) throw new BencodeError(`unterminated dict at byte ${at}`);
+		if (data[at] === 0x65 /* e */) return undefined;
+		const k = decodeBencodePrefix(data.subarray(at), limits);
+		if (!(k.value instanceof Uint8Array)) throw new BencodeError(`dict key is not a string at byte ${at}`);
+		at += k.length;
+		const v = decodeBencodePrefix(data.subarray(at), limits);
+		if (utf8.decode(k.value) === key) return { start: at, end: at + v.length };
+		at += v.length;
+	}
+}
+
 export type BencodeInput = number | string | Uint8Array | BencodeInput[] | { [key: string]: BencodeInput | undefined } | Map<string, BencodeInput>;
 
 const text = new TextEncoder();

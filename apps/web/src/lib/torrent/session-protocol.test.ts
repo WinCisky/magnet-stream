@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MAX_PIECE, parsePageMessage, parseWorkerMessage } from "./session-protocol";
+import { MAX_TORRENT_FILE_SIZE } from "@magnet-stream/engine/torrent-file";
+import { MAX_PIECE, MAX_TORRENT_BYTES, parsePageMessage, parseWorkerMessage } from "./session-protocol";
 
 describe("session messages", () => {
 	it("accepts a start and the recovery messages, and rejects anything else", () => {
@@ -139,6 +140,7 @@ describe("session messages", () => {
 		const info = new ArrayBuffer(8);
 		const listing = { infoHash: "a".repeat(40), name: "x", size: 1, pieceLength: 16384, files: [{ path: "x", size: 1, offset: 0 }] };
 		expect(parseWorkerMessage({ type: "files", listing, info, source: "peer" })?.type).toBe("files");
+		expect(parseWorkerMessage({ type: "files", listing, info, source: "file" })?.type).toBe("files");
 		expect(parseWorkerMessage({ type: "files", listing, info, source: "external" })).toBeNull();
 	});
 
@@ -169,6 +171,18 @@ describe("session messages", () => {
 		expect(parseWorkerMessage({ ...progress, live: undefined })).toBeNull();
 		expect(parseWorkerMessage({ ...progress, windowBytes: -1 })).toBeNull();
 		expect(parseWorkerMessage({ ...progress, rateThreshold: 1.5 })).toBeNull();
+	});
+
+	it("validates the .torrent bytes of a start (IMP-01): an ArrayBuffer, not empty, within the cap", () => {
+		const start = { type: "start", magnet: "magnet:?xt=urn:btih:aa", gatewayUrl: "http://127.0.0.1:8787", seedersUrl: "http://127.0.0.1:8080" };
+		const torrent = new Uint8Array([0x64, 0x65]).buffer;
+		expect(parsePageMessage({ ...start, torrent })).toEqual({ ...start, torrent });
+		expect(parsePageMessage({ ...start, torrent, capMs: 30_000, upload: true })).toEqual({ ...start, torrent, capMs: 30_000, upload: true });
+		expect(MAX_TORRENT_BYTES).toBe(MAX_TORRENT_FILE_SIZE);
+		expect(parsePageMessage({ ...start, torrent: new ArrayBuffer(MAX_TORRENT_BYTES) })?.type).toBe("start");
+		for (const bad of [new ArrayBuffer(0), new ArrayBuffer(MAX_TORRENT_BYTES + 1), new Uint8Array(4), "d4:infode", [1, 2], null]) {
+			expect(parsePageMessage({ ...start, torrent: bad })).toBeNull();
+		}
 	});
 
 	it("validates the WebRTC messages both ways (M5-03): ids, SDPs, the transferred channel", () => {

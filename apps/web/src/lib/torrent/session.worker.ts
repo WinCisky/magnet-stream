@@ -37,6 +37,12 @@
 // ranges, directly (no gateway, no billed request), verified like any
 // peer's blocks; their bytes are counted on the `webseed` path.
 //
+// .torrent files (IMP-01): `start` may carry the file's bytes beside the
+// page's magnet of it. Its info dict is the metadata at once (source
+// `file`, verified like any other, kept in session memory so a reload
+// resumes from the magnet alone); its trackers and top-level `url-list`
+// join the magnet's. The /peers stream is still asked for peers.
+//
 // WebRTC peers (M5-03): with the page's go-ahead (`webrtc` in `start`: it
 // can hand data channels over, rtc-host.ts), the engine announces to the
 // magnet's `wss:` trackers beside the tunnels and connects to WebTorrent
@@ -46,13 +52,19 @@
 import {
 	ConnectionManager,
 	MetadataFetcher,
+	MAX_TORRENT_TRACKERS,
+	TorrentFileError,
 	listing,
+	magnetOf,
+	magnetUri as magnetLink,
 	parseMagnet,
+	parseTorrentFile,
 	pieceSize,
 	readPeerBody,
 	type Metainfo,
 	type MetadataResult,
 	type PeerBook,
+	type ParsedTorrentFile,
 	type PieceSource,
 	type Recovery,
 	type VpsAttempts,
@@ -173,7 +185,7 @@ scope.onmessage = (event: MessageEvent) => {
 	}
 	if (msg.type === "start") {
 		share = msg.upload ?? true;
-		void start(msg.magnet, msg.gatewayUrl, msg.seedersUrl, msg.capMs, msg.escalation, msg.webrtc === true);
+		void start(msg.magnet, msg.gatewayUrl, msg.seedersUrl, msg.capMs, msg.escalation, msg.webrtc === true, msg.torrent);
 		return;
 	}
 	if (msg.type === "rtc-channel" || msg.type === "rtc-local" || msg.type === "rtc-failed") {
@@ -243,6 +255,7 @@ async function start(
 	capMs: number | undefined,
 	escalation: EscalationStart | undefined,
 	webrtc: boolean,
+	torrentBytes?: ArrayBuffer,
 ): Promise<void> {
 	stop();
 	let magnet;
@@ -254,6 +267,28 @@ async function start(
 	}
 	lookup = new AbortController();
 	const signal = lookup.signal;
+	// A .torrent file (IMP-01): its info dict is the metadata, checked like
+	// any other; its trackers and top-level url-list join the magnet's.
+	let torrent: ParsedTorrentFile | undefined;
+	if (torrentBytes) {
+		try {
+			torrent = await parseTorrentFile(new Uint8Array(torrentBytes));
+		} catch (e) {
+			if (!signal.aborted) fail(e instanceof TorrentFileError ? e.message : "The .torrent file couldn't be read");
+			return;
+		}
+		if (signal.aborted) return;
+		const named = magnetOf(torrent);
+		if (named.infoHashHex !== magnet.infoHashHex || (magnet.v1 && magnet.v1 !== named.v1) || (magnet.v2 && magnet.v2 !== named.v2)) {
+			fail("The .torrent file doesn't match the torrent");
+			return;
+		}
+		magnet = {
+			...magnet,
+			trackers: [...new Set([...magnet.trackers, ...named.trackers])].slice(0, MAX_TORRENT_TRACKERS),
+			webSeeds: [...new Set([...magnet.webSeeds, ...named.webSeeds])],
+		};
+	}
 	const infoHash = magnet.infoHashHex;
 	const startedAt = Date.now();
 	// What earlier sessions kept (M3-04): the info dict and notes on the peers.
@@ -303,7 +338,8 @@ async function start(
 	session.addPeers(magnet.peers, "magnet");
 	const peersUrl = new URL("/peers", seedersUrl);
 	peersUrl.searchParams.set("ih", magnet.infoHashHex);
-	if (magnet.trackers.length > 0) peersUrl.searchParams.set("magnet", magnetUri);
+	// A .torrent's trackers may be more than its page magnet held: the VPS gets them all (in a magnet within the cap).
+	if (magnet.trackers.length > 0) peersUrl.searchParams.set("magnet", torrent ? magnetLink(magnet) : magnetUri);
 	const l: Lookup = {
 		session,
 		fetcher,
@@ -319,8 +355,10 @@ async function start(
 		files: undefined,
 	};
 	current = l;
-	// The kept info dict is checked against the info-hash like any other.
-	const fromCache = cached ? await l.race.offer(cached, "cache") : false;
+	// The file's info dict, or the kept one, is checked against the info-hash like any other.
+	const fromFile = torrent ? await l.race.offer(torrent.infoBytes, "file") : false;
+	const fromCache = !fromFile && cached ? await l.race.offer(cached, "cache") : false;
+	const known = fromFile || fromCache;
 	if (signal.aborted || manager !== session) return;
 	let count = 0;
 	l.discover = () => {
@@ -377,7 +415,7 @@ async function start(
 	// With the metadata and peers that delivered before, the session resumes
 	// without discovery; it asks the VPS only if they don't deliver.
 	const remembered = [...session.book.entries()].some((p) => p.remembered > 0 && !p.banned);
-	if (fromCache && remembered) deferDiscovery(session, l.discover);
+	if (known && remembered) deferDiscovery(session, l.discover);
 	else l.discover();
 	session.connect().catch(() => {
 		if (manager === session && session.socketsOpen === 0) l.tunnelDown = true;
@@ -386,7 +424,7 @@ async function start(
 		({ result, source }) => found(l, result, source, memory),
 		() => {},
 	);
-	if (!fromCache) watch(l);
+	if (!known) watch(l);
 }
 
 /** The metadata is verified: list the files, keep it (M3-04). */
@@ -738,7 +776,7 @@ function diagOf(l: Lookup): SessionDiag {
 		delivering: d.delivering,
 		seeds: d.seeds,
 		firstUnchokeMs: d.firstUnchokeMs === null ? null : Math.max(0, Math.round(d.firstUnchokeMs)),
-		metadata: d.metadata && (source === "cache" || source === "vps" || source === "peer") ? { source, ms: Math.max(0, Math.round(d.metadata.ms)) } : null,
+		metadata: d.metadata && (source === "cache" || source === "vps" || source === "peer" || source === "file") ? { source, ms: Math.max(0, Math.round(d.metadata.ms)) } : null,
 		sockets: d.sockets,
 		upgrades: d.upgrades,
 		messages: d.messagesSent,

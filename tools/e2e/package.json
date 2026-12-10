@@ -17,6 +17,7 @@
 		"e2e:few": "node src/few-seeders-session.ts",
 		"e2e:few-seeders": "node src/few-seeders-scenarios.ts",
 		"e2e:webseed": "node src/webseed-session.ts",
+		"e2e:torrent-file": "node src/torrent-file-session.ts",
 		"e2e:interop": "node src/utp-interop-session.ts",
 		"stack": "node src/stack.ts",
 		"typecheck": "tsc -p tsconfig.json",

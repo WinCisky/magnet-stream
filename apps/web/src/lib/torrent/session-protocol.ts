@@ -32,9 +32,12 @@ export interface SessionListing {
 	files: SessionFile[];
 }
 
-/** Where the verified info dict came from: session memory, the `/peers` stream's `info` line, or a peer (BEP 9). */
-export type MetadataOrigin = "cache" | "vps" | "peer";
-const METADATA_ORIGINS: readonly MetadataOrigin[] = ["cache", "vps", "peer"];
+/** Where the verified info dict came from: session memory, the `/peers` stream's `info` line, a peer (BEP 9), or a .torrent file the user gave. */
+export type MetadataOrigin = "cache" | "vps" | "peer" | "file";
+const METADATA_ORIGINS: readonly MetadataOrigin[] = ["cache", "vps", "peer", "file"];
+
+/** Largest .torrent file a `start` may carry (the engine's MAX_TORRENT_FILE_SIZE: the metadata cap plus 256 KiB). */
+export const MAX_TORRENT_BYTES = 16 * 1024 * 1024 + 256 * 1024;
 
 /** Dials of one class (ConnectionManager.diagnostics), failures by reason name. */
 export interface DialStats {
@@ -248,7 +251,18 @@ export type PageMessage =
 	 * `escalation`: the VPS gateway and thresholds (absent: escalation off).
 	 * `webrtc`: the page makes RTCPeerConnections for the session (rtc-host.ts; absent: no WebRTC peers).
 	 */
-	| { type: "start"; magnet: string; gatewayUrl: string; seedersUrl: string; capMs?: number; upload?: boolean; escalation?: EscalationStart; webrtc?: boolean }
+	| {
+			type: "start";
+			magnet: string;
+			gatewayUrl: string;
+			seedersUrl: string;
+			capMs?: number;
+			upload?: boolean;
+			escalation?: EscalationStart;
+			webrtc?: boolean;
+			/** The bytes of the .torrent file the session was started from (IMP-01; `magnet` is the page's magnet of it). */
+			torrent?: ArrayBuffer;
+	  }
 	/**
 	 * WebRTC (M5-03): the data channel of RTCPeerConnection `rtc`, transferred
 	 * to the worker (it opens there), the connection's local description
@@ -399,9 +413,11 @@ export function parsePageMessage(value: unknown): PageMessage | null {
 		if (!gatewayUrl || !seedersUrl) return null;
 		if (msg.upload !== undefined && typeof msg.upload !== "boolean") return null;
 		if (msg.webrtc !== undefined && typeof msg.webrtc !== "boolean") return null;
+		if (msg.torrent !== undefined && (!(msg.torrent instanceof ArrayBuffer) || msg.torrent.byteLength < 1 || msg.torrent.byteLength > MAX_TORRENT_BYTES)) return null;
 		const upload = {
 			...(msg.upload === undefined ? {} : { upload: msg.upload }),
 			...(msg.webrtc === undefined ? {} : { webrtc: msg.webrtc }),
+			...(msg.torrent === undefined ? {} : { torrent: msg.torrent as ArrayBuffer }),
 		};
 		let escalation = {};
 		if (msg.escalation !== undefined) {

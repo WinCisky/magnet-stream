@@ -9,7 +9,7 @@ Statuses: `todo` · `in progress` · `done` · `dropped` (with the reason).
 
 | id | item | kind | status |
 |---|---|---|---|
-| IMP-01 | `.torrent` files as input (upload, drag and drop) | feature | todo |
+| IMP-01 | `.torrent` files as input (upload, drag and drop) | feature | done |
 | IMP-02 | Timeout for WebRTC connections asked of the page | robustness | todo |
 | IMP-03 | One host filter for WebSocket trackers and web seeds | robustness | todo |
 | IMP-04 | Offers of a tracker that went away free their slots at once | robustness | todo |
@@ -95,6 +95,17 @@ Benefits:
      top-level `url-list` of a file is the real source.
    - The URL bar: no magnet in it for a file. The saved list (`saved-step`)
      shows the torrent by name as today.
+     *As built:* the URL bar and the saved list hold the file's magnet
+     (`torrentMagnet`: `xt` btih and/or btmh, `dn`, the top-level
+     `url-list` as `ws=`, then the trackers that fit within the magnet cap
+     of 8 KiB). Sessions, the saved list (`library-core.ts` records a
+     magnet) and a reload are all keyed by a magnet; with one in the URL a
+     reload resumes like any magnet: the info dict from session memory
+     (source `cache`), the web seeds and trackers from the magnet, no file
+     needed. Without it a reload would land on the empty home page. The
+     page parses the file (`torrent-input.ts`) only to make that magnet;
+     the worker parses the bytes again (untrusted there too) and refuses a
+     file whose hashes differ from the magnet's.
 3. *Not in scope:* fetching a `.torrent` from a URL. A browser can fetch
    it only if the site serving it sends CORS headers, which most do not;
    fetching it through the VPS would make the VPS fetch arbitrary URLs
@@ -120,6 +131,16 @@ filters. The file name, its trackers and its URLs are never logged.
   list shows without any metadata request (no `/metadata` hit on the test
   VPS, no `ut_metadata` message), every piece verified, bytes on the
   `webseed` path.
+
+*As built:* the `/peers` stream is asked with the magnet of all the
+file's trackers (its `magnet=` parameter, as for a magnet with `tr=`); a
+late `info` line from it is ignored (`late`). The engine's `parseTorrentFile`
+takes the `info` bytes with `dictValueSpan` (`bencode.ts`: the strict
+decoder checks the whole file first, the helper walks the top-level dict
+and returns the value's byte offsets), and the size cap is the metadata
+cap (16 MiB) plus 256 KiB (v2 `piece layers` live outside the info dict;
+they are ignored). A hybrid file is checked against both hashes, its wire
+hash is the v1 one, as `parseMagnet` picks it.
 
 **Done when.** A `.torrent` dropped on the page plays like a magnet, with
 its file list shown at once, its top-level `url-list` used as web seeds and
@@ -330,3 +351,4 @@ Needs a human decision (cost, legal exposure) recorded as a new
 | date | id | change |
 |---|---|---|
 | 2026-12-10 | — | document created from the post-M5 review |
+| 2026-12-10 | IMP-01 | done: `packages/engine/src/torrent-file.ts` (`parseTorrentFile`, `magnetOf`, `torrentMagnet`; `dictValueSpan` in `bencode.ts`, `magnetUri` in `magnet.ts`), `torrentFile` in `tools/fake-peer`; page: file picker and drag and drop (`magnet-form.svelte`), `torrent-input.ts`, `start.torrent` (validated, transferred), worker metadata source `file` kept in session memory; URL and saved list keep the file's magnet (see As built); tests: engine `torrent-file.test.ts`, web `torrent-input.test.ts`, `session-protocol.test.ts`, `metadata-race.test.ts`; `e2e:torrent-file` in `npm run e2e` |

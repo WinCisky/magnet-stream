@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from "svelte";
 	import ArrowUpIcon from "@lucide/svelte/icons/arrow-up";
+	import FileUpIcon from "@lucide/svelte/icons/file-up";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import RotateCwIcon from "@lucide/svelte/icons/rotate-cw";
 	import { Button } from "$lib/components/ui/button/index.js";
@@ -14,6 +15,7 @@
 		progress = null,
 		onSubmit,
 		onRetry = undefined,
+		onFile = undefined,
 	}: {
 		value: string;
 		verifying?: boolean;
@@ -24,9 +26,45 @@
 		onSubmit: () => void;
 		/** Shown with the error: look again in the same session. */
 		onRetry?: () => void;
+		/** A .torrent file was picked or dropped (one at a time). */
+		onFile?: (file: File) => void;
 	} = $props();
 
 	let inputEl: HTMLTextAreaElement | null = $state(null);
+	let fileEl: HTMLInputElement | null = $state(null);
+	/** A file is dragged over the box. */
+	let dragging = $state(false);
+
+	function takeFiles(files: FileList | null | undefined) {
+		if (!files || files.length === 0 || verifying || !onFile) return;
+		// One file at a time: the first one.
+		onFile(files[0]);
+	}
+
+	function handleFileChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		takeFiles(input.files);
+		// The same file picked again still fires a change.
+		input.value = "";
+	}
+
+	function hasFiles(e: DragEvent): boolean {
+		return e.dataTransfer?.types.includes("Files") === true;
+	}
+
+	function handleDragOver(e: DragEvent) {
+		if (!onFile || !hasFiles(e)) return;
+		e.preventDefault();
+		if (e.dataTransfer) e.dataTransfer.dropEffect = verifying ? "none" : "copy";
+		dragging = !verifying;
+	}
+
+	function handleDrop(e: DragEvent) {
+		if (!onFile || !hasFiles(e)) return;
+		e.preventDefault();
+		dragging = false;
+		takeFiles(e.dataTransfer?.files);
+	}
 
 	const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 	const phaseLabel = $derived(
@@ -62,7 +100,12 @@
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 	<div
 		onclick={() => inputEl?.focus()}
-		class="border-input bg-background dark:bg-input/30 focus-within:border-ring focus-within:ring-ring/50 flex cursor-text flex-col gap-2 rounded-2xl border p-3 shadow-sm transition-[color,box-shadow] focus-within:ring-3 has-[textarea:disabled]:opacity-60"
+		ondragover={handleDragOver}
+		ondragleave={() => (dragging = false)}
+		ondrop={handleDrop}
+		data-dragging={dragging ? "" : undefined}
+		data-testid="magnet-box"
+		class="data-[dragging]:border-ring data-[dragging]:ring-ring/50 data-[dragging]:ring-3 border-input bg-background dark:bg-input/30 focus-within:border-ring focus-within:ring-ring/50 flex cursor-text flex-col gap-2 rounded-2xl border p-3 shadow-sm transition-[color,box-shadow] focus-within:ring-3 has-[textarea:disabled]:opacity-60"
 	>
 		<!-- Grows with the link up to a few lines (trackers make magnets long), then scrolls. -->
 		<textarea
@@ -70,7 +113,7 @@
 			bind:value
 			disabled={verifying}
 			onkeydown={handleKeydown}
-			placeholder="Paste a magnet link: magnet:?xt=urn:btih:…"
+			placeholder={onFile ? "Paste a magnet link, or drop a .torrent file here" : "Paste a magnet link: magnet:?xt=urn:btih:…"}
 			aria-label="Magnet link"
 			rows={2}
 			class="placeholder:text-muted-foreground field-sizing-content max-h-40 min-h-12 w-full resize-none overflow-y-auto bg-transparent px-1 text-base break-all outline-none disabled:cursor-not-allowed md:text-sm"
@@ -84,6 +127,32 @@
 					<kbd class="font-sans">Enter</kbd> to search
 				{/if}
 			</p>
+			{#if onFile}
+				<input
+					bind:this={fileEl}
+					type="file"
+					accept=".torrent,application/x-bittorrent"
+					class="hidden"
+					aria-label="Torrent file"
+					data-testid="torrent-file-input"
+					onchange={handleFileChange}
+				/>
+				<Button
+					type="button"
+					variant="ghost"
+					size="sm"
+					disabled={verifying}
+					onclick={(e: MouseEvent) => {
+						e.stopPropagation();
+						fileEl?.click();
+					}}
+					aria-label="Open a .torrent file"
+					title="Open a .torrent file"
+				>
+					<FileUpIcon />
+					.torrent
+				</Button>
+			{/if}
 			<Button
 				type="submit"
 				size="icon-sm"

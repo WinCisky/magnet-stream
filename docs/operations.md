@@ -977,6 +977,27 @@ line in the tunnel summary. Records from before M4-10 have no `attempts`
 and count nothing. The 2026-11-24 session would read `notOpened: { error:
 5 }`.
 
+### `.torrent` file refused or not playing
+
+A `.torrent` picked or dropped on the home page (IMP-01) is read in the
+page and parsed again in the session worker; nothing about it (its name,
+trackers, web seeds, info-hash) is logged or put in the diagnostics.
+
+- *"This .torrent file is too large."*: over 16 MiB + 256 KiB (the metadata
+  cap plus room for the outer dict), refused before it is read.
+- *"This is not a valid .torrent file."*: not strict bencode, no `info`
+  dict, no piece hashes, or an info dict that `parseInfoDict` refuses (the
+  limits of fetched metadata apply). Odd `announce`, `announce-list` or
+  `url-list` shapes are not a reason: they are skipped.
+- The file list shows but nothing downloads: the file's trackers reach the
+  VPS through the `/peers` stream (its `magnet=` parameter) and its
+  top-level `url-list` becomes web seeds, which must allow CORS
+  (*Web seeds and WebRTC peers* above; `health.tunnel.details.webseeds` in a report).
+- A session started from a file has metadata source `file` in the report
+  (`visits[].sessions[].metadata.source`); after a reload it is `cache`:
+  the URL holds the file's magnet and the info dict comes from session
+  memory.
+
 ### Inbound port unreachable
 
 Escalated sessions join (`announced` ACTIVE) but get no inbound peers, or

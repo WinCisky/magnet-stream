@@ -18,7 +18,7 @@ describe("MetadataRace", () => {
 		expect(result.meta.name).toBe("a.mkv");
 		// The VPS line that comes later changes nothing.
 		expect(await race.offer(t.info, "vps")).toBe(false);
-		expect(race.rejected).toEqual({ cache: 0, vps: 0 });
+		expect(race.rejected).toEqual({ cache: 0, vps: 0, file: 0 });
 	});
 
 	it("drops a tampered cache and a forged info line, and takes the right one", async () => {
@@ -29,7 +29,7 @@ describe("MetadataRace", () => {
 		tampered[tampered.length - 2] ^= 1;
 		expect(await race.offer(tampered, "cache")).toBe(false);
 		expect(await race.offer(forged.info, "vps")).toBe(false);
-		expect(race.rejected).toEqual({ cache: 1, vps: 1 });
+		expect(race.rejected).toEqual({ cache: 1, vps: 1, file: 0 });
 		expect(race.checking).toBe(false);
 		const pending = race.offer(t.info, "vps");
 		expect(race.checking).toBe(true);
@@ -37,6 +37,13 @@ describe("MetadataRace", () => {
 		const { source, result } = await race.done;
 		expect(source).toBe("vps");
 		expect(result.meta.name).toBe("right.mkv");
+	});
+
+	it("names a .torrent file the user gave (IMP-01)", async () => {
+		const t = await torrent("f.mkv");
+		const race = new MetadataRace(new MetadataFetcher({ expected: { v1: t.hash } }));
+		expect(await race.offer(t.info, "file")).toBe(true);
+		expect((await race.done).source).toBe("file");
 	});
 
 	it("says peer when BEP 9 won", async () => {

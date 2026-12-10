@@ -14,7 +14,7 @@ export class MetadataRace {
 	private readonly offered: { bytes: Uint8Array; origin: ExternalOrigin }[] = [];
 	private checks = 0;
 	/** Outside offers refused (did not hash right), by origin. */
-	readonly rejected: Record<ExternalOrigin, number> = { cache: 0, vps: 0 };
+	readonly rejected: Record<ExternalOrigin, number> = { cache: 0, vps: 0, file: 0 };
 	/** The verified metadata and where it came from. */
 	readonly done: Promise<{ result: MetadataResult; source: MetadataOrigin }>;
 

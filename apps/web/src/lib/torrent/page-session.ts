@@ -146,10 +146,18 @@ export class PageSession {
 	 * Parse the magnet in the worker, open the tunnel, and return the file
 	 * list. One /peers request. `capMs`: the lookup's hard cap (default 120 s).
 	 * A LookupFailedError leaves the session open for `retry()`.
+	 * `torrent`: the bytes of the .torrent file `magnet` was made from
+	 * (readTorrentFile), transferred to the worker: the file list is known
+	 * at once.
 	 */
-	lookup(magnet: string, opts: { gateway?: string; seeders?: string; capMs?: number; escalation?: EscalationStart } = {}): Promise<LookupResult> {
+	lookup(
+		magnet: string,
+		opts: { gateway?: string; seeders?: string; capMs?: number; escalation?: EscalationStart; torrent?: ArrayBuffer } = {},
+	): Promise<LookupResult> {
 		const done = this.waitFiles();
-		this.post({
+		const torrent = opts.torrent;
+		this.post(
+			{
 			type: "start",
 			magnet,
 			gatewayUrl: opts.gateway ?? GATEWAY_URL,
@@ -158,7 +166,10 @@ export class PageSession {
 			upload: readShare(),
 			escalation: opts.escalation ?? ESCALATION,
 			webrtc: this.rtc !== undefined,
-		});
+				...(torrent ? { torrent } : {}),
+			},
+			torrent ? [torrent] : [],
+		);
 		return done;
 	}
 

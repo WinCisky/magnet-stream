@@ -15,6 +15,7 @@
 		progress = null,
 		onSubmit,
 		onRetry = undefined,
+		onFile = undefined,
 		onShowSaved,
 	}: {
 		value: string;
@@ -24,6 +25,7 @@
 		progress?: LookupProgress | null;
 		onSubmit: () => void;
 		onRetry?: () => void;
+		onFile?: (file: File) => void;
 		onShowSaved: () => void;
 	} = $props();
 </script>
@@ -44,6 +46,6 @@
 			<img src={`${import.meta.env.BASE_URL.replace(/\/?$/, "/")}favicon.svg`} alt="" class="size-8 shrink-0 sm:size-9" />
 			What do you want to watch?
 		</h1>
-		<MagnetForm bind:value {verifying} {phase} {error} {progress} {onSubmit} {onRetry} />
+		<MagnetForm bind:value {verifying} {phase} {error} {progress} {onSubmit} {onRetry} {onFile} />
 	</div>
 </PageShell>
