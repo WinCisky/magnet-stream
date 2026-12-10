@@ -9,7 +9,8 @@
 		"./metainfo": "./src/metainfo.ts",
 		"./bencode": "./src/bencode.ts",
 		"./blocks-stream": "./src/blocks-stream.ts",
-		"./picker": "./src/picker.ts"
+		"./picker": "./src/picker.ts",
+		"./ws-tracker": "./src/ws-tracker.ts"
 	},
 	"scripts": {
 		"test": "vitest run",

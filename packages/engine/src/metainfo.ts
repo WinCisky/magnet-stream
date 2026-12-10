@@ -24,6 +24,12 @@ export interface MetainfoFile {
 	padding?: boolean;
 	/** v2: SHA-256 merkle root of the file's 16 KiB blocks (absent for empty files). */
 	piecesRoot?: Uint8Array;
+	/**
+	 * Multi-file torrents: the path components below the root as the info
+	 * dict gives them (not sanitised: only for web seed URLs, BEP 19, where
+	 * each one is percent-encoded).
+	 */
+	parts?: string[];
 }
 
 export type TorrentVersion = "v1" | "v2" | "hybrid";
@@ -45,6 +51,12 @@ export interface Metainfo {
 	/** v1 and hybrid: 20 bytes per piece. Empty for v2-only. */
 	pieceHashes: Uint8Array;
 	files: MetainfoFile[];
+	/** The files sit in a directory named `name` (v1 `files` list, or a v2 tree that is not one file at its root). */
+	multiFile?: boolean;
+	/** The name as the info dict gives it (not sanitised: only for web seed URLs). */
+	rawName?: string;
+	/** `url-list` of the info dict (BEP 19 web seeds), unvalidated: at most 16 strings of at most 2048 characters. */
+	urlList?: string[];
 }
 
 export interface ExpectedHashes {
@@ -102,7 +114,8 @@ export async function parseInfoDict(bytes: Uint8Array, expected: string | Expect
 		throw new MetainfoError(`Info dict is not valid bencode: ${(e as Error).message}`);
 	}
 	if (!(info instanceof Map)) throw new MetainfoError("Info dict is not a dictionary");
-	const name = sanitizeComponent(text(info, "name"));
+	const rawName = text(info, "name");
+	const name = sanitizeComponent(rawName);
 	const pieceLength = getInt(info, "piece length");
 	if (pieceLength === undefined || pieceLength <= 0 || pieceLength > lim.maxPieceLength) throw new MetainfoError("Bad piece length");
 
@@ -142,6 +155,8 @@ export async function parseInfoDict(bytes: Uint8Array, expected: string | Expect
 
 	const v1Hex = hasV1 ? sha1 : undefined;
 	const v2Hex = hasV2 ? await v2Hash() : undefined;
+	const multiFile = hasV1 ? Array.isArray(info.get("files")) : !(files.length === 1 && files[0].parts === undefined);
+	const urlList = webSeedList(info.get("url-list"));
 	return {
 		infoHash: v1Hex ?? v2Hex!.slice(0, 40),
 		...(v1Hex ? { infoHashV1: v1Hex } : {}),
@@ -153,7 +168,23 @@ export async function parseInfoDict(bytes: Uint8Array, expected: string | Expect
 		pieceCount,
 		pieceHashes,
 		files,
+		multiFile,
+		rawName,
+		...(urlList.length > 0 ? { urlList } : {}),
 	};
+}
+
+/** BEP 19 `url-list`: one string or a list of them (anything else is ignored); bounded. */
+function webSeedList(value: Bencoded | undefined): string[] {
+	const items = value instanceof Uint8Array ? [value] : Array.isArray(value) ? value.slice(0, 64) : [];
+	const out: string[] = [];
+	for (const item of items) {
+		if (!(item instanceof Uint8Array) || item.length === 0 || item.length > 2048) continue;
+		const url = utf8(item).trim();
+		if (url !== "" && !out.includes(url)) out.push(url);
+		if (out.length >= 16) break;
+	}
+	return out;
 }
 
 function v1Files(info: BencodeDict, name: string, lim: Required<MetainfoLimits>): MetainfoFile[] {
@@ -172,10 +203,11 @@ function v1Files(info: BencodeDict, name: string, lim: Required<MetainfoLimits>)
 		if (length === undefined || length < 0) throw new MetainfoError("Bad file length");
 		const parts = entry.get("path.utf-8") ?? entry.get("path");
 		if (!Array.isArray(parts) || parts.length === 0 || parts.length > lim.maxPathDepth) throw new MetainfoError("Bad file path");
-		const path = parts.map((p) => sanitizeComponent(p instanceof Uint8Array ? utf8(p) : "")).join("/");
+		const raw = parts.map((p) => (p instanceof Uint8Array ? utf8(p) : ""));
+		const path = raw.map(sanitizeComponent).join("/");
 		const attr = getBytes(entry, "attr");
 		const padding = (attr !== undefined && utf8(attr).includes("p")) || path.startsWith(".pad/") || path.includes("_____padding_file_");
-		files.push({ path, length, offset, ...(padding ? { padding: true } : {}) });
+		files.push({ path, length, offset, ...(padding ? { padding: true } : {}), parts: raw });
 		offset += length;
 		if (!Number.isSafeInteger(offset)) throw new MetainfoError("Torrent too large");
 	}
@@ -210,7 +242,7 @@ function v2Files(tree: BencodeDict, name: string, pieceLength: number, lim: Requ
 	let offset = 0;
 	leaves.forEach((leaf, i) => {
 		const path = single ? name : leaf.parts.map(sanitizeComponent).join("/");
-		files.push({ path, length: leaf.length, offset, ...(leaf.root ? { piecesRoot: leaf.root } : {}) });
+		files.push({ path, length: leaf.length, offset, ...(leaf.root ? { piecesRoot: leaf.root } : {}), ...(single ? {} : { parts: leaf.parts }) });
 		offset += leaf.length;
 		const more = leaves.slice(i + 1).some((l) => l.length > 0);
 		if (more && leaf.length > 0) offset = Math.ceil(offset / pieceLength) * pieceLength;

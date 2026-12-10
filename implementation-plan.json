@@ -1,5 +1,5 @@
 {
-  "plan_version": "1.6",
+  "plan_version": "1.7",
   "resolved_decisions": [
     {
       "id": "OQ-01",
@@ -52,7 +52,7 @@
     },
     {
       "id": "OQ-05",
-      "decision": "I torrent solo-v2 (BEP 52) sono in scope, insieme a v1 e ibridi.",
+      "decision": "I torrent solo-v2 (BEP 52) sono in scope, insieme a v1 e ibridi. Confermato dal committente il 2026-12-10 (chiude la domanda aperta di docs/architecture.md).",
       "applied_to": [
         "M2-02",
         "M2-03",
@@ -72,10 +72,11 @@
     },
     {
       "id": "OQ-07",
-      "decision": "Timeout di sessione di 2 ore su entrambi i gateway (configurabile).",
+      "decision": "Timeout di sessione di 2 ore su entrambi i gateway (configurabile, `TUNNEL_SESSION_TIMEOUT_S`). Rivista il 2026-12-10 su proposta accettata dal committente: il limite vale per una sessione del gateway, non per il download. Quando il gateway chiude la sessione al limite (codice 4001; gli upgrade successivi ricevono 410) l'engine apre una nuova sessione e prosegue, ridialando dalla memoria della sessione: un download continua fino al completamento finché fa progressi (lo chiude il timeout di stallo, 60 s senza progressi) e finché la pagina lo tiene attivo; l'escalation al VPS rinnova la propria sessione allo stesso modo, senza contarlo come tentativo fallito. Costo: un upgrade fatturato per WebSocket ogni 2 ore. Default proposto e adottato: 2 h per sessione del gateway, nessun limite complessivo per download.",
       "applied_to": [
         "M2-01",
-        "M4-01"
+        "M4-01",
+        "M5-04"
       ]
     },
     {

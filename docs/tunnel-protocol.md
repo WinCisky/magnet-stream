@@ -415,6 +415,12 @@ Client duties that follow:
 - **Connection keep-alive.** A peer that keeps us choked often sends
   nothing for minutes; to keep such a connection the client sends a
   peer-wire keep-alive (4 zero bytes) on it within the idle timeout.
+- **Session renewal (OQ-07).** The length cap ends a gateway session, not
+  the download: on close code 4001 the client opens its next WebSockets
+  with a new `?session=` (the ended one answers 410 to any upgrade) and
+  redials from memory, so a download that keeps progressing runs until
+  complete. The VPS escalation renews its own session the same way and
+  re-announces at once (`packages/engine/src/connection-manager.ts`).
 
 WebSocket close codes (`SessionCloseCode`):
 

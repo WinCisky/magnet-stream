@@ -18,7 +18,9 @@ The spike can pull from either source:
   `--seed/--size/--piece-length`;
 - **a real, legal torrent** (`--torrent file.torrent`) and candidate peers
   (`--peer`, `--peers-file`), e.g. a Linux ISO swarm, with peers from
-  `services/seeders` running locally (`GET /peers?hash=…`). The spike keeps
+  `services/seeders` running locally (`GET /peers?ih=…`, live ones first:
+  e.g. `curl -sN '<seeders>/peers?ih=<hash>' | jq -r 'select(.alive) | .peer'
+  > peers.txt`). The spike keeps
   up to `--connections` peers delivering and replaces the ones that fail.
 
 1. **Deploy the gateway** from `apps/gateway` (token from the environment,

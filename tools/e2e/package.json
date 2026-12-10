@@ -16,13 +16,15 @@
 		"e2e:lookup": "node src/lookup-session.ts",
 		"e2e:few": "node src/few-seeders-session.ts",
 		"e2e:few-seeders": "node src/few-seeders-scenarios.ts",
+		"e2e:webseed": "node src/webseed-session.ts",
 		"e2e:interop": "node src/utp-interop-session.ts",
 		"stack": "node src/stack.ts",
 		"typecheck": "tsc -p tsconfig.json",
 		"e2e:opfs": "node src/opfs-store.ts",
 		"e2e:resume": "node src/resume-session.ts",
 		"e2e:stream": "node src/stream-session.ts",
-		"e2e:libmedia": "node src/libmedia-session.ts"
+		"e2e:libmedia": "node src/libmedia-session.ts",
+		"e2e:webrtc": "node src/webrtc-session.ts"
 	},
 	"dependencies": {
 		"@magnet-stream/engine": "0.1.0",

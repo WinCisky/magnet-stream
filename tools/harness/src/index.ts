@@ -306,3 +306,5 @@ export function startGateway(opts: { vars?: Record<string, string> } = {}): Prom
 export { startPeersStub, type PeersStub, type StubLine, type StubLines } from "./peers-stub.ts";
 export { startFakeTracker, type FakeTracker, type FakeTrackerOptions, type TrackerAnnounce } from "./tracker.ts";
 export { startFewSeedersStack, type FewSeedersStack, type FewSeedersStackOptions } from "./few-seeders.ts";
+export { startWsServer, type WsConnection, type WsServer, type WsServerOptions } from "./ws-server.ts";
+export { startFakeWsTracker, startWsTcpBridge, type FakeWsTracker, type FakeWsTrackerOptions, type WsTcpBridge, type WsTrackerAnnounce } from "./ws-tracker.ts";

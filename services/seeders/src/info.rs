@@ -139,7 +139,9 @@ impl InfoService {
         true
     }
 
-    /// The info dict: from the cache, or from a flight over `peers`.
+    /// The info dict: from the cache, or from a flight over `peers` (tests;
+    /// `/peers` and `/metadata` offer peers and watch the flight).
+    #[cfg(test)]
     pub async fn fetch(self: &Arc<Self>, info_hash: [u8; 20], peers: &[SocketAddr]) -> Outcome {
         if let Some(info) = self.cached(&info_hash).await {
             return Ok(info);

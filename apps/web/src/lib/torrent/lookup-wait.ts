@@ -2,7 +2,7 @@
 // management, "The file-list wait follows progress"). The lookup gives up
 // only when nothing is left to try (discovery finished, no live or unknown
 // candidate left, no dial in flight, no peer still able to serve the
-// metadata), or at a hard cap; never after a fixed time while candidates
+// metadata, no WebRTC peer on its way), or at a hard cap; never after a fixed time while candidates
 // remain. A failed lookup keeps its session: a retry restarts the clock and
 // carries on from the same peer book.
 //
@@ -33,6 +33,12 @@ export interface LookupFacts {
 	lastConnectAt: number;
 	/** An info dict from outside (cache, the `/peers` stream) is being checked. */
 	checking: boolean;
+	/**
+	 * WebRTC set-ups that may still bring a peer (M5-03): a WebSocket tracker
+	 * not answered yet, a connection coming up, offers out while a tracker
+	 * says its swarm has other peers. None without WebRTC peers.
+	 */
+	webrtc?: number;
 }
 
 /** Why a lookup gave up: nothing left to try, the cap, or no tunnel to dial through. */
@@ -67,7 +73,7 @@ export class LookupWait {
 /** Something may still bring the metadata. */
 export function hasHope(f: LookupFacts, now: number): boolean {
 	if (!f.discoveryDone || f.checking) return true;
-	if (f.candidates > 0 || f.dialling > 0 || f.fetching > 0) return true;
+	if (f.candidates > 0 || f.dialling > 0 || f.fetching > 0 || (f.webrtc ?? 0) > 0) return true;
 	return f.lastConnectAt > 0 && now - f.lastConnectAt < CONNECT_GRACE_MS;
 }
 

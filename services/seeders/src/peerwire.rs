@@ -57,7 +57,8 @@ pub enum WireError {
 }
 
 impl WireError {
-    /// Short, stable code for API responses.
+    /// Short, stable code (tests).
+    #[cfg(test)]
     pub fn code(&self) -> &'static str {
         match self {
             WireError::ConnectTimeout => "connect_timeout",

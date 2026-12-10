@@ -221,13 +221,13 @@ Nothing is ever sent anywhere. The code is in `src/lib/diagnostics/`.
 
 - **Visits.** One record per page load that did something:
   - what the user did (magnet submitted, file picked, saved video opened…);
-  - magnet-seeders' `/files` (the magnet's file list) and `/peers`
-    requests: outcomes, latency and errors;
+  - each magnet → file list lookup (the VPS's `/peers` stream and the
+    peers' metadata): outcomes, latency and errors;
   - uncaught errors;
   - the browser, OS and device class.
 - **Recoveries.** One record per video opened:
   - milestones: piece hashes, first peers, first data, 1/4/16 MiB ready;
-  - `/metadata` and `/swarm` outcomes, and the largest swarm size seen;
+  - the swarm as the engine last saw it (peers known, reachable, active);
   - worker requests by how they ended, time to unchoke, why candidates
     failed, and which clients served the data;
   - speed per 10 s window, stalls (5 s or more with no data), time from a

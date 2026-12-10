@@ -1,6 +1,7 @@
 // Messages between the page and the session worker. Both sides validate
 // before trusting anything: a bad message is ignored, never interpreted.
 
+import { validSdp } from "@magnet-stream/engine/ws-tracker";
 import type { StoreErrorCode } from "./piece-file.ts";
 import { MAX_LOOKUP_CAP_MS, MIN_LOOKUP_CAP_MS, type LookupFailure, type LookupProgress } from "./lookup-wait.ts";
 
@@ -80,8 +81,11 @@ export interface UploadDiag {
 /** The gateways a session's bytes go through (M4-08): the Cloudflare Durable Object, the VPS. */
 export const GATEWAY_PATHS = ["cloudflare", "vps"] as const;
 export type GatewayPathName = (typeof GATEWAY_PATHS)[number];
+/** Where a session's bytes come from: a gateway, web seeds fetched directly (M5-02, BEP 19), or WebRTC peers (M5-03). */
+export const DATA_PATHS = [...GATEWAY_PATHS, "webseed", "webrtc"] as const;
+export type DataPathName = (typeof DATA_PATHS)[number];
 
-/** Bytes through one gateway this session (counts only). */
+/** Bytes through one gateway (or from web seeds) this session (counts only). */
 export interface PathDiag {
 	/** Block bytes received through it. */
 	downloaded: number;
@@ -91,10 +95,34 @@ export interface PathDiag {
 	connections: number;
 }
 
-export type PathsDiag = Record<GatewayPathName, PathDiag>;
+/** By data path. (Records stored before M5-02 / M5-03 have no `webseed` / `webrtc`: read them with `?.`.) */
+export type PathsDiag = Record<DataPathName, PathDiag>;
 
 export function emptyPaths(): PathsDiag {
-	return { cloudflare: { downloaded: 0, uploaded: 0, connections: 0 }, vps: { downloaded: 0, uploaded: 0, connections: 0 } };
+	return {
+		cloudflare: { downloaded: 0, uploaded: 0, connections: 0 },
+		vps: { downloaded: 0, uploaded: 0, connections: 0 },
+		webseed: { downloaded: 0, uploaded: 0, connections: 0 },
+		webrtc: { downloaded: 0, uploaded: 0, connections: 0 },
+	};
+}
+
+/** Web seeds of a session (M5-02): counts and reason names only, never a URL. */
+export interface WebSeedDiag {
+	/** Web seeds accepted (http(s), public host, at most 4). */
+	sources: number;
+	/** URLs refused (scheme, host, credentials, over the limit). */
+	refused: number;
+	/** Attached now. */
+	connected: number;
+	/** Failures by reason (`network`: no CORS among others, `http_4xx`, `no_range`, …). */
+	failures: Record<string, number>;
+	/** Dropped for the session, by reason (`corrupt`: banned for bad data). */
+	dropped: Record<string, number>;
+}
+
+export function emptyWebSeeds(): WebSeedDiag {
+	return { sources: 0, refused: 0, connected: 0, failures: {}, dropped: {} };
 }
 
 /** Escalation to the VPS gateway (M4-06): `off` (no VPS gateway), `idle`, `joining`, `joined`, `unavailable`. */
@@ -204,17 +232,31 @@ export interface SessionDiag {
 	scout: ScoutStreamStats;
 	upload: UploadDiag;
 	escalation: EscalationDiag;
-	/** Bytes by the gateway that carried them (M4-08). */
+	/** Bytes by the path that carried them: a gateway (M4-08), web seeds (M5-02) or WebRTC peers (M5-03). */
 	paths: PathsDiag;
+	/** Web seeds (M5-02). */
+	webseeds: WebSeedDiag;
 }
+
+/** Ids of the page's RTCPeerConnections (one per offer or answer the engine asks for). */
+const MAX_RTC_ID = 2 ** 31 - 1;
 
 export type PageMessage =
 	/**
 	 * `capMs`: the lookup's hard cap (lookup-wait.ts; default 120 s).
 	 * `upload`: the "Share with peers" setting (default on).
 	 * `escalation`: the VPS gateway and thresholds (absent: escalation off).
+	 * `webrtc`: the page makes RTCPeerConnections for the session (rtc-host.ts; absent: no WebRTC peers).
 	 */
-	| { type: "start"; magnet: string; gatewayUrl: string; seedersUrl: string; capMs?: number; upload?: boolean; escalation?: EscalationStart }
+	| { type: "start"; magnet: string; gatewayUrl: string; seedersUrl: string; capMs?: number; upload?: boolean; escalation?: EscalationStart; webrtc?: boolean }
+	/**
+	 * WebRTC (M5-03): the data channel of RTCPeerConnection `rtc`, transferred
+	 * to the worker (it opens there), the connection's local description
+	 * once its ICE candidates are gathered, or its failure.
+	 */
+	| { type: "rtc-channel"; rtc: number; channel: RTCDataChannel }
+	| { type: "rtc-local"; rtc: number; sdp: string }
+	| { type: "rtc-failed"; rtc: number }
 	/** The "Share with peers" setting changed. */
 	| { type: "upload"; enabled: boolean }
 	/** Look for the file list again after a failed lookup, in the same session. */
@@ -290,6 +332,13 @@ export type WorkerMessage =
 	| { type: "stats"; upgrades: number; messages: number; known: number; delivered: number }
 	/** The session on a thin swarm: escalation, a rate under the bitrate (while recovering). */
 	| { type: "health"; health: SwarmHealth }
+	/**
+	 * WebRTC (M5-03): make RTCPeerConnection `rtc` (an offer of ours, or the
+	 * answer to a peer's `offer`), give it the peer's answer, close it.
+	 */
+	| { type: "rtc-create"; rtc: number; offer?: string }
+	| { type: "rtc-remote"; rtc: number; sdp: string }
+	| { type: "rtc-close"; rtc: number }
 	| { type: "error"; message: string };
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -312,9 +361,22 @@ function httpUrl(value: unknown): string | null {
 	}
 }
 
+const rtcId = (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= MAX_RTC_ID;
+
+/** A transferred RTCDataChannel (where the type exists: an instance of it). */
+function dataChannel(value: unknown): value is RTCDataChannel {
+	const RTC = (globalThis as { RTCDataChannel?: abstract new () => unknown }).RTCDataChannel;
+	if (RTC) return value instanceof RTC;
+	const c = record(value);
+	return c !== null && typeof c.send === "function" && typeof c.close === "function" && typeof c.addEventListener === "function";
+}
+
 export function parsePageMessage(value: unknown): PageMessage | null {
 	const msg = record(value);
 	if (!msg) return null;
+	if (msg.type === "rtc-channel") return rtcId(msg.rtc) && dataChannel(msg.channel) ? { type: "rtc-channel", rtc: msg.rtc as number, channel: msg.channel } : null;
+	if (msg.type === "rtc-local") return rtcId(msg.rtc) && validSdp(msg.sdp) ? { type: "rtc-local", rtc: msg.rtc as number, sdp: msg.sdp } : null;
+	if (msg.type === "rtc-failed") return rtcId(msg.rtc) ? { type: "rtc-failed", rtc: msg.rtc as number } : null;
 	if (msg.type === "stop") return { type: "stop" };
 	if (msg.type === "idle") return { type: "idle" };
 	if (msg.type === "retry") return { type: "retry" };
@@ -336,7 +398,11 @@ export function parsePageMessage(value: unknown): PageMessage | null {
 		const seedersUrl = httpUrl(msg.seedersUrl);
 		if (!gatewayUrl || !seedersUrl) return null;
 		if (msg.upload !== undefined && typeof msg.upload !== "boolean") return null;
-		const upload = msg.upload === undefined ? {} : { upload: msg.upload };
+		if (msg.webrtc !== undefined && typeof msg.webrtc !== "boolean") return null;
+		const upload = {
+			...(msg.upload === undefined ? {} : { upload: msg.upload }),
+			...(msg.webrtc === undefined ? {} : { webrtc: msg.webrtc }),
+		};
 		let escalation = {};
 		if (msg.escalation !== undefined) {
 			const e = parseEscalationStart(msg.escalation);
@@ -363,6 +429,13 @@ export function parseWorkerMessage(value: unknown): WorkerMessage | null {
 	const msg = record(value);
 	if (!msg || typeof msg.type !== "string") return null;
 	if (msg.type === "error") return typeof msg.message === "string" && msg.message.length < 300 ? { type: "error", message: msg.message } : null;
+	if (msg.type === "rtc-create") {
+		if (!rtcId(msg.rtc)) return null;
+		if (msg.offer === undefined) return { type: "rtc-create", rtc: msg.rtc as number };
+		return validSdp(msg.offer) ? { type: "rtc-create", rtc: msg.rtc as number, offer: msg.offer } : null;
+	}
+	if (msg.type === "rtc-remote") return rtcId(msg.rtc) && validSdp(msg.sdp) ? { type: "rtc-remote", rtc: msg.rtc as number, sdp: msg.sdp } : null;
+	if (msg.type === "rtc-close") return rtcId(msg.rtc) ? { type: "rtc-close", rtc: msg.rtc as number } : null;
 	if (msg.type === "peers") return Number.isInteger(msg.count) && (msg.count as number) >= 0 ? { type: "peers", count: msg.count as number } : null;
 	if (msg.type === "stats") {
 		const counts = [msg.upgrades, msg.messages, msg.known, msg.delivered];
@@ -475,7 +548,7 @@ export function parsePaths(value: unknown): PathsDiag | null {
 	const p = record(value);
 	if (!p) return null;
 	const out = emptyPaths();
-	for (const name of GATEWAY_PATHS) {
+	for (const name of DATA_PATHS) {
 		const one = record(p[name]);
 		if (!one || ![one.downloaded, one.uploaded, one.connections].every(count)) return null;
 		out[name] = { downloaded: one.downloaded as number, uploaded: one.uploaded as number, connections: one.connections as number };
@@ -552,6 +625,8 @@ export function parseDiag(value: unknown): SessionDiag | null {
 	if (!escalation) return null;
 	const paths = parsePaths(d.paths);
 	if (!paths) return null;
+	const webseeds = parseWebSeeds(d.webseeds);
+	if (!webseeds) return null;
 	const [connected, unchoked, delivering, seeds, sockets, upgrades, messages, recycles, untestedHighWater] = counts as number[];
 	return {
 		dials,
@@ -570,7 +645,35 @@ export function parseDiag(value: unknown): SessionDiag | null {
 		upload,
 		escalation,
 		paths,
+		webseeds,
 	};
+}
+
+/** Web seed counters (M5-02): counts, and reason names (never a URL), at most 16 each. */
+export function parseWebSeeds(value: unknown): WebSeedDiag | null {
+	const w = record(value);
+	if (!w || ![w.sources, w.refused, w.connected].every(count)) return null;
+	const failures = parseReasons(w.failures);
+	const dropped = parseReasons(w.dropped);
+	if (!failures || !dropped) return null;
+	return { sources: w.sources as number, refused: w.refused as number, connected: w.connected as number, failures, dropped };
+}
+
+/** A web seed failure reason (`network`, `http_4xx`, …): lower-case letters, digits, `_`. */
+export const WEB_SEED_REASON = /^[a-z][a-z0-9_]{0,31}$/;
+
+function parseReasons(value: unknown): Record<string, number> | null {
+	const r = record(value);
+	if (!r) return null;
+	const entries = Object.entries(r);
+	if (entries.length > MAX_REASONS) return null;
+	const out: Record<string, number> = {};
+	for (const [k, v] of entries) {
+		// (`constructor` fits the shape, but would read as inherited when merged.)
+		if (!WEB_SEED_REASON.test(k) || k in Object.prototype || !count(v)) return null;
+		out[k] = v as number;
+	}
+	return out;
 }
 
 function parseListing(value: unknown): SessionListing | null {

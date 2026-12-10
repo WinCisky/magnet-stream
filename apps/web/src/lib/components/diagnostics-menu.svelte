@@ -131,6 +131,10 @@
 					<span data-metric="path-cloudflare-mb" data-bytes={paths.cloudflare.downloaded}>{mb(paths.cloudflare.downloaded)} MB</span>
 					<span>Received through the VPS</span>
 					<span data-metric="path-vps-mb" data-bytes={paths.vps.downloaded}>{mb(paths.vps.downloaded)} MB</span>
+					<span>Received from web seeds</span>
+					<span data-metric="path-webseed-mb" data-bytes={paths.webseed.downloaded}>{mb(paths.webseed.downloaded)} MB</span>
+					<span>Received from WebRTC peers</span>
+					<span data-metric="path-webrtc-mb" data-bytes={paths.webrtc.downloaded}>{mb(paths.webrtc.downloaded)} MB</span>
 				</span>
 			{/if}
 			{#if escalation}

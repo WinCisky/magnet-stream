@@ -54,3 +54,19 @@ export {
 	type Bencoded,
 } from "./bencode.ts";
 export * from "./upload.ts";
+export * from "./webseed.ts";
+export * from "./ws-tracker.ts";
+export {
+	RtcTransport,
+	WebPeers,
+	decodeHandshake as decodePeerHandshake,
+	encodeHandshake as encodePeerHandshake,
+	rtcHandshake,
+	type DataChannelLike,
+	type RtcAnswer,
+	type RtcOffer,
+	type RtcProvider,
+	type WebPeersHost,
+	type WebRtcOptions,
+	type WebRtcStats,
+} from "./webrtc.ts";

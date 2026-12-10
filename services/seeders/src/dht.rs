@@ -14,15 +14,10 @@ pub struct DhtClient {
 }
 
 impl DhtClient {
-    /// Starts a DHT node listening on `port`. This does not block on
-    /// bootstrapping — the routing table populates itself as needed.
-    #[cfg(test)]
-    pub fn new(port: u16) -> std::io::Result<Self> {
-        Self::with_bootstrap(port, None)
-    }
-
-    /// As `new`, with explicit bootstrap nodes (`None`: the library's
-    /// defaults; an empty list: none, the node stays off the public DHT).
+    /// Starts a DHT node listening on `port`, with explicit bootstrap nodes
+    /// (`None`: the library's defaults; an empty list: none, the node stays
+    /// off the public DHT). This does not block on bootstrapping — the
+    /// routing table populates itself as needed.
     pub fn with_bootstrap(port: u16, bootstrap: Option<&[String]>) -> std::io::Result<Self> {
         let mut builder = Dht::builder();
         builder.port(port);

@@ -16,6 +16,8 @@ interface ImportMetaEnv {
 	readonly PUBLIC_ESCALATION_WITHDRAW_SECONDS?: string;
 	/** Hard cap on one file-list lookup, seconds (default 120). */
 	readonly PUBLIC_LOOKUP_CAP_SECONDS?: string;
+	/** WebRTC peers' ICE servers: unset, one public STUN server; `none`; `off` (no WebRTC); or stun:/stuns: URLs, comma-separated. */
+	readonly PUBLIC_WEBRTC_ICE_SERVERS?: string;
 }
 
 /** When this build was made (set in astro.config.mjs); diagnostics report it. */

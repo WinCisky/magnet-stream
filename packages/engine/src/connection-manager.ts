@@ -75,6 +75,26 @@
 // recovery runs; every upload message rides on the batched upstream
 // (alone, at most one flush per 2 s per socket). Without a source, or with
 // the setting off, nothing is uploaded (as M1-06).
+//
+// Web seeds (BEP 19, M5-02, webseed.ts): the magnet's `ws=` and the info
+// dict's `url-list` (validated, at most 4) become connections of their own
+// once the metadata is known and data is wanted: a WebSeedTransport under
+// a PeerConnection, so the picker sees a peer with every piece and its
+// blocks are verified and attributed like anyone's. They use no gateway
+// (bytes counted on the `webseed` path, no billed request) and are never
+// uploaded to. A web seed that fails (no CORS, an HTTP error, bad ranges)
+// is tried again after `retryMs` × 3^n, and dropped for the session after
+// `maxFailures` failures in a row (4 × `maxFailures` in all, even if it
+// delivered in between), at once when retrying cannot help, or when its
+// data gets it banned.
+//
+// WebRTC peers (§Chunk recovery › Peer sources, M5-03, webrtc.ts): with an
+// RtcProvider and `wss:` trackers in the magnet, the trackers are announced
+// to beside the tunnels (nothing waits for them), and each data channel
+// whose handshake completes is a peer connection like a tunnelled one
+// (picker, attribution, choker, upload), keyed `rtc:<n>`, on no WebSocket:
+// its in-flight data is bounded on its own, its bytes count on the
+// `webrtc` path. Offers go out only while more peers are worth having.
 
 import {
 	CLOSE_SLOT_GRACE_MS,
@@ -83,6 +103,7 @@ import {
 	FailReason,
 	MAX_CONNECTIONS_PER_SOCKET,
 	PING_INTERVAL_MS,
+	SessionCloseCode,
 	Transport as TunnelTransportKind,
 	formatAddress,
 } from "@magnet-stream/tunnel-protocol";
@@ -115,6 +136,8 @@ import {
 import { UPLOAD_DEFAULTS, Uploader, type UploadOptions, type UploadStats } from "./upload.ts";
 import { DEFAULT_BATCH_MS } from "./upstream.ts";
 import { V2Verifier, verifierFor, type PieceVerifier } from "./verify.ts";
+import { WebSeedTransport, webSeedUrls, type WebSeedPolicy } from "./webseed.ts";
+import { WebPeers, type RtcTransport, type WebRtcOptions, type WebRtcStats } from "./webrtc.ts";
 
 /** Hard cap on data asked for and not yet received, per WebSocket. */
 export const MAX_INFLIGHT_PER_SOCKET = 16 * 1024 * 1024;
@@ -222,6 +245,65 @@ export type GatewayPath = "cloudflare" | "vps";
 
 export const GATEWAY_PATHS: readonly GatewayPath[] = ["cloudflare", "vps"];
 
+/** Where a connection's bytes came from or went: a gateway, a web seed fetched directly (M5-02), or straight to the peer over WebRTC (M5-03). */
+export type DataPath = GatewayPath | "webseed" | "webrtc";
+
+export const DATA_PATHS: readonly DataPath[] = ["cloudflare", "vps", "webseed", "webrtc"];
+
+/** Web seeds (BEP 19, webseed.ts): where they come from and how they are tried. */
+export interface WebSeedOptions {
+	/** The magnet's `ws=` URLs (unvalidated: checked here). */
+	urls?: readonly string[];
+	/** Also use the info dict's `url-list` (default true). */
+	urlList?: boolean;
+	/** The page is served over https: only https web seeds (default: the global `location`'s protocol). */
+	httpsOnly?: boolean;
+	/** The fetch to use (tests). */
+	fetch?: typeof fetch;
+	/** HTTP requests in flight per web seed (default 3). */
+	concurrency?: number;
+	/** Bytes asked for in one range, at most (default 1 MiB). */
+	maxRunBytes?: number;
+	/** No answer or no bytes this long: the request failed (default 20 s). */
+	timeoutMs?: number;
+	/** A failed web seed is tried again after this long, then 3 times longer each time (default 5 s). */
+	retryMs?: number;
+	/** Failures in a row before a web seed is dropped for the session (default 3; 4 times as many in all). */
+	maxFailures?: number;
+}
+
+/** Web seeds this session (no URL: counts and reason names only). */
+export interface WebSeedDiagnostics {
+	/** Accepted (http(s), public host, at most 4). */
+	sources: number;
+	/** URLs refused (scheme, host, credentials, over the limit). */
+	refused: number;
+	/** Attached now. */
+	connected: number;
+	/** Failures by reason (WebSeedFailure), retried or not. */
+	failures: Record<string, number>;
+	/** Dropped for the session, by the reason of the last failure (or `corrupt`: banned for bad data). */
+	dropped: Record<string, number>;
+}
+
+interface WebSeed {
+	url: string;
+	/** Its key among the connections (`webseed:<n>`; never an address). */
+	key: string;
+	live: Live | undefined;
+	transport: WebSeedTransport | undefined;
+	/** Failures in a row (a web seed that delivered starts again from one). */
+	failures: number;
+	/** Failures this session. */
+	failuresTotal: number;
+	retryAt: number;
+	/** Dropped for the session, and why. */
+	dropped: string | undefined;
+}
+
+const WEB_SEED_RETRY_MS = 5_000;
+const WEB_SEED_MAX_FAILURES = 3;
+
 /** Piece bytes that went through one gateway path this session. */
 export interface PathBytes {
 	/** Block bytes received that the session had asked for (as `downloadedBytes`). */
@@ -307,6 +389,14 @@ export interface ConnectionManagerOptions {
 	escalation?: EscalationOptions;
 	/** Hole punching through relays once the VPS gateway announces (holepunch.ts); false turns it off. */
 	holepunch?: Partial<HolepunchConfig> | false;
+	/** Web seeds (BEP 19): the magnet's `ws=` and the info dict's `url-list`; false turns them off. */
+	webSeeds?: WebSeedOptions | false;
+	/**
+	 * WebRTC peers through the magnet's WebSocket trackers (webrtc.ts, M5-03):
+	 * the platform's RTCPeerConnections and the trackers. Unset, or no `wss:`
+	 * tracker in the magnet: none.
+	 */
+	webrtc?: WebRtcOptions;
 }
 
 export interface RecoverOptions {
@@ -410,6 +500,13 @@ interface Sock {
 	untestedHeld: number[];
 	/** Since when it has had no connection, no open in flight and no held slot. */
 	emptySince: number;
+	/** The gateway session (`?session=`) it belongs to. */
+	session: string;
+}
+
+/** The gateway ended the session at its length cap (TUNNEL_SESSION_TIMEOUT_S, close code 4001). */
+function sessionTimedOut(error: Error | undefined): boolean {
+	return error instanceof TunnelSessionError && error.code === SessionCloseCode.SESSION_TIMEOUT;
 }
 
 export interface DialCounts {
@@ -448,8 +545,12 @@ export interface ConnectionDiagnostics {
 	escalation: EscalationDiagnostics;
 	/** Hole punching (M4-05): rendezvous sent, connections made, failures by reason. */
 	holepunch: HolepunchStats;
-	/** Bytes by the gateway that carried them (M4-08): Cloudflare, VPS. */
-	paths: Record<GatewayPath, PathBytes>;
+	/** Bytes by the path that carried them (M4-08): Cloudflare, VPS; web seeds (M5-02), WebRTC (M5-03). */
+	paths: Record<DataPath, PathBytes>;
+	/** Web seeds (M5-02). */
+	webseeds: WebSeedDiagnostics;
+	/** WebRTC peers and their WebSocket trackers (M5-03; zeros without any). */
+	webrtc: WebRtcStats;
 }
 
 export interface EscalationDiagnostics {
@@ -537,7 +638,11 @@ const newDialCounts = (): DialCounts => ({ attempted: 0, succeeded: 0, failed: {
 
 interface Live {
 	key: string;
-	sock: Sock;
+	/** The tunnel WebSocket carrying it (undefined: a web seed fetched directly, or a direct WebRTC connection). */
+	sock: Sock | undefined;
+	/** What its in-flight data is bounded with: its WebSocket, or itself when direct. */
+	lane: object;
+	path: DataPath;
 	peer: PeerConnection;
 	openedAt: number;
 	unchokeMs: number | null;
@@ -569,7 +674,16 @@ export function tunnelUrl(gatewayUrl: string, sessionId: string): string {
 
 export class ConnectionManager {
 	readonly book: PeerBook;
-	readonly sessionId: string;
+	/**
+	 * The gateway session of the primary WebSockets. A gateway ends a
+	 * session at its length cap (2 h, OQ-07: close code 4001, later upgrades
+	 * to it get 410); the download goes on in a new one (`renewals`).
+	 */
+	private primarySession: string;
+	/** The VPS escalation's gateway session (its cap counts from its own first WebSocket). */
+	private vpsSession: string;
+	/** Sessions renewed after a gateway's length cap. */
+	private renewals = 0;
 	private readonly opts: Required<
 		Pick<
 			ConnectionManagerOptions,
@@ -692,10 +806,19 @@ export class ConnectionManager {
 	private readonly punched = new Set<string>();
 	/** Where the session's own WebSockets go (the VPS escalation WebSocket is always `vps`). */
 	private readonly primaryPath: GatewayPath;
-	private readonly pathBytes: Record<GatewayPath, PathBytes> = {
+	private readonly pathBytes: Record<DataPath, PathBytes> = {
 		cloudflare: { downloaded: 0, uploaded: 0, connections: 0 },
 		vps: { downloaded: 0, uploaded: 0, connections: 0 },
+		webseed: { downloaded: 0, uploaded: 0, connections: 0 },
+		webrtc: { downloaded: 0, uploaded: 0, connections: 0 },
 	};
+	/** Web seeds of the session (known once the metadata is). */
+	private webSeeds: WebSeed[] = [];
+	private webSeedsRefused = 0;
+	private readonly webSeedFailures: Record<string, number> = {};
+	private readonly webSeedDrops: Record<string, number> = {};
+	/** WebRTC peers through WebSocket trackers (undefined: none configured). */
+	private readonly web: WebPeers | undefined;
 
 	constructor(options: ConnectionManagerOptions) {
 		if (options.infoHash.length !== 20) throw new RangeError("info-hash must be 20 bytes");
@@ -723,7 +846,8 @@ export class ConnectionManager {
 		this.opts.maxUntestedDials = Math.min(Math.max(1, this.opts.maxUntestedDials), MAX_UNTESTED_DIALS);
 		this.book = options.book ?? new PeerBook({ allowPrivate: options.allowPrivate === true, ...(options.now ? { now: options.now } : {}) });
 		this.pex.start(this.book.sink);
-		this.sessionId = options.sessionId ?? newSessionId();
+		this.primarySession = options.sessionId ?? newSessionId();
+		this.vpsSession = this.primarySession;
 		this.peerId = options.peerId ?? ourPeerId();
 		this.attribution = new Attribution(options.attribution);
 		this.uploader = new Uploader(options.upload, () => this.now());
@@ -734,9 +858,58 @@ export class ConnectionManager {
 		this.primaryPath = options.gatewayPath === "vps" || options.gatewayPath === "cloudflare" ? options.gatewayPath : this.vpsIsPrimary ? "vps" : "cloudflare";
 		this.uploader.onSent = (key, bytes) => {
 			const live = this.lives.get(key);
-			if (live) this.pathBytes[live.sock.path].uploaded += bytes;
+			if (live) this.pathBytes[live.path].uploaded += bytes;
 		};
 		this.punch = options.holepunch === false ? undefined : new HolePuncher(options.holepunch);
+		const web = options.webrtc
+			? new WebPeers(options.webrtc, {
+					infoHash: this.opts.infoHash,
+					peerId: this.peerId,
+					want: () => this.wantsWebPeers(),
+					counters: () => this.transferCounters(),
+					connected: (key, transport) => this.onWebPeer(key, transport),
+				})
+			: undefined;
+		this.web = web?.enabled ? web : undefined;
+	}
+
+	/** WebRTC set-ups that may still bring a peer soon (a tracker not answered yet, a connection coming up, offers out). */
+	get webrtcPending(): number {
+		return this.web?.pending ?? 0;
+	}
+
+	/** WebRTC counters (zeros without WebSocket trackers). */
+	get webrtcStats(): WebRtcStats {
+		return (
+			this.web?.stats ?? { trackers: 0, trackersDropped: 0, announces: 0, offersSent: 0, offersReceived: 0, answersReceived: 0, answersSent: 0, connected: 0, failed: 0, refused: 0 }
+		);
+	}
+
+	/** Offers go out only while the session runs and more peers are worth having. */
+	private wantsWebPeers(): boolean {
+		return !this.stopped && !this.settled && !this.suspended && this.needMorePeers(this.now());
+	}
+
+	/** What a tracker announce reports: bytes still missing (once the metadata is known), uploaded, downloaded. */
+	private transferCounters(): { left?: number; uploaded: number; downloaded: number } {
+		const uploaded = this.uploader.stats.bytes;
+		if (!this.info) return { uploaded, downloaded: this.downloaded };
+		const have = Math.min(this.info.totalLength, this.verified.size * this.info.pieceLength);
+		return { left: this.info.totalLength - have, uploaded, downloaded: this.downloaded };
+	}
+
+	/** A WebRTC peer's handshake completed: a peer connection like any other, on the `webrtc` path. */
+	private onWebPeer(key: string, transport: RtcTransport): void {
+		if (this.stopped || this.settled || this.suspended || this.lives.has(key)) {
+			transport.close();
+			return;
+		}
+		this.attach(undefined, key, transport, "webrtc");
+	}
+
+	/** Start or resume the WebRTC side (trackers announce beside the tunnels; nothing waits for them). */
+	private startWeb(): void {
+		if (!this.stopped && !this.suspended) this.web?.start();
 	}
 
 	get liveCount(): number {
@@ -819,9 +992,20 @@ export class ConnectionManager {
 		return { ...this.attribution.counts };
 	}
 
-	/** Bytes and connections by the gateway that carried them (Cloudflare, VPS). */
-	get pathStats(): Record<GatewayPath, PathBytes> {
-		return { cloudflare: { ...this.pathBytes.cloudflare }, vps: { ...this.pathBytes.vps } };
+	/** Bytes and connections by the gateway that carried them (Cloudflare, VPS), from web seeds and WebRTC peers. */
+	get pathStats(): Record<DataPath, PathBytes> {
+		return { cloudflare: { ...this.pathBytes.cloudflare }, vps: { ...this.pathBytes.vps }, webseed: { ...this.pathBytes.webseed }, webrtc: { ...this.pathBytes.webrtc } };
+	}
+
+	/** Web seed counters (no URL). */
+	get webSeedStats(): WebSeedDiagnostics {
+		return {
+			sources: this.webSeeds.length,
+			refused: this.webSeedsRefused,
+			connected: this.webSeeds.filter((s) => s.live !== undefined && this.lives.get(s.key) === s.live).length,
+			failures: { ...this.webSeedFailures },
+			dropped: { ...this.webSeedDrops },
+		};
 	}
 
 	/** Hole punching counters (no addresses). */
@@ -895,6 +1079,8 @@ export class ConnectionManager {
 			},
 			holepunch: this.holepunchStats,
 			paths: this.pathStats,
+			webseeds: this.webSeedStats,
+			webrtc: this.webrtcStats,
 			upload: {
 				enabled: this.uploader.on,
 				active: this.uploader.isActive,
@@ -1122,8 +1308,9 @@ export class ConnectionManager {
 		this.vpsOpening = true;
 		this.vpsUpgrades++;
 		let sock: Sock | undefined;
+		const session = this.vpsSession;
 		try {
-			const client = await TunnelClient.connect(tunnelUrl(this.vpsUrl, this.sessionId), {
+			const client = await TunnelClient.connect(tunnelUrl(this.vpsUrl, session), {
 				factory: this.opts.factory,
 				batchMs: this.opts.batchMs,
 				timeoutMs: 10_000,
@@ -1133,7 +1320,7 @@ export class ConnectionManager {
 				client.close();
 				return;
 			}
-			const opened: Sock = { client, path: "vps", untested: 0, untestedHeld: [], emptySince: this.now() };
+			const opened: Sock = { client, path: "vps", untested: 0, untestedHeld: [], emptySince: this.now(), session };
 			sock = opened;
 			this.vps = opened;
 			client.onClose = (error) => this.onVpsClosed(opened, error);
@@ -1200,6 +1387,15 @@ export class ConnectionManager {
 		// (once, in the diagnostics and in the retry budget: its catch runs
 		// vpsFailed when the pending announce is rejected).
 		const announcing = this.vpsAnnouncing === sock;
+		if (sessionTimedOut(error) && !announcing) {
+			// The VPS gateway's session reached its length cap: no failure, the
+			// escalation goes on at once in a new session (its inbound peers
+			// reconnect to the announced port).
+			this.renewVpsSession(sock.session);
+			this.dropLivesOf(sock);
+			this.vpsRetryAt = this.now();
+			return;
+		}
 		if (!announcing && !this.stopped) this.noteVpsFailure(error ?? new TunnelSessionError(1005, "closed"));
 		this.dropLivesOf(sock);
 		if (!announcing && (this.escalationState === "joined" || this.escalationState === "joining")) this.vpsFailed();
@@ -1252,6 +1448,7 @@ export class ConnectionManager {
 		this.sessionOpen = true;
 		this.markStarted();
 		this.armSweep();
+		this.startWeb();
 		return this.openSocket().then(() => this.fill());
 	}
 
@@ -1277,6 +1474,89 @@ export class ConnectionManager {
 		}
 		for (const live of this.lives.values()) live.peer.setGeometry(this.geometry);
 		this.uploader.setInfo(this.geometry, infoDict);
+		this.setWebSeeds(meta);
+	}
+
+	/** The web seeds of the magnet and of the info dict, validated (at most MAX_WEB_SEEDS). */
+	private setWebSeeds(meta: Metainfo): void {
+		const o = this.opts.webSeeds;
+		if (o === false) return;
+		const raw = [...new Set([...(o?.urls ?? []), ...(o?.urlList === false ? [] : (meta.urlList ?? []))])];
+		const urls = webSeedUrls(raw, this.webSeedPolicy());
+		this.webSeedsRefused = raw.length - urls.length;
+		this.webSeeds = urls.map((url, i) => ({ url, key: `webseed:${i}`, live: undefined, transport: undefined, failures: 0, failuresTotal: 0, retryAt: 0, dropped: undefined }));
+	}
+
+	private webSeedPolicy(): WebSeedPolicy {
+		const o = this.opts.webSeeds || undefined;
+		const page = (globalThis as { location?: { protocol?: unknown } }).location?.protocol;
+		return { httpsOnly: o?.httpsOnly ?? page === "https:", allowPrivate: this.opts.allowPrivate === true };
+	}
+
+	/**
+	 * Attach the web seeds while data is wanted, and judge those that went:
+	 * banned (bad data), failed for good, failed too often in a row (dropped),
+	 * or to be tried again after a back-off.
+	 */
+	private webSeedTick(now: number): void {
+		if (this.webSeeds.length === 0 || !this.info || this.stopped || this.settled || this.suspended) return;
+		const wanted = this.recoveries.size > 0 || this.downloading || this.externalQueue.length > 0;
+		for (const seed of this.webSeeds) {
+			if (seed.dropped !== undefined) continue;
+			if (seed.live) {
+				if (this.lives.get(seed.key) === seed.live && !seed.live.peer.closed) continue;
+				this.webSeedGone(seed, now);
+				if (seed.dropped !== undefined) continue;
+			}
+			if (wanted && now >= seed.retryAt) this.attachWebSeed(seed);
+		}
+	}
+
+	private attachWebSeed(seed: WebSeed): void {
+		const o = this.opts.webSeeds || undefined;
+		const transport = new WebSeedTransport({
+			url: seed.url,
+			meta: this.info!,
+			policy: this.webSeedPolicy(),
+			...(o?.fetch ? { fetch: o.fetch } : {}),
+			...(o?.concurrency !== undefined ? { concurrency: o.concurrency } : {}),
+			...(o?.maxRunBytes !== undefined ? { maxRunBytes: o.maxRunBytes } : {}),
+			...(o?.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}),
+		});
+		seed.transport = transport;
+		this.attach(undefined, seed.key, transport, "webseed");
+		seed.live = this.lives.get(seed.key);
+	}
+
+	private webSeedGone(seed: WebSeed, now: number): void {
+		const delivered = (seed.live?.downloaded ?? 0) > 0;
+		const failure = seed.transport?.failure;
+		seed.live = undefined;
+		seed.transport = undefined;
+		if (this.attribution.isBanned(seed.key)) {
+			this.dropWebSeed(seed, "corrupt");
+			return;
+		}
+		// Closed by the session (suspended, stopped): back whenever data is wanted.
+		if (!failure) {
+			seed.retryAt = now;
+			return;
+		}
+		this.webSeedFailures[failure.reason] = (this.webSeedFailures[failure.reason] ?? 0) + 1;
+		seed.failures = delivered ? 1 : seed.failures + 1;
+		seed.failuresTotal++;
+		const o = this.opts.webSeeds || undefined;
+		const max = Math.max(1, Math.floor(o?.maxFailures ?? WEB_SEED_MAX_FAILURES));
+		if (failure.permanent || seed.failures >= max || seed.failuresTotal >= 4 * max) {
+			this.dropWebSeed(seed, failure.reason);
+			return;
+		}
+		seed.retryAt = now + Math.max(0, o?.retryMs ?? WEB_SEED_RETRY_MS) * 3 ** (seed.failures - 1);
+	}
+
+	private dropWebSeed(seed: WebSeed, reason: string): void {
+		seed.dropped = reason;
+		this.webSeedDrops[reason] = (this.webSeedDrops[reason] ?? 0) + 1;
 	}
 
 	/**
@@ -1314,6 +1594,7 @@ export class ConnectionManager {
 		if (this.stopped) throw new Error("stopped");
 		if (this.suspended) this.resume();
 		this.markStarted();
+		this.startWeb();
 		for (const piece of options.have ?? []) {
 			if (!Number.isInteger(piece) || piece < 0 || piece >= this.geometry!.pieceCount) continue;
 			picker.markVerified(piece);
@@ -1384,6 +1665,7 @@ export class ConnectionManager {
 		// Already complete (every piece stored earlier)?
 		queueMicrotask(() => this.checkRecoveries());
 		if (this.sockets.length === 0 && !this.opening) void this.openSocket().catch(() => this.scheduleReconnect());
+		this.webSeedTick(this.now());
 		this.pipeline();
 		return handle;
 	}
@@ -1448,6 +1730,7 @@ export class ConnectionManager {
 				if (!this.externalQueue.some((b) => blockKey(b) === key) && !this.assigned.has(key)) this.externalQueue.push(block);
 			}
 			this.lastProgress = this.now();
+			this.webSeedTick(this.now());
 			this.pipeline();
 			if (pending.size === 0 || opts.signal?.aborted) finish();
 		});
@@ -1513,7 +1796,15 @@ export class ConnectionManager {
 			});
 			void this.openSocket().then(
 				() => this.fill(),
-				(e: unknown) => this.fail(e instanceof Error ? e : new Error("tunnel failed to open")),
+				// With web seeds the download goes on without a tunnel (the stall timeout still applies).
+				(e: unknown) => {
+					if (this.webSeeds.length === 0) {
+						this.fail(e instanceof Error ? e : new Error("tunnel failed to open"));
+						return;
+					}
+					if (this.sockets.length === 0 && this.disconnectedAt === 0) this.disconnectedAt = this.now();
+					this.scheduleReconnect();
+				},
 			);
 		});
 	}
@@ -1542,6 +1833,7 @@ export class ConnectionManager {
 		this.suspended = false;
 		this.sessionOpen = true;
 		this.armSweep();
+		this.startWeb();
 		void this.openSocket().catch(() => this.scheduleReconnect());
 	}
 
@@ -1565,7 +1857,8 @@ export class ConnectionManager {
 		});
 		try {
 			this.upgradeAttempts++;
-			const client = await TunnelClient.connect(tunnelUrl(this.opts.gatewayUrl, this.sessionId), {
+			const session = this.primarySession;
+			const client = await TunnelClient.connect(tunnelUrl(this.opts.gatewayUrl, session), {
 				factory: this.opts.factory,
 				batchMs: this.opts.batchMs,
 				timeoutMs: 10_000,
@@ -1575,8 +1868,8 @@ export class ConnectionManager {
 				client.close();
 				return;
 			}
-			const sock: Sock = { client, path: this.primaryPath, untested: 0, untestedHeld: [], emptySince: this.now() };
-			client.onClose = () => this.onSocketClosed(sock);
+			const sock: Sock = { client, path: this.primaryPath, untested: 0, untestedHeld: [], emptySince: this.now(), session };
+			client.onClose = (error) => this.onSocketClosed(sock, error);
 			client.onAccept = (peer) => this.onAccepted(sock, peer);
 			// The announce lives with its WebSocket: a new one takes it over when none has it.
 			if (this.announceTrackers && !this.sockets.some((s) => !s.client.closed && s.client.announcing > 0)) {
@@ -1596,7 +1889,38 @@ export class ConnectionManager {
 		this.widen();
 	}
 
-	private onSocketClosed(sock: Sock): void {
+	/** The current gateway session of the primary WebSockets (`?session=`; renewed after a length cap). */
+	get sessionId(): string {
+		return this.primarySession;
+	}
+
+	/** Gateway sessions renewed after their length cap (primary and VPS). */
+	get sessionRenewals(): number {
+		return this.renewals;
+	}
+
+	/**
+	 * A gateway ended `ended` at its length cap (OQ-07, 2 h by default): the
+	 * download is not over, so the next WebSockets open a new session (the
+	 * old one answers 410 to any upgrade). Once per ended session: all its
+	 * WebSockets close together.
+	 */
+	private renewPrimarySession(ended: string): void {
+		if (this.primarySession !== ended) return;
+		const next = newSessionId();
+		// The VPS escalation shared the id: it keeps its own session until that one ends.
+		this.primarySession = next;
+		this.renewals++;
+	}
+
+	private renewVpsSession(ended: string): void {
+		if (this.vpsSession !== ended) return;
+		this.vpsSession = newSessionId();
+		this.renewals++;
+	}
+
+	private onSocketClosed(sock: Sock, error?: Error): void {
+		if (sessionTimedOut(error)) this.renewPrimarySession(sock.session);
 		this.sentBefore += sock.client.stats.messagesSent;
 		this.lazyBefore += sock.client.stats.lazyMessages;
 		const i = this.sockets.indexOf(sock);
@@ -1631,7 +1955,13 @@ export class ConnectionManager {
 		this.recycle(now);
 		this.closeIdleSockets(now);
 		this.uploadTick(now);
-		const quiet = this.sockets.length > 0 ? now - this.lastProgress : this.disconnectedAt > 0 ? now - this.disconnectedAt : 0;
+		// (Peers on no WebSocket, web seeds and WebRTC ones, may still be delivering while the tunnel is down or never came up.)
+		const quiet =
+			this.sockets.length > 0 || this.lives.size > 0
+				? now - this.lastProgress
+				: this.disconnectedAt > 0
+					? Math.min(now - this.disconnectedAt, now - this.lastProgress)
+					: 0;
 		// A download can stall. Waiting on the file list must not close the tunnel.
 		if (this.resolveDownload && quiet >= this.opts.stallTimeoutMs) {
 			this.fail(new Error(`no progress for ${this.opts.stallTimeoutMs} ms`));
@@ -1640,6 +1970,7 @@ export class ConnectionManager {
 		this.replace();
 		this.fill();
 		this.holepunchTick(now);
+		this.webSeedTick(now);
 		this.pipeline();
 		this.checkRecoveries();
 	}
@@ -1867,9 +2198,10 @@ export class ConnectionManager {
 	private keepAlives(): void {
 		const now = Date.now();
 		let due = false;
-		for (const live of this.lives.values()) if (now - live.peer.lastSentAt >= KEEPALIVE_AFTER_MS) due = true;
+		// (Web seeds need none: no peer on the other end, no idle timeout.)
+		for (const live of this.lives.values()) if (live.path !== "webseed" && now - live.peer.lastSentAt >= KEEPALIVE_AFTER_MS) due = true;
 		if (!due) return;
-		for (const live of this.lives.values()) if (now - live.peer.lastSentAt >= KEEPALIVE_ALONG_MS) live.peer.sendKeepAlive();
+		for (const live of this.lives.values()) if (live.path !== "webseed" && now - live.peer.lastSentAt >= KEEPALIVE_ALONG_MS) live.peer.sendKeepAlive();
 	}
 
 	private room(sock: Sock): number {
@@ -1939,7 +2271,7 @@ export class ConnectionManager {
 	private isRelay(key: string, utp: readonly Sock[]): boolean {
 		const live = this.lives.get(key);
 		if (!live || live.peer.closed || !live.peer.supports("ut_holepunch")) return false;
-		return (key.startsWith("in:") || this.utpKeys.has(key)) && utp.includes(live.sock);
+		return (key.startsWith("in:") || this.utpKeys.has(key)) && live.sock !== undefined && utp.includes(live.sock);
 	}
 
 	/** An address worth punching: valid, not connected or being dialled, never reached but by a punch, not said to be reachable. */
@@ -2035,10 +2367,14 @@ export class ConnectionManager {
 		else this.book.markFailed(target, `hp_${reason}`.slice(0, 32));
 	}
 
-	private attach(sock: Sock, key: string, transport: Transport): void {
+	/** A connection that came up: on a tunnel WebSocket (`sock`), or direct (a web seed, a WebRTC peer: no socket, its own lane). */
+	private attach(sock: Sock | undefined, key: string, transport: Transport, direct?: "webseed" | "webrtc"): void {
+		const path: DataPath = sock?.path ?? direct ?? "webrtc";
 		const live: Live = {
 			key,
 			sock,
+			lane: undefined as unknown as object,
+			path,
 			peer: undefined as unknown as PeerConnection,
 			openedAt: this.now(),
 			unchokeMs: null,
@@ -2048,7 +2384,8 @@ export class ConnectionManager {
 			sampledBytes: 0,
 			failures: 0,
 		};
-		this.pathBytes[sock.path].connections++;
+		live.lane = sock ?? live;
+		this.pathBytes[live.path].connections++;
 		const peer = new PeerConnection(transport, {
 			geometry: this.geometry,
 			// Keep-alives are sent together from the sweep (one message, not one per peer).
@@ -2104,19 +2441,25 @@ export class ConnectionManager {
 					this.lives.delete(key);
 					this.uploader.remove(key);
 					this.requeue(live);
-					if (sock.client.closed) this.book.markClosed(key);
+					// (A web seed is not in the book: webSeedTick judges it, at once.)
+					if (sock?.client.closed) this.book.markClosed(key);
+					else if (live.path === "webseed") queueMicrotask(() => this.webSeedTick(this.now()));
 					else this.book.markFailed(key, "remote_closed");
 					this.liveGone(key);
 					this.hashes?.onClose(peer);
 					this.opts.onPeerClose?.(peer);
-					if (!sock.client.closed) this.fill();
+					if (sock && !sock.client.closed) this.fill();
 				},
 			},
 		});
 		live.peer = peer;
 		this.lives.set(key, live);
-		this.uploader.add(key, peer, live.openedAt);
-		this.book.markConnected(key);
+		// Nothing is uploaded to a web seed, and it is not in the address book;
+		// a WebRTC peer trades like a tunnelled one (OQ-04).
+		if (live.path !== "webseed") {
+			this.uploader.add(key, peer, live.openedAt);
+			this.book.markConnected(key);
+		}
 		this.hashes?.offer(peer);
 		peer.interested();
 		this.pipeline();
@@ -2220,7 +2563,7 @@ export class ConnectionManager {
 			if (!needsRefill(outstanding, depth)) continue;
 			const allowance = Math.min(
 				requestAllowance({
-					socketInflight: this.socketInflight(live.sock),
+					socketInflight: this.socketInflight(live.lane),
 					limit: this.opts.inflightLimit,
 					peerOutstanding: outstanding,
 					peerReqq: live.peer.reqq,
@@ -2244,7 +2587,7 @@ export class ConnectionManager {
 			if (batch.length === 0) continue;
 			for (const block of batch) this.assigned.set(blockKey(block), { block, live });
 			live.peer.request(batch.map((b) => [b.piece, b.begin, b.length]));
-			this.noteInflight(live.sock);
+			this.noteInflight(live.lane);
 		}
 	}
 
@@ -2258,45 +2601,46 @@ export class ConnectionManager {
 		if (!picker || picker.targetCount === 0 || this.lives.size === 0) return;
 		const views: PickerPeer[] = [];
 		const byKey = new Map<string, Live>();
-		const remaining = new Map<Sock, number>();
+		const remaining = new Map<object, number>();
 		for (const live of this.lives.values()) {
 			if (live.peer.closed) continue;
 			byKey.set(live.key, live);
 			views.push({ id: live.key, has: (p) => live.peer.has(p), rate: live.rate, reqq: live.peer.reqq, unchoked: !live.peer.peerChoking });
-			if (!remaining.has(live.sock)) remaining.set(live.sock, Math.max(0, this.opts.inflightLimit - this.socketInflight(live.sock)));
+			if (!remaining.has(live.lane)) remaining.set(live.lane, Math.max(0, this.opts.inflightLimit - this.socketInflight(live.lane)));
 		}
 		const budget = (id: string) => {
 			const live = byKey.get(id)!;
 			const byQueue = Math.max(0, live.peer.reqq - live.peer.outstandingRequests) * BLOCK_SIZE;
-			return Math.min(remaining.get(live.sock) ?? 0, byQueue);
+			return Math.min(remaining.get(live.lane) ?? 0, byQueue);
 		};
 		const spent = (id: string, bytes: number) => {
-			const sock = byKey.get(id)!.sock;
-			remaining.set(sock, (remaining.get(sock) ?? 0) - bytes);
+			const lane = byKey.get(id)!.lane;
+			remaining.set(lane, (remaining.get(lane) ?? 0) - bytes);
 		};
 		const now = this.now();
 		const first = picker.plan(views, now, { budget, spent });
 		const all = new Map<string, PickedBlock[]>(first);
 		if (first.size > 0) {
-			const touched = new Set([...first.keys()].map((id) => byKey.get(id)!.sock));
-			const second = picker.plan(views, now, { budget, spent, eager: (id) => touched.has(byKey.get(id)!.sock) });
+			const touched = new Set([...first.keys()].map((id) => byKey.get(id)!.lane));
+			const second = picker.plan(views, now, { budget, spent, eager: (id) => touched.has(byKey.get(id)!.lane) });
 			for (const [id, blocks] of second) all.set(id, [...(all.get(id) ?? []), ...blocks]);
 		}
 		for (const [id, blocks] of all) {
 			const live = byKey.get(id)!;
 			live.peer.request(blocks.map((b) => [b.piece, b.begin, b.length]));
-			this.noteInflight(live.sock);
+			this.noteInflight(live.lane);
 		}
 	}
 
-	private socketInflight(sock: Sock): number {
+	/** Data asked for and not received on a lane: a tunnel WebSocket, or one direct (WebRTC) connection. */
+	private socketInflight(lane: object): number {
 		let n = 0;
-		for (const live of this.lives.values()) if (live.sock === sock) n += live.peer.outstandingBytes;
+		for (const live of this.lives.values()) if (live.lane === lane) n += live.peer.outstandingBytes;
 		return n;
 	}
 
-	private noteInflight(sock: Sock): void {
-		const n = this.socketInflight(sock);
+	private noteInflight(lane: object): void {
+		const n = this.socketInflight(lane);
 		if (n > this.highWater) this.highWater = n;
 	}
 
@@ -2312,7 +2656,7 @@ export class ConnectionManager {
 		live.lastBlockAt = now;
 		live.failures = 0;
 		this.downloaded += data.length;
-		this.pathBytes[live.sock.path].downloaded += data.length;
+		this.pathBytes[live.path].downloaded += data.length;
 		this.book.markDelivered(live.key, data.length);
 		if (ours) {
 			this.assigned.delete(key);
@@ -2440,6 +2784,8 @@ export class ConnectionManager {
 		const picker = this.picker;
 		for (const key of verdict.banned) {
 			this.book.ban(key, "corrupt");
+			// A WebRTC peer has no address: its peer id is refused instead.
+			this.web?.ban(key);
 			const live = this.lives.get(key);
 			if (live) this.drop(live, "corrupt");
 			this.withdrawn([], picker?.removePeer(key) ?? [], false);
@@ -2533,6 +2879,8 @@ export class ConnectionManager {
 		this.reconnectTimer = undefined;
 		// Nobody is unchoked any more, nothing queued is served.
 		this.uploader.reset();
+		// The trackers are left (their sockets closed); WebRTC peers close with the lives below.
+		this.web?.stop();
 		// Detach first: a close event fired from here must not requeue or redial.
 		const lives = [...this.lives.values()];
 		this.lives.clear();

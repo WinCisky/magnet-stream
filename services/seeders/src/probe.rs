@@ -1,8 +1,7 @@
 //! Probing a peer: connect, handshake, say we're interested, and watch the
 //! first few messages. That tells us whether it is reachable over TCP, which
 //! pieces it has, whether it unchokes a fresh downloader, and how many
-//! requests it queues. The browser's scheduler uses all of this to decide
-//! which peers are worth a magnet-worker request.
+//! requests it queues. The scout scores peers from it (`scout.rs`).
 
 use crate::peerwire::{self, elapsed_ms, ExtensionHandshake, Message, PeerConn, WireError};
 use std::net::SocketAddr;
@@ -26,6 +25,8 @@ pub struct PeerProbe {
     /// something.
     pub error: Option<WireError>,
     pub connect_ms: Option<u32>,
+    /// Whether the peer supports the Fast extension (tests).
+    #[cfg(test)]
     pub fast: bool,
     pub extensions: ExtensionHandshake,
     pub availability: Availability,
@@ -38,6 +39,7 @@ impl PeerProbe {
         Self {
             error: Some(error),
             connect_ms: None,
+            #[cfg(test)]
             fast: false,
             extensions: ExtensionHandshake::default(),
             availability: Availability::Unknown,
@@ -45,6 +47,7 @@ impl PeerProbe {
         }
     }
 
+    #[cfg(test)]
     pub fn ok(&self) -> bool {
         self.error.is_none()
     }
@@ -127,6 +130,7 @@ pub async fn probe(addr: SocketAddr, info_hash: [u8; 20], timeouts: ProbeTimeout
     PeerProbe {
         error,
         connect_ms: Some(conn.connect_ms),
+        #[cfg(test)]
         fast,
         extensions,
         availability,

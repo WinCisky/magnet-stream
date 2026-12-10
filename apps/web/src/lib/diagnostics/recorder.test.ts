@@ -205,7 +205,8 @@ function diag(over: Partial<SessionDiag> = {}): SessionDiag {
 		scout: { state: "done", streams: 1, peers: 40, alive: 5, seeds: 2, dead: 30, unknown: 5, rejected: 1, info: "accepted", firstPeerMs: 300 },
 		upload: { enabled: true, bytes: 0, unchoked: 0, messages: 0 },
 		escalation: { state: "idle", reason: null, afterMs: null, upgrades: 0, accepted: 0, attempts: { notOpened: {}, closed: {}, refused: {} } },
-		paths: { cloudflare: { downloaded: 0, uploaded: 0, connections: 0 }, vps: { downloaded: 0, uploaded: 0, connections: 0 } },
+		paths: { cloudflare: { downloaded: 0, uploaded: 0, connections: 0 }, vps: { downloaded: 0, uploaded: 0, connections: 0 }, webseed: { downloaded: 0, uploaded: 0, connections: 0 }, webrtc: { downloaded: 0, uploaded: 0, connections: 0 } },
+		webseeds: { sources: 0, refused: 0, connected: 0, failures: {}, dropped: {} },
 		...over,
 	};
 }
@@ -225,8 +226,18 @@ describe("SessionRecorder", () => {
 		recorder.update(diag());
 		recorder.update(diag({ connected: 2, delivering: 3, firstUnchokeMs: 9_000, upload: { enabled: true, bytes: 65_536, unchoked: 2, messages: 1 } }));
 		recorder.update(diag({ upload: { enabled: true, bytes: 131_072, unchoked: 1, messages: 2 } }));
-		recorder.update(diag({ paths: { cloudflare: { downloaded: 1_000, uploaded: 10, connections: 2 }, vps: { downloaded: 3_000, uploaded: 0, connections: 1 } } }));
-		recorder.update(diag({ paths: { cloudflare: { downloaded: 2_000, uploaded: 5, connections: 1 }, vps: { downloaded: 0, uploaded: 0, connections: 0 } } }));
+		recorder.update(
+			diag({
+				paths: { cloudflare: { downloaded: 1_000, uploaded: 10, connections: 2 }, vps: { downloaded: 3_000, uploaded: 0, connections: 1 }, webseed: { downloaded: 500, uploaded: 0, connections: 1 }, webrtc: { downloaded: 500, uploaded: 20, connections: 1 } },
+				webseeds: { sources: 2, refused: 1, connected: 2, failures: { network: 1 }, dropped: {} },
+			}),
+		);
+		recorder.update(
+			diag({
+				paths: { cloudflare: { downloaded: 2_000, uploaded: 5, connections: 1 }, vps: { downloaded: 0, uploaded: 0, connections: 0 }, webseed: { downloaded: 0, uploaded: 0, connections: 0 }, webrtc: { downloaded: 0, uploaded: 0, connections: 0 } },
+				webseeds: { sources: 2, refused: 1, connected: 1, failures: { network: 3 }, dropped: { network: 1 } },
+			}),
+		);
 		recorder.update(diag({ escalation: { state: "joined", reason: "few_peers", afterMs: 90_500, upgrades: 1, accepted: 2, attempts: { notOpened: { error: 2 }, closed: {}, refused: {} } } }));
 		recorder.update(
 			diag({ escalation: { state: "unavailable", reason: "few_peers", afterMs: 90_500, upgrades: 1, accepted: 1, attempts: { notOpened: { error: 1 }, closed: { "4002": 1 }, refused: { unsupported: 1 } } } }),
@@ -248,7 +259,14 @@ describe("SessionRecorder", () => {
 			attempts: { notOpened: { error: 2 }, closed: { "4002": 1 }, refused: { unsupported: 1 } },
 		});
 		// Bytes by path: running totals, the most seen.
-		expect(record.tunnel.paths).toEqual({ cloudflare: { downloaded: 2_000, uploaded: 10, connections: 2 }, vps: { downloaded: 3_000, uploaded: 0, connections: 1 } });
+		expect(record.tunnel.paths).toEqual({
+			cloudflare: { downloaded: 2_000, uploaded: 10, connections: 2 },
+			vps: { downloaded: 3_000, uploaded: 0, connections: 1 },
+			webseed: { downloaded: 500, uploaded: 0, connections: 1 },
+			webrtc: { downloaded: 500, uploaded: 20, connections: 1 },
+		});
+		// Web seeds (M5-02): the most seen.
+		expect(record.tunnel.webseeds).toEqual({ sources: 2, refused: 1, connected: 2, failures: { network: 3 }, dropped: { network: 1 } });
 		recorder.end();
 		recorder.update(diag({ connected: 9 }));
 		expect(record.tunnel.connected).toBe(4);

@@ -21,6 +21,29 @@ async function multiFile() {
 }
 
 describe("parseInfoDict", () => {
+	it("keeps the info dict's url-list (one string or a list; bounded) and the raw names for web seed URLs", async () => {
+		const pieces = new Uint8Array(20).fill(7);
+		const one = encode({ name: "a b.mkv", "piece length": 32_768, pieces, length: 10, "url-list": "https://cdn.example.org/a%20b.mkv" });
+		const single = await parseInfoDict(one, toHex(await sha1(one)));
+		expect(single.urlList).toEqual(["https://cdn.example.org/a%20b.mkv"]);
+		expect(single.multiFile).toBe(false);
+		expect(single.rawName).toBe("a b.mkv");
+		const list = encode({
+			name: "D",
+			"piece length": 32_768,
+			pieces,
+			files: [{ length: 10, path: ["x", "y?.bin"] }],
+			"url-list": ["https://a.example.org/", 42, "", "https://a.example.org/", ...Array.from({ length: 30 }, (_, i) => `https://m${i}.example.org/`)],
+		});
+		const multi = await parseInfoDict(list, toHex(await sha1(list)));
+		expect(multi.urlList?.[0]).toBe("https://a.example.org/");
+		expect(multi.urlList).toHaveLength(16);
+		expect(multi.multiFile).toBe(true);
+		expect(multi.files[0].parts).toEqual(["x", "y?.bin"]);
+		const none = encode({ name: "n", "piece length": 32_768, pieces, length: 10, "url-list": 5 });
+		expect((await parseInfoDict(none, toHex(await sha1(none)))).urlList).toBeUndefined();
+	});
+
 	it("parses a multi-file info dict whose hash matches", async () => {
 		const { info, infoHash } = await multiFile();
 		const meta = await parseInfoDict(info, infoHash.toUpperCase());

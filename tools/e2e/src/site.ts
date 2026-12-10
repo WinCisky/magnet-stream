@@ -82,7 +82,7 @@ export function cloudflareSockets(gateway: SiteGateway, urls: readonly string[])
  * running in apps/web neither answers for this test nor gets in its way.
  * `extraEnv`: more public build variables (e.g. the escalation's thresholds).
  */
-export function buildSite(seeders: string, gateway: SiteGateway, outDir: string, extraEnv: Record<string, string> = {}): void {
+export function buildSite(seeders: string, gateway: Pick<SiteGateway, "env">, outDir: string, extraEnv: Record<string, string> = {}): void {
 	const r = spawnSync("npm", ["run", "build", "-w", "apps/web", "--", "--outDir", outDir], {
 		cwd: ROOT,
 		encoding: "utf8",

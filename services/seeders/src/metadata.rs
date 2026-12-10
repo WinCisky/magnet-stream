@@ -59,7 +59,8 @@ pub fn matches_info_hash(bytes: &[u8], info_hash: &[u8; 20]) -> bool {
 #[derive(Debug)]
 pub struct InfoDict {
     pub bytes: Bytes,
-    /// v1 piece hashes (0 for a v2-only torrent).
+    /// v1 piece hashes (0 for a v2-only torrent; tests).
+    #[cfg(test)]
     pub num_pieces: u32,
 }
 
@@ -76,12 +77,12 @@ impl InfoDict {
         if piece_length <= 0 {
             return Err(MetadataError::InvalidInfo);
         }
-        let num_pieces = match value.get("pieces").and_then(Value::as_bytes) {
+        match value.get("pieces").and_then(Value::as_bytes) {
             Some(pieces) => {
                 if pieces.is_empty() || pieces.len() % 20 != 0 {
                     return Err(MetadataError::InvalidInfo);
                 }
-                u32::try_from(pieces.len() / 20).map_err(|_| MetadataError::InvalidInfo)?
+                u32::try_from(pieces.len() / 20).map_err(|_| MetadataError::InvalidInfo)?;
             }
             None => {
                 let v2 = value.get("meta version").and_then(Value::as_int) == Some(2);
@@ -89,12 +90,15 @@ impl InfoDict {
                 if !v2 || !tree {
                     return Err(MetadataError::InvalidInfo);
                 }
-                0
             }
-        };
+        }
         Ok(Self {
+            #[cfg(test)]
+            num_pieces: value
+                .get("pieces")
+                .and_then(Value::as_bytes)
+                .map_or(0, |pieces| (pieces.len() / 20) as u32),
             bytes: Bytes::from(bytes),
-            num_pieces,
         })
     }
 }

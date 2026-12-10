@@ -5,6 +5,10 @@
 // `acquire()`. When the last one completes, the WebSockets close at once;
 // when the last one is stopped (the user switched file), they close after a
 // short grace so a quick switch keeps its peers. A later want reopens them.
+//
+// WebRTC peers (M5-03): the worker has no RTCPeerConnection, so the page
+// makes the ones the engine asks for and hands their data channels over
+// (rtc-host.ts); the ICE servers come from PUBLIC_WEBRTC_ICE_SERVERS.
 
 import type { Metainfo } from "@magnet-stream/engine/metainfo";
 import { ESCALATION, GATEWAY_URL, SEEDERS_API_URL, type TorrentFile, type TorrentMetadata } from "$lib/magnet/api";
@@ -12,6 +16,8 @@ import SessionWorker from "./session.worker.ts?worker&inline";
 import type { StoreErrorCode } from "./piece-file.ts";
 import type { LookupFailure, LookupProgress } from "./lookup-wait.ts";
 import { onShareChange, readShare } from "$lib/settings/share";
+import { RtcHost, canTransferDataChannels } from "./rtc-host.ts";
+import { resolveIceServers } from "./webrtc-config.ts";
 import {
 	parseWorkerMessage,
 	type EscalationStart,
@@ -71,6 +77,15 @@ export interface TunnelRecoveryHandle {
 	stop(): void;
 }
 
+/** The WebRTC peers' ICE servers (null: WebRTC off; the build checked the value). */
+const ICE_SERVERS = (() => {
+	try {
+		return resolveIceServers(import.meta.env.PUBLIC_WEBRTC_ICE_SERVERS);
+	} catch {
+		return null;
+	}
+})();
+
 /** A read of a stored piece waits this long for the worker. */
 const READ_TIMEOUT_MS = 15_000;
 const RELEASE_TIMEOUT_MS = 2_000;
@@ -109,11 +124,15 @@ export class PageSession {
 	private baselineTaken = false;
 	private idleTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly unshare: () => void;
+	/** The session's RTCPeerConnections (undefined: no WebRTC peers in this browser or build). */
+	private readonly rtc: RtcHost | undefined;
 
 	constructor() {
 		this.worker = new SessionWorker();
 		PageSession.open.add(this);
 		this.worker.onmessage = (event: MessageEvent) => this.onMessage(event.data);
+		const ice = ICE_SERVERS;
+		this.rtc = ice && canTransferDataChannels() ? new RtcHost({ iceServers: ice, post: (message, transfer) => this.post(message, transfer) }) : undefined;
 		// "Share with peers" changed: the running session follows at once.
 		this.unshare = onShareChange((enabled) => this.post({ type: "upload", enabled }));
 		this.worker.onerror = (event) => {
@@ -138,6 +157,7 @@ export class PageSession {
 			...(opts.capMs !== undefined ? { capMs: opts.capMs } : {}),
 			upload: readShare(),
 			escalation: opts.escalation ?? ESCALATION,
+			webrtc: this.rtc !== undefined,
 		});
 		return done;
 	}
@@ -333,6 +353,7 @@ export class PageSession {
 		this.clearIdle();
 		this.post({ type: "stop" });
 		this.closed = true;
+		this.rtc?.close();
 		this.worker.terminate();
 		this.broken ??= new Error("session closed");
 		this.settle(this.broken);
@@ -342,14 +363,15 @@ export class PageSession {
 		for (const done of [...this.requests.values()]) done(null);
 	}
 
-	private post(message: PageMessage): void {
-		if (!this.closed) this.worker.postMessage(message);
+	private post(message: PageMessage, transfer: Transferable[] = []): void {
+		if (!this.closed) this.worker.postMessage(message, transfer);
 	}
 
 	private onMessage(data: unknown): void {
 		const msg = parseWorkerMessage(data);
 		if (!msg) return;
-		if (msg.type === "peers") this.peerCount = msg.count;
+		if (msg.type === "rtc-create" || msg.type === "rtc-remote" || msg.type === "rtc-close") this.rtc?.handle(msg);
+		else if (msg.type === "peers") this.peerCount = msg.count;
 		else if (msg.type === "stats") {
 			this.stats = { upgrades: msg.upgrades, messages: msg.messages };
 			this.peers = { known: msg.known, delivered: msg.delivered };

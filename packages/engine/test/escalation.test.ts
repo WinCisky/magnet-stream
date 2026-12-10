@@ -229,11 +229,20 @@ class FakeGateways {
 		this.torrent = torrent;
 	}
 
+	/** Sessions (`?session=`) past their length cap: upgrades to them are refused (the gateways' 410). */
+	readonly expired = new Set<string>();
+
+	/** End `session` at its length cap on `host`: every WebSocket of it closes with 4001. */
+	expire(host: string, session: string): void {
+		this.expired.add(session);
+		for (const ws of this.on(host)) if (new URL(ws.url).searchParams.get("session") === session) ws.close(4001);
+	}
+
 	factory = (url: string, protocol: string): WebSocketLike => {
 		const ws = new FakeSocket(url);
 		this.sockets.push(ws);
 		ws.onFrames = (frames) => this.onFrames(ws, frames);
-		if (this.broken.get(new URL(url).host) === "refuse") {
+		if (this.broken.get(new URL(url).host) === "refuse" || this.expired.has(new URL(url).searchParams.get("session") ?? "")) {
 			queueMicrotask(() => {
 				ws.emit("error");
 				ws.close(1006);
@@ -401,6 +410,38 @@ describe("connection manager escalation (scripted gateway)", () => {
 		mgr.addPeers(addresses);
 		return { meta, torrent, addresses };
 	}
+
+	it("goes on in a new gateway session when the gateway ends one at its length cap (OQ-07)", async () => {
+		const { meta } = await setup({ peers: [{ gapMs: 20 }, { gapMs: 20 }], size: 2 * 1024 * 1024, extra: { reconnectDelayMs: 20 } });
+		const rec = mgr!.recover({ offset: 0, size: meta.totalLength });
+		await until(() => mgr!.diagnostics().paths.cloudflare.downloaded > 256 * 1024);
+		const first = mgr!.sessionId;
+		world!.expire("primary.test:8787", first);
+		// The download completes on WebSockets of a new session; the old one is never asked again.
+		expect(await rec.done).toBe(true);
+		expect(mgr!.sessionId).not.toBe(first);
+		expect(mgr!.sessionRenewals).toBe(1);
+		const sessions = world!.on("primary.test:8787").map((ws) => new URL(ws.url).searchParams.get("session"));
+		expect(sessions.filter((s) => s === mgr!.sessionId).length).toBeGreaterThan(0);
+		expect(world!.sockets.filter((ws) => ws.readyState === 3 && new URL(ws.url).searchParams.get("session") === first && ws.url.includes("primary")).length).toBe(
+			sessions.filter((s) => s === first).length,
+		);
+	}, 15_000);
+
+	it("rejoins the VPS gateway in a new session at its length cap, without counting a failure (OQ-07)", async () => {
+		const { meta } = await setup({ peers: [{ gapMs: 80 }], size: 2 * 1024 * 1024, escalation: { gatewayUrl: VPS, escalateAfterMs: 200 } });
+		world!.announceStatus.set("vps.test:8080", AnnounceStatus.ACTIVE);
+		mgr!.recover({ offset: 0, size: meta.totalLength });
+		await until(() => mgr!.swarmHealth().escalation === "joined");
+		const ended = new URL(world!.on("vps.test:8080")[0].url).searchParams.get("session")!;
+		world!.expire("vps.test:8080", ended);
+		// At once (no 5 s retry delay), in another session.
+		await until(() => world!.on("vps.test:8080").length === 2, 2_000);
+		await until(() => mgr!.swarmHealth().escalation === "joined");
+		expect(new URL(world!.on("vps.test:8080")[1].url).searchParams.get("session")).not.toBe(ended);
+		expect(mgr!.diagnostics().escalation).toMatchObject({ upgrades: 2, attempts: { notOpened: {}, closed: {}, refused: {} } });
+		expect(mgr!.sessionRenewals).toBe(1);
+	}, 15_000);
 
 	it("never opens the VPS tunnel on a healthy swarm", async () => {
 		const { meta } = await setup({

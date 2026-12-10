@@ -80,7 +80,13 @@ describe("session messages", () => {
 				accepted: 2,
 				attempts: { notOpened: { error: 1 }, closed: { "1006": 1, no_answer: 0 }, refused: {} },
 			},
-			paths: { cloudflare: { downloaded: 4_194_304, uploaded: 65_536, connections: 2 }, vps: { downloaded: 1_048_576, uploaded: 0, connections: 1 } },
+			paths: {
+				cloudflare: { downloaded: 4_194_304, uploaded: 65_536, connections: 2 },
+				vps: { downloaded: 1_048_576, uploaded: 0, connections: 1 },
+				webseed: { downloaded: 2_097_152, uploaded: 0, connections: 1 },
+				webrtc: { downloaded: 262_144, uploaded: 16_384, connections: 1 },
+			},
+			webseeds: { sources: 2, refused: 1, connected: 1, failures: { network: 2 }, dropped: { no_range: 1 } },
 		};
 		expect(parseWorkerMessage({ type: "diag", diag })).toEqual({ type: "diag", diag });
 		// Anything that could carry an address or is out of shape is refused whole.
@@ -110,11 +116,20 @@ describe("session messages", () => {
 		expect(parseWorkerMessage(withAttempts({ ...attempts, refused: { constructor: 1 } }))).toBeNull();
 		const tooMany = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`c${i}`, 1]));
 		expect(parseWorkerMessage(withAttempts({ ...attempts, closed: tooMany }))).toBeNull();
-		// Bytes by path (M4-08): both paths, non-negative integers.
+		// Bytes by path (M4-08, WebRTC M5-03): every path, non-negative integers.
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: undefined } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { cloudflare: diag.paths.cloudflare } } })).toBeNull();
+		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { cloudflare: diag.paths.cloudflare, vps: diag.paths.vps } } })).toBeNull();
+		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { ...diag.paths, webrtc: { ...diag.paths.webrtc, connections: -1 } } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { ...diag.paths, vps: { ...diag.paths.vps, downloaded: 1.5 } } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { ...diag.paths, vps: { ...diag.paths.vps, uploaded: -1 } } } })).toBeNull();
+		// Web seeds (M5-02): a path of their own, counts and reason names only (never a URL).
+		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { cloudflare: diag.paths.cloudflare, vps: diag.paths.vps } } })).toBeNull();
+		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, webseeds: undefined } })).toBeNull();
+		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, webseeds: { ...diag.webseeds, sources: -1 } } })).toBeNull();
+		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, webseeds: { ...diag.webseeds, failures: { "https://cdn.example.org/a.mkv": 1 } } } })).toBeNull();
+		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, webseeds: { ...diag.webseeds, dropped: { constructor: 1 } } } })).toBeNull();
+		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, webseeds: { ...diag.webseeds, dropped: { network: 0.5 } } } })).toBeNull();
 		// Unknown path names are dropped, not kept.
 		const extra = parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { ...diag.paths, "1.2.3.4": { downloaded: 1, uploaded: 0, connections: 1 } } } });
 		expect(extra).toEqual({ type: "diag", diag });
@@ -154,6 +169,39 @@ describe("session messages", () => {
 		expect(parseWorkerMessage({ ...progress, live: undefined })).toBeNull();
 		expect(parseWorkerMessage({ ...progress, windowBytes: -1 })).toBeNull();
 		expect(parseWorkerMessage({ ...progress, rateThreshold: 1.5 })).toBeNull();
+	});
+
+	it("validates the WebRTC messages both ways (M5-03): ids, SDPs, the transferred channel", () => {
+		const sdp = ["v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0", "m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "c=IN IP4 0.0.0.0", "a=ice-ufrag:abcd", "a=sctp-port:5000", ""].join("\r\n");
+		const start = { type: "start", magnet: "magnet:?xt=urn:btih:aa", gatewayUrl: "http://127.0.0.1:8787", seedersUrl: "http://127.0.0.1:8080" };
+		expect(parsePageMessage({ ...start, webrtc: true })).toEqual({ ...start, webrtc: true });
+		expect(parsePageMessage({ ...start, webrtc: "yes" })).toBeNull();
+		// Worker to page.
+		expect(parseWorkerMessage({ type: "rtc-create", rtc: 1 })).toEqual({ type: "rtc-create", rtc: 1 });
+		expect(parseWorkerMessage({ type: "rtc-create", rtc: 2, offer: sdp })).toEqual({ type: "rtc-create", rtc: 2, offer: sdp });
+		expect(parseWorkerMessage({ type: "rtc-remote", rtc: 2, sdp })).toEqual({ type: "rtc-remote", rtc: 2, sdp });
+		expect(parseWorkerMessage({ type: "rtc-close", rtc: 2 })).toEqual({ type: "rtc-close", rtc: 2 });
+		for (const bad of [
+			{ type: "rtc-create", rtc: 0 },
+			{ type: "rtc-create", rtc: 1.5 },
+			{ type: "rtc-create", rtc: 2 ** 31 },
+			{ type: "rtc-create", rtc: 1, offer: "v=0" },
+			// Media sections are not ours to negotiate.
+			{ type: "rtc-create", rtc: 1, offer: sdp.replace("m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "m=audio 9 UDP/TLS/RTP/SAVPF 111") },
+			{ type: "rtc-remote", rtc: 1, sdp: "x".repeat(20_000) },
+			{ type: "rtc-remote", rtc: 1 },
+			{ type: "rtc-close", rtc: "1" },
+		])
+			expect(parseWorkerMessage(bad)).toBeNull();
+		// Page to worker.
+		const channel = { send() {}, close() {}, addEventListener() {} };
+		expect(parsePageMessage({ type: "rtc-channel", rtc: 3, channel })).toEqual({ type: "rtc-channel", rtc: 3, channel });
+		expect(parsePageMessage({ type: "rtc-channel", rtc: 3, channel: {} })).toBeNull();
+		expect(parsePageMessage({ type: "rtc-channel", rtc: -3, channel })).toBeNull();
+		expect(parsePageMessage({ type: "rtc-local", rtc: 3, sdp })).toEqual({ type: "rtc-local", rtc: 3, sdp });
+		expect(parsePageMessage({ type: "rtc-local", rtc: 3, sdp: sdp + "\u0000" })).toBeNull();
+		expect(parsePageMessage({ type: "rtc-failed", rtc: 3 })).toEqual({ type: "rtc-failed", rtc: 3 });
+		expect(parsePageMessage({ type: "rtc-failed" })).toBeNull();
 	});
 
 	it("validates the escalation settings of a start and the swarm's health (M4-06)", () => {

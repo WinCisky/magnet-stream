@@ -11,9 +11,10 @@ import type { LookupFailure, LookupProgress } from "$lib/torrent/lookup-wait";
 import {
 	ESCALATION_REASONS,
 	ESCALATION_STATES,
-	GATEWAY_PATHS,
+	DATA_PATHS,
 	VPS_ATTEMPT_OUTCOMES,
 	emptyPaths,
+	emptyWebSeeds,
 	emptyVpsAttempts,
 	parseVpsAttempts,
 	type EscalationReasonName,
@@ -235,15 +236,22 @@ export class Diagnostics {
 		return last?.tunnel.upload ? { ...last.tunnel.upload } : null;
 	}
 
-	/** Bytes by gateway path of the latest torrent session that received any (null: none recorded). */
+	/** Bytes by path (the gateways, WebRTC) of the latest torrent session that received any (null: none recorded). */
 	async lastPaths(): Promise<PathsDiag | null> {
 		await this.flush();
 		let visits = await allVisits().catch(() => [] as VisitRecord[]);
 		const current = this.visit;
 		if (current && this.active) visits = [...visits.filter((v) => v.id !== current.id), current];
 		const sessions = visits.flatMap((v) => v.sessions ?? []).sort((a, b) => a.startedAt - b.startedAt);
-		const last = sessions.findLast((s) => s.tunnel.paths !== undefined && s.tunnel.paths.cloudflare.downloaded + s.tunnel.paths.vps.downloaded > 0);
-		return last?.tunnel.paths ? { cloudflare: { ...last.tunnel.paths.cloudflare }, vps: { ...last.tunnel.paths.vps } } : null;
+		const received = (p: SessionRecord["tunnel"]["paths"]) => (p ? DATA_PATHS.reduce((n, name) => n + (p[name]?.downloaded ?? 0), 0) : 0);
+		const last = sessions.findLast((s) => received(s.tunnel.paths) > 0)?.tunnel.paths;
+		if (!last) return null;
+		const out = emptyPaths();
+		for (const name of DATA_PATHS) {
+			const p = last[name];
+			if (p) out[name] = { ...p };
+		}
+		return out;
 	}
 
 	/**
@@ -640,13 +648,19 @@ export class SessionRecorder {
 		};
 		// Running totals: the most seen, so a late update never lowers them.
 		const paths = (t.paths ??= emptyPaths());
-		for (const name of GATEWAY_PATHS) {
-			const p = paths[name];
+		for (const name of DATA_PATHS) {
+			const p = (paths[name] ??= { downloaded: 0, uploaded: 0, connections: 0 });
 			const q = d.paths[name];
 			p.downloaded = Math.max(p.downloaded, q.downloaded);
 			p.uploaded = Math.max(p.uploaded, q.uploaded);
 			p.connections = Math.max(p.connections, q.connections);
 		}
+		const w = (t.webseeds ??= emptyWebSeeds());
+		w.sources = Math.max(w.sources, d.webseeds.sources);
+		w.refused = Math.max(w.refused, d.webseeds.refused);
+		w.connected = Math.max(w.connected, d.webseeds.connected);
+		for (const [k, v] of Object.entries(d.webseeds.failures)) w.failures[k] = Math.max(w.failures[k] ?? 0, v);
+		for (const [k, v] of Object.entries(d.webseeds.dropped)) w.dropped[k] = Math.max(w.dropped[k] ?? 0, v);
 		if (d.metadata) this.record.metadata = { ...d.metadata };
 		this.record.scout = { ...d.scout };
 		this.changed();

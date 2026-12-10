@@ -8,6 +8,9 @@
 export const MAX_MAGNET_LENGTH = 8 * 1024;
 const MAX_TRACKERS = 50;
 const MAX_PEER_HINTS = 50;
+/** `ws=` web seeds kept from a magnet (the engine uses at most MAX_WEB_SEEDS of those it accepts, webseed.ts). */
+const MAX_MAGNET_WEB_SEEDS = 16;
+const MAX_URL = 2048;
 const MAX_NAME = 1024;
 
 export interface Magnet {
@@ -25,6 +28,12 @@ export interface Magnet {
 	trackers: string[];
 	/** `x.pe=` peer hints, `ip:port` (at most 50). */
 	peers: string[];
+	/**
+	 * `ws=` web seeds (BEP 19): http(s) URLs, at most 16, checked only for
+	 * their shape here; the engine validates scheme and host before any
+	 * request (webseed.ts).
+	 */
+	webSeeds: string[];
 }
 
 export class MagnetError extends Error {}
@@ -59,6 +68,11 @@ export function parseMagnet(input: string): Magnet {
 		.map((p) => p.trim())
 		.filter((p) => p.length <= 64)
 		.slice(0, MAX_PEER_HINTS);
+	const webSeeds = params
+		.getAll("ws")
+		.map((w) => w.trim())
+		.filter((w) => /^https?:\/\/[^\s]+$/i.test(w) && w.length <= MAX_URL)
+		.slice(0, MAX_MAGNET_WEB_SEEDS);
 	const dn = params.get("dn");
 	return {
 		infoHash: hexToBytes(wire),
@@ -68,6 +82,7 @@ export function parseMagnet(input: string): Magnet {
 		...(dn ? { name: dn.slice(0, MAX_NAME) } : {}),
 		trackers: [...new Set(trackers)],
 		peers: [...new Set(peers)],
+		webSeeds: [...new Set(webSeeds)],
 	};
 }
 

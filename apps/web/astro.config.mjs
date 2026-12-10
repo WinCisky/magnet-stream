@@ -6,6 +6,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { libmediaChunks } from './scripts/vite-libmedia.mjs';
 import { streamWorker } from './scripts/stream-sw.mjs';
 import { resolveEscalation } from './src/lib/magnet/gateway-config.ts';
+import { resolveIceServers } from './src/lib/torrent/webrtc-config.ts';
 
 /**
  * PUBLIC_DEFAULT_GATEWAY picks the primary tunnel gateway (docs/operations.md
@@ -21,6 +22,8 @@ function defaultGateway() {
       try {
         // The gateways and the escalation's thresholds (M4-06).
         resolveEscalation(config.env);
+        // The WebRTC peers' ICE servers (M5-03): STUN only.
+        resolveIceServers(config.env.PUBLIC_WEBRTC_ICE_SERVERS);
       } catch (e) {
         throw new Error(`invalid gateway configuration: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
       }

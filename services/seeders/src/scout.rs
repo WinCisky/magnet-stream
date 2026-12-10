@@ -11,7 +11,7 @@
 //!   half-life, because home addresses and ports change within hours.
 //! - **Memory.** One record per info-hash, weighed in bytes (moka), with a
 //!   cap on addresses per info-hash and an idle expiry. Nothing on disk.
-//! - **Limits.** A global pool of probes (shared with `/swarm`), at most
+//! - **Limits.** A global pool of probes (`PROBE_CONCURRENCY`), at most
 //!   `max_per_hash` probes per info-hash per `reprobe_after` window, and one
 //!   probe per (info-hash, address) at a time, shared by concurrent streams.
 //!   The per-stream limit is applied by the stream (`discovery`).
@@ -203,7 +203,7 @@ pub struct Scout {
 }
 
 impl Scout {
-    /// `permits` is the global probe pool (shared with `/swarm`).
+    /// `permits` is the global probe pool (`PROBE_CONCURRENCY`).
     pub fn new(settings: ScoutSettings, prober: Prober, permits: Arc<Semaphore>) -> Arc<Self> {
         let memory = moka::future::Cache::builder()
             .weigher(|_: &[u8; 20], record: &Record| weigh(record))

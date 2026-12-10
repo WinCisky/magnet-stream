@@ -39,4 +39,15 @@ describe("parseMagnet", () => {
 		expect(m.trackers).toHaveLength(50);
 		expect(m.trackers.every((t) => t.startsWith("udp://"))).toBe(true);
 	});
+
+	it("reads ws= web seeds: http(s) only, bounded in number and length (BEP 19)", () => {
+		const m = parseMagnet(
+			`magnet:?xt=urn:btih:${HEX}&ws=https%3A%2F%2Fcdn.example.org%2Ffiles%2F&ws=https%3A%2F%2Fcdn.example.org%2Ffiles%2F` +
+				`&ws=http%3A%2F%2Fmirror.example.org%2Fm.mkv&ws=javascript%3Aalert(1)&ws=ftp%3A%2F%2Fx.org%2F&ws=https%3A%2F%2F${"a".repeat(2100)}.org%2F`,
+		);
+		expect(m.webSeeds).toEqual(["https://cdn.example.org/files/", "http://mirror.example.org/m.mkv"]);
+		expect(parseMagnet(`magnet:?xt=urn:btih:${HEX}`).webSeeds).toEqual([]);
+		const many = Array.from({ length: 30 }, (_, i) => `&ws=https%3A%2F%2Fm${i}.example.org%2F`).join("");
+		expect(parseMagnet(`magnet:?xt=urn:btih:${HEX}${many}`).webSeeds).toHaveLength(16);
+	});
 });

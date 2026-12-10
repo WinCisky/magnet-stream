@@ -43,6 +43,8 @@ export interface TorrentOptions {
 	 * `size` is then its length. Not with `files`.
 	 */
 	content?: Uint8Array;
+	/** BEP 19 `url-list` put in the info dict (web seeds; it changes the info-hash). */
+	urlList?: string | readonly string[];
 }
 
 export interface TorrentFileInfo {
@@ -258,6 +260,7 @@ export function makeTorrent(options: TorrentOptions = {}): FakeTorrent {
 		}
 		info["file tree"] = tree;
 	}
+	if (options.urlList !== undefined) info["url-list"] = typeof options.urlList === "string" ? options.urlList : [...options.urlList];
 	const infoBytes = bencode(info);
 	const infoHashV1 = version !== 2 ? sha1(infoBytes) : undefined;
 	const infoHashV2 = version !== 1 ? sha256(infoBytes) : undefined;

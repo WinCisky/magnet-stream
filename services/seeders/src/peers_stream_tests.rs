@@ -164,16 +164,8 @@ async fn serve_with(
     tune(&mut cfg);
     let cfg = Arc::new(cfg);
     let lookup = Arc::new(Lookup::trackers_only_for_tests(reqwest::Client::new()));
-    let cache = Arc::new(PeerCache::new(1 << 20));
     let permits = Arc::new(tokio::sync::Semaphore::new(cfg.probe_concurrency));
     let info = crate::info::InfoService::new(cfg.info_settings());
-    let swarm = crate::swarm::SwarmService::new(
-        cfg.clone(),
-        lookup.clone(),
-        cache.clone(),
-        permits.clone(),
-        info.clone(),
-    );
     let state = AppState {
         scout: Scout::new(cfg.scout_settings(), prober, permits),
         stream_cache: Arc::new(PeerCache::new(1 << 20)),
@@ -184,8 +176,6 @@ async fn serve_with(
         }),
         config: cfg,
         lookup,
-        cache,
-        swarm,
         info: info.clone(),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -912,4 +902,40 @@ async fn metadata_without_any_peer_offering_it_is_404_and_respects_the_limits() 
             .as_u16(),
         400
     );
+}
+
+// --- the PoC's routes, removed in M5-01 --------------------------------------
+
+#[tokio::test]
+async fn the_removed_poc_routes_answer_404_without_any_lookup() {
+    let (tracker, announces) = udp_tracker(vec!["8.8.8.8:6881"], Some(Duration::ZERO)).await;
+    let server = serve(vec![tracker], |_| {}).await;
+    let magnet = format!("magnet%3A%3Fxt%3Durn%3Abtih%3A{IH}");
+    for path in [
+        format!("/swarm?hash={IH}"),
+        format!("/swarm?magnet={magnet}"),
+        "/swarm".to_string(),
+        format!("/files?hash={IH}"),
+        format!("/files?magnet={magnet}"),
+        "/files".to_string(),
+        // The PoC's JSON form of /peers: `hash=` without `ih` or `magnet`.
+        format!("/peers?hash={IH}"),
+    ] {
+        let resp = reqwest::get(format!("{}{path}", server.base))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 404, "{path}");
+    }
+    let resp = reqwest::get(format!("{}/peers?hash={IH}", server.base))
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+    assert!(body["error"].as_str().unwrap().contains("ih="));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(announces.load(Ordering::SeqCst), 0);
+
+    // `ih` (or `magnet`) still streams, with a `hash` alongside ignored.
+    let (status, got, _) = lines(&format!("{}/peers?ih={IH}&hash={IH}", server.base)).await;
+    assert_eq!(status, 200);
+    assert_eq!(peers_of(&got), ["8.8.8.8:6881"]);
 }

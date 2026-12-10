@@ -2,7 +2,9 @@
 # "magnet-stream" so it can run next to the PoC's "magnet-seeders" unit on
 # the same VPS (different unit, binary, config, port and DHT port). Same
 # binary as services/seeders (crate magnet-seeders), copied under the new
-# name.
+# name. Install, update and rollback: docs/operations.md › VPS service:
+# manual deploy. Check it with `systemd-analyze verify` once the binary is
+# in place.
 
 [Unit]
 Description=magnet-stream VPS service (streamed /peers, tunnel gateway /v1/tunnel)
@@ -12,17 +14,41 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/opt/magnet-stream/magnet-stream
+# Read by systemd itself (as root) before the service starts: the file can
+# stay root:root 0600, the dynamic user never needs to read it.
 EnvironmentFile=/etc/magnet-stream/magnet-stream.env
+# Plain journal lines: without it the log formatter writes ANSI colour codes.
+Environment=NO_COLOR=1
 Restart=on-failure
 RestartSec=2
 # Peer sockets: up to TUNNEL_MAX_SOCKETS x TUNNEL_MAX_CONNECTIONS for the
 # tunnels, plus PROBE_CONCURRENCY for the scout.
 LimitNOFILE=65536
 
+# Memory (decision OQ-22; docs/operations.md › Memory budgets). With the
+# defaults the service holds about 150 MiB without tunnels: 64 MiB of
+# caches (METADATA_CACHE_MB 32 + SCOUT_CACHE_MB 16 + PEERS_CACHE_MB 16),
+# up to 32 MiB of metadata fetches (METADATA_FETCHES 4 x 8 MiB), probe
+# buffers (PROBE_CONCURRENCY 256, a few KiB each) and the runtime. A busy
+# tunnel WebSocket adds about 10 MiB (8 MiB of peer data not yet sent to the
+# browser, plus upload held for peers that read slowly), so 1 GiB leaves
+# room for about 85 busy WebSockets (some 28 escalated sessions of 3).
+# The code's own bound per WebSocket is 8 MiB + one 16 MiB message +
+# TUNNEL_MAX_CONNECTIONS x TUNNEL_MAX_PENDING_WRITE_BYTES (6 x 4 MiB):
+# 48 MiB, times TUNNEL_MAX_SOCKETS (256) is far above any small VPS, so
+# these are the backstop: above MemoryHigh the kernel reclaims and slows
+# the service down, at MemoryMax it is killed and restarted (Restart=
+# below; the browsers reconnect). Size both, and the budgets, to the host:
+# `sudo systemctl edit magnet-stream` (docs/operations.md › Memory budgets).
+MemoryHigh=768M
+MemoryMax=1G
+MemorySwapMax=0
+
 # Never root: a dedicated, unprivileged user/group "magnet-stream" that
 # systemd creates for this unit at start (no persistent state, no manual
-# user to manage). The service needs no privilege: it listens on ports
-# above 1024 and the tunnel gateway only dials ports >= 1024.
+# user to manage). The service needs no privilege and no capability: it
+# listens on ports above 1024 (BIND_ADDR, DHT_PORT, TUNNEL_INBOUND_ADDR)
+# and the tunnel gateway only dials ports >= 1024.
 User=magnet-stream
 Group=magnet-stream
 DynamicUser=yes
@@ -49,6 +75,12 @@ LockPersonality=true
 MemoryDenyWriteExecute=true
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
+# IPv4/IPv6 for HTTP, peers, trackers and the DHT; unix and netlink for the
+# resolver (getaddrinfo) and the journal. No raw or packet sockets.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# It writes no file; anything it ever did write would be private.
+UMask=0077
+# No capability at all, not even inherited ones.
 CapabilityBoundingSet=
 AmbientCapabilities=
 

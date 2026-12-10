@@ -7,12 +7,13 @@ import { measurementRow, phaseMetrics } from "./phase";
 import type { Milestone, PlaybackRecord, RecoveryRecord, SessionRecord, Timed, VisitRecord } from "./records";
 import { MS_BOUNDS, RATE_BOUNDS, add, bump, hist, merge, mergeCounts, quantile, type Counts, type Hist } from "./stats";
 import {
-	GATEWAY_PATHS,
+	DATA_PATHS,
 	VPS_ATTEMPT_OUTCOMES,
 	emptyPaths,
 	emptyVpsAttempts,
 	parseVpsAttempts,
-	type GatewayPathName,
+	parseWebSeeds,
+	type DataPathName,
 	type PathDiag,
 	type VpsAttemptsDiag,
 } from "$lib/torrent/session-protocol";
@@ -219,6 +220,7 @@ function tunnel(sessions: SessionRecord[]): PartHealth {
 	for (const c of Object.values(byClass)) mergeCounts(allFailed, c.failed);
 	const top = topKey(allFailed);
 	const paths = pathTotals(used);
+	const webseeds = webSeedTotals(used);
 	const attempts = attemptTotals(used);
 	const hint = attemptsHint(attempts);
 	const share = (k: string) => {
@@ -238,6 +240,8 @@ function tunnel(sessions: SessionRecord[]): PartHealth {
 			`; median peers connected ${median(used.map((s) => s.tunnel.connected))}, delivering ${median(used.map((s) => s.tunnel.delivering))}` +
 			(top ? `; most common dial failure: ${top}` : "") +
 			`; received ${mbOf(paths.cloudflare.downloaded)} MB through Cloudflare, ${mbOf(paths.vps.downloaded)} MB through the VPS` +
+			(paths.webseed.downloaded > 0 ? `, ${mbOf(paths.webseed.downloaded)} MB from web seeds` : "") +
+			(paths.webrtc.downloaded > 0 ? `, ${mbOf(paths.webrtc.downloaded)} MB from WebRTC peers` : "") +
 			attemptsSummary(attempts),
 		details: {
 			sessions: used.length,
@@ -280,12 +284,18 @@ function tunnel(sessions: SessionRecord[]): PartHealth {
 				},
 				...(hint ? { hint } : {}),
 			},
-			// Bytes by the gateway that carried them (M4-08): totals, and sessions with any byte on each.
+			// Bytes by the path that carried them: the gateways (M4-08), WebRTC peers straight
+			// from the page (M5-03); totals, and sessions with any byte on each.
 			paths: {
 				cloudflare: { ...paths.cloudflare, sessions: used.filter((s) => (s.tunnel.paths?.cloudflare.downloaded ?? 0) > 0).length },
 				vps: { ...paths.vps, sessions: used.filter((s) => (s.tunnel.paths?.vps.downloaded ?? 0) > 0).length },
+				webrtc: { ...paths.webrtc, sessions: used.filter((s) => (s.tunnel.paths?.webrtc?.downloaded ?? 0) > 0).length },
 				vpsShare: paths.cloudflare.downloaded + paths.vps.downloaded > 0 ? round(paths.vps.downloaded / (paths.cloudflare.downloaded + paths.vps.downloaded)) : null,
+				// Fetched directly from web seeds (M5-02): no gateway, no billed request.
+				webseed: { ...paths.webseed, sessions: used.filter((s) => (s.tunnel.paths?.webseed?.downloaded ?? 0) > 0).length },
 			},
+			// Web seeds (M5-02): sessions that had any, and why they failed or were dropped (reason names only).
+			webseeds,
 		},
 	};
 }
@@ -337,14 +347,29 @@ function attemptsHint(a: VpsAttemptsDiag): string | null {
 }
 
 function pathConnections(s: SessionRecord): number {
-	return (s.tunnel.paths?.cloudflare.connections ?? 0) + (s.tunnel.paths?.vps.connections ?? 0);
+	return DATA_PATHS.reduce((n, name) => n + (s.tunnel.paths?.[name]?.connections ?? 0), 0);
 }
 
-/** Bytes and connections by gateway path, summed over sessions (records from before M4-08 count nothing). */
-function pathTotals(sessions: SessionRecord[]): Record<GatewayPathName, PathDiag> {
+/** Web seeds summed over sessions (each record checked: it comes from IndexedDB; records from before M5-02 count nothing). */
+function webSeedTotals(sessions: SessionRecord[]): { sessions: number; sources: number; refused: number; failures: Counts; dropped: Counts } {
+	const out = { sessions: 0, sources: 0, refused: 0, failures: {} as Counts, dropped: {} as Counts };
+	for (const s of sessions) {
+		const w = s.tunnel.webseeds === undefined ? null : parseWebSeeds(s.tunnel.webseeds);
+		if (!w || w.sources + w.refused === 0) continue;
+		out.sessions++;
+		out.sources += w.sources;
+		out.refused += w.refused;
+		mergeCounts(out.failures, w.failures);
+		mergeCounts(out.dropped, w.dropped);
+	}
+	return out;
+}
+
+/** Bytes and connections by data path, summed over sessions (records from before M4-08 count nothing, from before M5-02 nothing from web seeds, from before M5-03 nothing from WebRTC peers). */
+function pathTotals(sessions: SessionRecord[]): Record<DataPathName, PathDiag> {
 	const out = emptyPaths();
 	for (const s of sessions) {
-		for (const name of GATEWAY_PATHS) {
+		for (const name of DATA_PATHS) {
 			const p = s.tunnel.paths?.[name];
 			if (!p) continue;
 			out[name].downloaded += p.downloaded;

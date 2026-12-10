@@ -46,6 +46,7 @@ impl Value {
         }
     }
 
+    #[cfg(test)]
     pub fn as_list(&self) -> Option<&[Value]> {
         match self {
             Value::List(l) => Some(l),

@@ -23,20 +23,15 @@ pub struct Config {
     /// defaults (public routers); an empty list (`none`) no bootstrap at all,
     /// so the node never contacts the public DHT (hermetic tests).
     pub dht_bootstrap: Option<Vec<String>>,
-    /// Max peer probes in flight across all swarms.
+    /// Max peer probes in flight in total (the scout's pool).
     pub probe_concurrency: usize,
-    /// Max peers probed per swarm refresh, and per info-hash per
-    /// `scout_reprobe` window by the scout.
+    /// Max peers the scout probes per info-hash per `scout_reprobe` window.
     pub max_probe_peers: usize,
     pub probe_connect_timeout: Duration,
     /// Hard cap on one probe (connect + handshake + first messages).
     pub probe_timeout: Duration,
     /// How long a probe waits for an unchoke after saying it's interested.
     pub probe_unchoke_wait: Duration,
-    /// Active swarms are re-announced and re-probed this often.
-    pub refresh_interval: Duration,
-    /// A swarm stays active this long after the last client request for it.
-    pub active_ttl: Duration,
     /// A metadata fetch gives up after this long (`METADATA_DEADLINE_MS`).
     pub metadata_deadline: Duration,
     /// Byte budget of the info dict cache (`METADATA_CACHE_MB`).
@@ -45,10 +40,6 @@ pub struct Config {
     pub metadata_cache_max_entry_bytes: usize,
     /// Metadata fetches in flight in total (`METADATA_FETCHES`).
     pub metadata_fetches: usize,
-    /// Shared with magnet-worker, which only connects to peers carrying a
-    /// token signed with it. Unset: no tokens are issued.
-    pub worker_token_secret: Option<Secret>,
-    pub token_ttl: Duration,
     /// Scout: probes in flight per `/peers` stream.
     pub scout_per_stream: usize,
     /// Scout: an address probed more recently is not probed again.
@@ -228,28 +219,6 @@ impl TunnelSettings {
     }
 }
 
-/// A config value that must never end up in logs (`Config` is logged at
-/// startup).
-#[derive(Clone)]
-pub struct Secret(String);
-
-impl Secret {
-    #[cfg(test)]
-    pub fn new(value: impl Into<String>) -> Self {
-        Secret(value.into())
-    }
-
-    pub fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
-    }
-}
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret(<redacted>)")
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum AllowedOrigins {
     /// No `ALLOWED_ORIGINS` configured: CORS headers are not sent, so only
@@ -322,19 +291,11 @@ impl Config {
             probe_connect_timeout: env_millis("PROBE_CONNECT_TIMEOUT_MS", 2500),
             probe_timeout: env_millis("PROBE_TIMEOUT_MS", 5000),
             probe_unchoke_wait: env_millis("PROBE_UNCHOKE_WAIT_MS", 2500),
-            refresh_interval: env_secs("REFRESH_INTERVAL_SECS", 300),
-            active_ttl: env_secs("ACTIVE_TTL_SECS", 1800),
             metadata_deadline: env_millis("METADATA_DEADLINE_MS", 15_000),
             metadata_cache_bytes: env_parse("METADATA_CACHE_MB", 32u64).max(1) * MIB,
             metadata_cache_max_entry_bytes: (env_parse("METADATA_CACHE_MAX_ENTRY_MB", 4u64).max(1)
                 * MIB) as usize,
             metadata_fetches: env_parse("METADATA_FETCHES", 4usize).max(1),
-            worker_token_secret: env::var("WORKER_TOKEN_SECRET")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .map(Secret),
-            token_ttl: env_secs("TOKEN_TTL_SECS", 900),
             scout_per_stream: env_parse("SCOUT_PER_STREAM", 64usize).max(1),
             scout_reprobe: env_secs("SCOUT_REPROBE_SECS", 600),
             scout_half_life: env_secs("SCOUT_HALF_LIFE_SECS", 1800).max(Duration::from_secs(1)),

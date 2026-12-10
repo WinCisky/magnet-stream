@@ -29,7 +29,10 @@ Where the numbers live (decision OQ-19, option C):
   (from M4-08) the bytes by gateway path: received and sent through the
   Cloudflare gateway and through the VPS gateway, with the connections on
   each (`tunnel.paths`; totals and the VPS share in the `tunnel` health
-  section), shown in the menu as *Data path (last session)*. Nothing is sent anywhere.
+  section), shown in the menu as *Data path (last session)*; from M5-02
+  also the bytes fetched directly from web seeds (`tunnel.paths.webseed`)
+  and the web seeds' counters (`tunnel.webseeds`: accepted, refused,
+  failures and drops by reason, never a URL). Nothing is sent anywhere.
 - **Synthetic, every CI run.** `npm run e2e` (browser session) recovers a
   256 MiB file (128 MiB until M3-07) from a fixed mixed swarm and fails if billed requests per GB
   exceed the budget. Its numbers are written to

@@ -154,24 +154,60 @@ describe("buildReport", () => {
 
 	it("reports the bytes that went through each gateway (M4-08), including a session whose peers only came in through the VPS", () => {
 		const mixed = session((s) => {
-			s.tunnel.paths = { cloudflare: { downloaded: 3 * MiB, uploaded: 1_000, connections: 2 }, vps: { downloaded: MiB, uploaded: 0, connections: 1 } };
+			s.tunnel.paths = { cloudflare: { downloaded: 3 * MiB, uploaded: 1_000, connections: 2 }, vps: { downloaded: MiB, uploaded: 0, connections: 1 }, webseed: { downloaded: 0, uploaded: 0, connections: 0 } };
+		});
+		// Only WebRTC peers, straight from the page (M5-03): no dial, no gateway byte.
+		const webrtcOnly = session((s) => {
+			s.tunnel.dials.scout = { attempted: 0, succeeded: 0, failed: {} };
+			s.tunnel.dials.untried = { attempted: 0, succeeded: 0, failed: {} };
+			s.tunnel.paths = {
+				cloudflare: { downloaded: 0, uploaded: 0, connections: 0 },
+				vps: { downloaded: 0, uploaded: 0, connections: 0 },
+				webrtc: { downloaded: 2 * MiB, uploaded: 500, connections: 1 },
+			};
 		});
 		const inboundOnly = session((s) => {
 			s.tunnel.dials.scout = { attempted: 0, succeeded: 0, failed: {} };
 			s.tunnel.dials.untried = { attempted: 0, succeeded: 0, failed: {} };
-			s.tunnel.paths = { cloudflare: { downloaded: 0, uploaded: 0, connections: 0 }, vps: { downloaded: 4 * MiB, uploaded: 0, connections: 1 } };
+			s.tunnel.paths = { cloudflare: { downloaded: 0, uploaded: 0, connections: 0 }, vps: { downloaded: 4 * MiB, uploaded: 0, connections: 1 }, webseed: { downloaded: 0, uploaded: 0, connections: 0 } };
 		});
 		const older = session((s) => delete s.tunnel.paths);
-		const out = report([visit([recovery(healthy)], (v) => (v.sessions = [mixed, inboundOnly, older]))]);
+		const out = report([visit([recovery(healthy)], (v) => (v.sessions = [mixed, inboundOnly, older, webrtcOnly]))]);
 		expect(out.health.tunnel.details).toMatchObject({
-			sessions: 3,
+			sessions: 4,
 			paths: {
 				cloudflare: { downloaded: 3 * MiB, uploaded: 1_000, connections: 2, sessions: 1 },
 				vps: { downloaded: 5 * MiB, uploaded: 0, connections: 2, sessions: 2 },
+				webrtc: { downloaded: 2 * MiB, uploaded: 500, connections: 1, sessions: 1 },
 				vpsShare: 0.625,
 			},
 		});
-		expect(out.health.tunnel.summary).toContain("received 3.0 MB through Cloudflare, 5.0 MB through the VPS");
+		expect(out.health.tunnel.summary).toContain("received 3.0 MB through Cloudflare, 5.0 MB through the VPS, 2.0 MB from WebRTC peers");
+		expect(out.health.tunnel.summary).not.toContain("web seeds");
+	});
+
+	it("reports the bytes fetched from web seeds and why web seeds failed (M5-02); records from before count nothing, forged ones are skipped", () => {
+		const fromSeeds = session((s) => {
+			s.tunnel.dials.scout = { attempted: 0, succeeded: 0, failed: {} };
+			s.tunnel.dials.untried = { attempted: 0, succeeded: 0, failed: {} };
+			s.tunnel.paths = { cloudflare: { downloaded: 0, uploaded: 0, connections: 0 }, vps: { downloaded: 0, uploaded: 0, connections: 0 }, webseed: { downloaded: 6 * MiB, uploaded: 0, connections: 2 } };
+			s.tunnel.webseeds = { sources: 3, refused: 1, connected: 1, failures: { network: 3, http_4xx: 1 }, dropped: { network: 1, http_4xx: 1 } };
+		});
+		const beforeM502 = session((s) => {
+			s.tunnel.paths = { cloudflare: { downloaded: MiB, uploaded: 0, connections: 1 }, vps: { downloaded: 0, uploaded: 0, connections: 0 } } as SessionRecord["tunnel"]["paths"];
+			delete s.tunnel.webseeds;
+		});
+		const forged = session((s) => {
+			s.tunnel.webseeds = { sources: 1, refused: 0, connected: 0, failures: { "https://cdn.example.org/x": 1 }, dropped: {} };
+		});
+		const out = report([visit([recovery(healthy)], (v) => (v.sessions = [fromSeeds, beforeM502, forged]))]);
+		expect(out.health.tunnel.details).toMatchObject({
+			paths: { webseed: { downloaded: 6 * MiB, connections: 2, sessions: 1 }, cloudflare: { downloaded: MiB } },
+			webseeds: { sessions: 1, sources: 3, refused: 1, failures: { network: 3, http_4xx: 1 }, dropped: { network: 1, http_4xx: 1 } },
+		});
+		expect(out.health.tunnel.summary).toContain(", 6.0 MB from web seeds");
+		// (What the report adds; the records themselves are exported as stored.)
+		expect(JSON.stringify(out.health)).not.toContain("cdn.example.org");
 	});
 
 	it("tells the three outcomes of failed VPS attempts apart (M4-10), and reads older records", () => {

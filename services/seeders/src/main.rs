@@ -3,7 +3,6 @@ mod cache;
 mod config;
 mod dht;
 mod discovery;
-mod files;
 mod info;
 mod lookup;
 mod magnet;
@@ -15,10 +14,8 @@ mod peerwire;
 mod probe;
 mod resolver;
 mod scout;
-mod swarm;
 #[cfg(test)]
 mod testpeer;
-mod token;
 mod tracker;
 mod tunnel;
 mod utp;
@@ -32,13 +29,12 @@ use axum::{Json, Router};
 use cache::PeerCache;
 use config::{AllowedOrigins, Config};
 use dht::DhtClient;
-use lookup::{Lookup, Sources};
+use lookup::Lookup;
 use resolver::GuardedResolver;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use swarm::SwarmService;
+use std::time::{Duration, Instant};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
@@ -47,11 +43,9 @@ use tower_http::trace::TraceLayer;
 struct AppState {
     config: Arc<Config>,
     lookup: Arc<Lookup>,
-    cache: Arc<PeerCache>,
     /// Finished streamed lookups (`/peers?ih=`), 5 minutes.
     stream_cache: Arc<PeerCache>,
     limiter: Arc<discovery::Limiter>,
-    swarm: Arc<SwarmService>,
     /// Probes, scores and remembers the addresses `/peers` streams.
     scout: Arc<scout::Scout>,
     /// Verified info dicts: single-flight fetches and a byte-weighted cache.
@@ -94,18 +88,9 @@ async fn main() {
         max_trackers: cfg.max_trackers,
     });
     let lookup = Arc::new(Lookup::new(http_client, dht));
-    let cache = Arc::new(PeerCache::new(cfg.peers_cache_bytes));
-    // One pool of probes for the scout and /swarm (PROBE_CONCURRENCY).
+    // The scout's pool of probes (PROBE_CONCURRENCY).
     let probe_permits = Arc::new(tokio::sync::Semaphore::new(cfg.probe_concurrency));
     let info = info::InfoService::new(cfg.info_settings());
-    let swarm = SwarmService::new(
-        cfg.clone(),
-        lookup.clone(),
-        cache.clone(),
-        probe_permits.clone(),
-        info.clone(),
-    );
-    swarm.spawn_refresher();
 
     let state = AppState {
         scout: scout::Scout::new(cfg.scout_settings(), scout::real_prober(), probe_permits),
@@ -117,8 +102,6 @@ async fn main() {
         }),
         config: cfg.clone(),
         lookup,
-        cache,
-        swarm,
         info,
     };
 
@@ -159,10 +142,10 @@ async fn main() {
 
 fn router(state: AppState) -> Router {
     let cfg = state.config.clone();
-    // Each route gets a timeout just above its own worst case: an announce,
-    // plus (for /swarm) two rounds of probes, or (for /metadata) the
-    // metadata deadline. (For the streamed /peers it bounds the time to the
-    // response head only; the body ends at the stream deadline.)
+    // Each route gets a timeout just above its own worst case: the time to
+    // the response head for the streamed /peers (the body ends at the
+    // stream deadline), the stream deadline for /metadata. Anything else
+    // (the PoC's /swarm and /files, removed in M5-01) is 404.
     let slack = Duration::from_secs(2);
     let mut app = Router::new()
         .route("/health", get(health_handler))
@@ -171,16 +154,8 @@ fn router(state: AppState) -> Router {
             get(peers_handler).layer(timeout_layer(cfg.deadline + Duration::from_secs(1))),
         )
         .route(
-            "/swarm",
-            get(swarm_handler).layer(timeout_layer(cfg.deadline + cfg.probe_timeout * 2 + slack)),
-        )
-        .route(
             "/metadata",
             get(metadata_handler).layer(timeout_layer(cfg.peers_stream_deadline + slack)),
-        )
-        .route(
-            "/files",
-            get(files_handler).layer(timeout_layer(cfg.deadline + cfg.metadata_deadline + slack)),
         )
         // Spans carry method and path only: query strings hold info-hashes
         // and magnets, which never go to the logs.
@@ -280,19 +255,13 @@ struct PeersQuery {
 }
 
 #[derive(Serialize)]
-struct PeersResponse {
-    info_hash: String,
-    peers: Vec<String>,
-    count: usize,
-    cached: bool,
-    fetched_at: u64,
-    expires_at: u64,
-    sources: Sources,
-}
-
-#[derive(Serialize)]
 struct ErrorBody {
     error: String,
+}
+
+/// 404 with a JSON body: a removed form of a route.
+fn not_found(msg: impl Into<String>) -> Response {
+    (StatusCode::NOT_FOUND, Json(ErrorBody { error: msg.into() })).into_response()
 }
 
 fn bad_request(msg: impl Into<String>) -> Response {
@@ -304,8 +273,8 @@ fn bad_request(msg: impl Into<String>) -> Response {
 }
 
 /// `GET /peers`: with `ih=` and/or `magnet=`, the streamed NDJSON
-/// discovery (docs/discovery-api.md); with the legacy `hash=`, the PoC's
-/// JSON answer after a 3 s lookup (removed with /swarm in M5-01).
+/// discovery (docs/discovery-api.md). The PoC's JSON answer to `hash=`
+/// alone is gone (M5-01): 404.
 async fn peers_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -313,7 +282,7 @@ async fn peers_handler(
     Query(query): Query<PeersQuery>,
 ) -> Response {
     if query.hash.is_some() && query.ih.is_none() && query.magnet.is_none() {
-        return legacy_peers(state, query).await;
+        return not_found("`/peers?hash=` is no longer served: use `/peers?ih=`");
     }
     let (info_hash, trackers) = match resolve_stream_query(&query) {
         Ok(v) => v,
@@ -419,68 +388,6 @@ fn resolve_stream_query(query: &PeersQuery) -> Result<([u8; 20], Vec<String>), S
     }
 }
 
-async fn legacy_peers(state: AppState, query: PeersQuery) -> Response {
-    let (info_hash, magnet_trackers) = match resolve_query(query) {
-        Ok(v) => v,
-        Err(e) => return bad_request(e),
-    };
-
-    let lookup = state.lookup.clone();
-    let cfg = state.config.clone();
-    let (result, cached) = state
-        .cache
-        .get_or_compute(info_hash, async move {
-            Arc::new(lookup.run(info_hash, magnet_trackers, &cfg).await)
-        })
-        .await;
-
-    let expires_at = result.fetched_at + result.ttl.as_secs();
-    let remaining_secs = expires_at.saturating_sub(unix_now());
-
-    let body = PeersResponse {
-        info_hash: hex::encode(result.info_hash),
-        peers: result.peers.iter().map(ToString::to_string).collect(),
-        count: result.peers.len(),
-        cached,
-        fetched_at: result.fetched_at,
-        expires_at,
-        sources: result.sources.clone(),
-    };
-
-    let mut response = Json(body).into_response();
-    if let Ok(value) = HeaderValue::from_str(&format!("public, max-age={remaining_secs}")) {
-        response.headers_mut().insert(header::CACHE_CONTROL, value);
-    }
-    response
-}
-
-async fn swarm_handler(State(state): State<AppState>, Query(query): Query<PeersQuery>) -> Response {
-    let (info_hash, magnet_trackers) = match resolve_query(query) {
-        Ok(v) => v,
-        Err(e) => return bad_request(e),
-    };
-
-    let snapshot = state.swarm.snapshot(info_hash, magnet_trackers).await;
-    let num_pieces = state
-        .swarm
-        .cached_metadata(info_hash)
-        .await
-        .map(|m| m.num_pieces);
-    let token_exp = unix_now() + state.config.token_ttl.as_secs();
-    let tokens = state
-        .config
-        .worker_token_secret
-        .as_ref()
-        .map(|secret| (secret, token_exp));
-
-    let mut response = Json(swarm::response(&snapshot, num_pieces, tokens)).into_response();
-    // Tokens are minted per response and clients poll for fresh probes.
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
-
 /// `GET /metadata?ih=` (also `hash=` or `magnet=`): the raw verified info
 /// dict. From the cache without contacting any peer; otherwise a discovery
 /// runs (as for `/peers`, under the same per-IP limits, its lines unread)
@@ -495,7 +402,7 @@ async fn metadata_handler(
     let resolved = if query.ih.is_some() || query.magnet.is_some() {
         resolve_stream_query(&query)
     } else {
-        resolve_query(query)
+        resolve_hash_query(&query)
     };
     let (info_hash, trackers) = match resolved {
         Ok(v) => v,
@@ -573,39 +480,6 @@ fn info_response(info: &metadata::InfoDict) -> Response {
         .into_response()
 }
 
-/// The magnet's files, read from its info dict (fetched from peers first
-/// if need be): name, total size, and every file's path, size and offset,
-/// largest first. See `files.rs`.
-async fn files_handler(State(state): State<AppState>, Query(query): Query<PeersQuery>) -> Response {
-    let (info_hash, magnet_trackers) = match resolve_query(query) {
-        Ok(v) => v,
-        Err(e) => return bad_request(e),
-    };
-
-    let info = match state.swarm.metadata(info_hash, magnet_trackers).await {
-        Ok(info) => info,
-        Err(e) => return metadata_error(&e),
-    };
-    match files::listing(&hex::encode(info_hash), &info.bytes) {
-        Ok(listing) => {
-            let mut response = Json(listing).into_response();
-            // Content-addressed by the info-hash: it can never change.
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=31536000, immutable"),
-            );
-            response
-        }
-        Err(e) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(ErrorBody {
-                error: e.to_string(),
-            }),
-        )
-            .into_response(),
-    }
-}
-
 /// 504 at the deadline, 503 with every fetch slot busy, else 404: no peer
 /// offered an info dict that hashes to the info-hash.
 fn metadata_error(e: &metadata::MetadataError) -> Response {
@@ -627,21 +501,13 @@ fn metadata_error(e: &metadata::MetadataError) -> Response {
     response
 }
 
-fn resolve_query(query: PeersQuery) -> Result<([u8; 20], Vec<String>), String> {
-    if let Some(magnet) = query.magnet.filter(|s| !s.trim().is_empty()) {
-        let parsed = magnet::parse_magnet(&magnet).map_err(|e| e.to_string())?;
-        return Ok((parsed.info_hash, parsed.trackers));
+/// `/metadata?hash=` (without `ih` or `magnet`): the info-hash alone.
+fn resolve_hash_query(query: &PeersQuery) -> Result<([u8; 20], Vec<String>), String> {
+    match query.hash.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(hash) => Ok((
+            magnet::decode_info_hash(hash).map_err(|e| e.to_string())?,
+            Vec::new(),
+        )),
+        None => Err("provide either a `magnet` or a `hash` query parameter".to_string()),
     }
-    if let Some(hash) = query.hash.filter(|s| !s.trim().is_empty()) {
-        let info_hash = magnet::decode_info_hash(&hash).map_err(|e| e.to_string())?;
-        return Ok((info_hash, Vec::new()));
-    }
-    Err("provide either a `magnet` or a `hash` query parameter".to_string())
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }

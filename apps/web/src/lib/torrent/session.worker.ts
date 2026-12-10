@@ -31,6 +31,17 @@
 // for 90 s in a row (build variables), it asks the VPS gateway to join the
 // swarm with the info-hash and the magnet's trackers. The page hears it
 // (`health`), and is told when the rate stays under the bitrate.
+//
+// Web seeds (M5-02, BEP 19): once the file list is known, the engine also
+// asks the magnet's `ws=` and the info dict's `url-list` servers for byte
+// ranges, directly (no gateway, no billed request), verified like any
+// peer's blocks; their bytes are counted on the `webseed` path.
+//
+// WebRTC peers (M5-03): with the page's go-ahead (`webrtc` in `start`: it
+// can hand data channels over, rtc-host.ts), the engine announces to the
+// magnet's `wss:` trackers beside the tunnels and connects to WebTorrent
+// peers; the page makes the RTCPeerConnections and transfers each data
+// channel here (rtc-bridge.ts). Nothing waits for them.
 
 import {
 	ConnectionManager,
@@ -50,9 +61,12 @@ import { MetadataRace } from "./metadata-race.ts";
 import { LookupWait, failureMessage, type LookupFacts, type LookupFailure, type LookupProgress } from "./lookup-wait.ts";
 import { sessionMemory } from "./memory-db.ts";
 import { openOpfsStore } from "./opfs-store.ts";
+import { BridgedRtcProvider } from "./rtc-bridge.ts";
+import { allowLocalTrackers } from "./webrtc-config.ts";
 import { toStoreError, type PieceFile, type StoreErrorCode } from "./piece-file.ts";
 import {
 	DIAL_CLASSES,
+	WEB_SEED_REASON,
 	parsePageMessage,
 	type EscalationStart,
 	type MetadataOrigin,
@@ -134,6 +148,8 @@ let savedNotes = "";
 let idle = false;
 /** The "Share with peers" setting. */
 let share = true;
+/** The page's RTCPeerConnections, for this session's WebRTC peers (undefined: none). */
+let rtc: BridgedRtcProvider | undefined;
 
 /**
  * What the engine may upload: verified pieces of the open store only (the
@@ -157,7 +173,12 @@ scope.onmessage = (event: MessageEvent) => {
 	}
 	if (msg.type === "start") {
 		share = msg.upload ?? true;
-		void start(msg.magnet, msg.gatewayUrl, msg.seedersUrl, msg.capMs, msg.escalation);
+		void start(msg.magnet, msg.gatewayUrl, msg.seedersUrl, msg.capMs, msg.escalation, msg.webrtc === true);
+		return;
+	}
+	if (msg.type === "rtc-channel" || msg.type === "rtc-local" || msg.type === "rtc-failed") {
+		if (rtc) rtc.handle(msg);
+		else if (msg.type === "rtc-channel") msg.channel.close();
 		return;
 	}
 	if (msg.type === "upload") {
@@ -215,7 +236,14 @@ function fail(message: string): void {
 	post({ type: "error", message: message.slice(0, 200) });
 }
 
-async function start(magnetUri: string, gatewayUrl: string, seedersUrl: string, capMs: number | undefined, escalation: EscalationStart | undefined): Promise<void> {
+async function start(
+	magnetUri: string,
+	gatewayUrl: string,
+	seedersUrl: string,
+	capMs: number | undefined,
+	escalation: EscalationStart | undefined,
+	webrtc: boolean,
+): Promise<void> {
 	stop();
 	let magnet;
 	try {
@@ -238,6 +266,8 @@ async function start(magnetUri: string, gatewayUrl: string, seedersUrl: string, 
 		: [null, [] as unknown[]];
 	if (signal.aborted) return;
 	const fetcher = new MetadataFetcher({ expected: { v1: magnet.v1, v2: magnet.v2, wire: magnet.infoHashHex } });
+	// WebRTC peers through the magnet's WebSocket trackers (`wss:` only; `ws:` to loopback from a loopback http page).
+	rtc = webrtc && typeof WebSocket === "function" ? new BridgedRtcProvider((m) => post(m)) : undefined;
 	const session = new ConnectionManager({
 		gatewayUrl,
 		infoHash: magnet.infoHash,
@@ -249,6 +279,10 @@ async function start(magnetUri: string, gatewayUrl: string, seedersUrl: string, 
 		onMetadata: (conn, message) => fetcher.onMessage(conn, message),
 		onPeerClose: (conn) => fetcher.onClose(conn),
 		upload: { source: pieceSource, enabled: share },
+		// Web seeds (BEP 19): the magnet's ws= and the info dict's url-list, fetched
+		// directly when their CORS allows it; the engine checks every URL
+		// (http(s), https only on an https page, public host, at most 4).
+		webSeeds: { urls: magnet.webSeeds },
 		// Swarms with few seeders: what the VPS gets is the info-hash and the magnet's trackers, nothing else.
 		escalation: escalation
 			? {
@@ -260,6 +294,7 @@ async function start(magnetUri: string, gatewayUrl: string, seedersUrl: string, 
 					withdrawAfterMs: escalation.withdrawAfterMs,
 				}
 			: undefined,
+		webrtc: rtc ? { provider: rtc, trackers: magnet.trackers, allowLocal: allowLocalTrackers(self.origin) } : undefined,
 	});
 	manager = session;
 	statsTimer ??= setInterval(postStats, STATS_EVERY_MS);
@@ -422,6 +457,7 @@ function sample(l: Lookup, now: number): { facts: LookupFacts; progress: LookupP
 		fetching: l.fetcher.pending,
 		lastConnectAt: l.lastConnectAt,
 		checking: l.race.checking,
+		webrtc: session.webrtcPending,
 	};
 	const progress: LookupProgress = {
 		found: session.book.size,
@@ -721,8 +757,24 @@ function diagOf(l: Lookup): SessionDiag {
 		paths: {
 			cloudflare: { ...d.paths.cloudflare },
 			vps: { ...d.paths.vps },
+			webseed: { ...d.paths.webseed },
+			webrtc: { ...d.paths.webrtc },
+		},
+		webseeds: {
+			sources: d.webseeds.sources,
+			refused: d.webseeds.refused,
+			connected: d.webseeds.connected,
+			failures: webSeedReasons(d.webseeds.failures),
+			dropped: webSeedReasons(d.webseeds.dropped),
 		},
 	};
+}
+
+/** Web seed failure reasons (M5-02): names only, at most 16. */
+function webSeedReasons(counts: Record<string, number>): Record<string, number> {
+	const out: Record<string, number> = {};
+	for (const [k, v] of Object.entries(counts).slice(0, 16)) if (WEB_SEED_REASON.test(k) && !(k in Object.prototype) && Number.isInteger(v) && v >= 0) out[k] = v;
+	return out;
 }
 
 /** Failed VPS attempts by outcome (M4-10): cause names and close codes only, at most 16 each. */
@@ -759,6 +811,8 @@ function stop(): void {
 	current = undefined;
 	manager?.stop();
 	manager = undefined;
+	rtc?.closeAll();
+	rtc = undefined;
 }
 
 function loopback(url: string): boolean {

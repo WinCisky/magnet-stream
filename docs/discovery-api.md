@@ -30,8 +30,9 @@ Public endpoint, no authentication (OQ-09). CORS allows only the origins in
 `ALLOWED_ORIGINS` (the frontend site; local development origins only in a
 development configuration).
 
-(`GET /peers?hash=…` alone still returns the PoC's JSON list after a 3 s
-lookup; it goes away with `/swarm` and `/files` in M5-01.)
+The PoC's endpoints are gone (M5-01): `GET /peers?hash=…` without `ih`
+or `magnet` (its JSON list), `/swarm` and `/files` answer `404`, and no
+peer tokens are issued.
 
 ## Response
 
@@ -129,8 +130,8 @@ address.
   `have_none` / `have`, the peer's extended handshake and an unchoke until
   it knows all three or `PROBE_UNCHOKE_WAIT_MS` (2.5 s) passes, within
   `PROBE_TIMEOUT_MS` (5 s) in all. It never requests pieces.
-- **Limits.** At most `PROBE_CONCURRENCY` (256) probes in flight in total
-  (shared with the legacy `/swarm`), `SCOUT_PER_STREAM` (64) per stream,
+- **Limits.** At most `PROBE_CONCURRENCY` (256) probes in flight in total,
+  `SCOUT_PER_STREAM` (64) per stream,
   `MAX_PROBE_PEERS` (1,000) per info-hash per `SCOUT_REPROBE_SECS` window,
   and one probe per (info-hash, address) at a time: concurrent streams for
   the same magnet share it. A probe whose every stream went away before it
@@ -177,6 +178,7 @@ JSON bodies `{"error": "…"}`, `Cache-Control` unset.
 | status | when |
 |---|---|
 | 400 | `ih` missing or malformed, magnet unusable, or `ih` and magnet disagree. No network request is made |
+| 404 | `hash=` without `ih` or `magnet`: the PoC's JSON form, removed in M5-01. No network request is made |
 | 429 | over a limit (below), `Retry-After: 30`. No lookup is started. `error`: `rate_limited`, `too_many_streams_from_client`, `too_many_streams` |
 
 ## Limits (OQ-14)

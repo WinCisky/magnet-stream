@@ -1,13 +1,10 @@
-//! Per-info-hash result cache. Two requests for the same hash within the
-//! entry's TTL get the identical cached peer list; concurrent misses for the
-//! same hash are coalesced into a single in-flight lookup by `moka`. Entries
-//! are weighed in bytes (decision OQ-22), so a burst of large swarms cannot
-//! grow memory past the budget.
+//! Per-info-hash result cache of the streamed `/peers` (finished lookups,
+//! replayed within their TTL). Entries are weighed in bytes (decision
+//! OQ-22), so a burst of large swarms cannot grow memory past the budget.
 
 use crate::lookup::LookupResult;
 use moka::future::Cache;
 use moka::Expiry;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,22 +29,6 @@ impl PeerCache {
         Self { inner }
     }
 
-    /// Returns the result for `key`, and whether it was already cached.
-    /// `compute` only runs on a genuine miss, and concurrent misses for the
-    /// same key share a single call to it.
-    pub async fn get_or_compute<F>(&self, key: [u8; 20], compute: F) -> (Arc<LookupResult>, bool)
-    where
-        F: Future<Output = Arc<LookupResult>>,
-    {
-        if let Some(hit) = self.inner.get(&key).await {
-            return (hit, true);
-        }
-        let value = self.inner.get_with(key, compute).await;
-        (value, false)
-    }
-}
-
-impl PeerCache {
     /// The cached result for `key`, if any (no lookup is started).
     pub async fn get(&self, key: &[u8; 20]) -> Option<Arc<LookupResult>> {
         self.inner.get(key).await
@@ -76,64 +57,20 @@ impl Expiry<[u8; 20], Arc<LookupResult>> for PerEntryTtl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lookup::Sources;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn dummy_result(ttl: Duration) -> Arc<LookupResult> {
-        Arc::new(LookupResult {
-            info_hash: [0u8; 20],
-            peers: vec![],
-            sources: Sources {
-                dht: 0,
-                trackers: vec![],
-            },
-            fetched_at: 0,
-            ttl,
-        })
+        Arc::new(LookupResult { peers: vec![], ttl })
     }
 
     #[tokio::test]
-    async fn coalesces_concurrent_misses() {
-        let cache = Arc::new(PeerCache::new(1 << 20));
-        let calls = Arc::new(AtomicUsize::new(0));
-        let key = [1u8; 20];
-
-        let mut handles = Vec::new();
-        for _ in 0..10 {
-            let cache = cache.clone();
-            let calls = calls.clone();
-            handles.push(tokio::spawn(async move {
-                cache
-                    .get_or_compute(key, async move {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        dummy_result(Duration::from_secs(60))
-                    })
-                    .await
-            }));
-        }
-
-        for h in handles {
-            h.await.unwrap();
-        }
-
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn second_request_is_a_cache_hit() {
+    async fn an_inserted_result_is_a_hit_within_its_ttl() {
         let cache = PeerCache::new(1 << 20);
         let key = [2u8; 20];
-
-        let (_, cached_first) = cache
-            .get_or_compute(key, async { dummy_result(Duration::from_secs(60)) })
+        assert!(cache.get(&key).await.is_none());
+        cache
+            .insert(key, dummy_result(Duration::from_secs(60)))
             .await;
-        assert!(!cached_first);
-
-        let (_, cached_second) = cache
-            .get_or_compute(key, async { dummy_result(Duration::from_secs(60)) })
-            .await;
-        assert!(cached_second);
+        assert!(cache.get(&key).await.is_some());
     }
 
     #[tokio::test]
@@ -142,17 +79,17 @@ mod tests {
         let key = [3u8; 20];
 
         cache
-            .get_or_compute(key, async { dummy_result(Duration::from_millis(20)) })
+            .insert(key, dummy_result(Duration::from_millis(20)))
             .await;
 
         tokio::time::sleep(Duration::from_millis(150)).await;
         // moka's expiration is lazy; poke it so the entry is actually reaped/inspected.
         cache.inner.run_pending_tasks().await;
 
-        let (_, cached) = cache
-            .get_or_compute(key, async { dummy_result(Duration::from_secs(60)) })
-            .await;
-        assert!(!cached, "entry should have expired by now");
+        assert!(
+            cache.get(&key).await.is_none(),
+            "entry should have expired by now"
+        );
     }
 
     #[tokio::test]

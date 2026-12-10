@@ -3,7 +3,19 @@
 // per-request logs, and nothing that names a torrent, file or person.
 
 import type { Environment } from "./env";
-import { emptyPaths, emptyVpsAttempts, type DialClassName, type DialStats, type EscalationDiag, type MetadataOrigin, type PathsDiag, type ScoutStreamStats } from "$lib/torrent/session-protocol";
+import {
+	emptyPaths,
+	emptyVpsAttempts,
+	emptyWebSeeds,
+	type DialClassName,
+	type DialStats,
+	type EscalationDiag,
+	type GatewayPathName,
+	type MetadataOrigin,
+	type PathDiag,
+	type ScoutStreamStats,
+	type WebSeedDiag,
+} from "$lib/torrent/session-protocol";
 import { MS_BOUNDS, RATE_BOUNDS, hist, type Counts, type Hist } from "./stats";
 
 /** Requests to one service: outcomes, latency, and why the failures failed. */
@@ -190,13 +202,23 @@ export interface SessionRecord {
 		/**
 		 * Bytes by the gateway that carried them (M4-08): received and sent
 		 * through the Cloudflare gateway and through the VPS gateway, and the
-		 * connections on each. Absent in records from before it.
+		 * connections on each; from web seeds (`webseed`, M5-02) and straight
+		 * from WebRTC peers (`webrtc`, M5-03). Absent in records from before
+		 * M4-08 (`webseed`: before M5-02, `webrtc`: before M5-03).
 		 */
-		paths?: PathsDiag;
+		paths?: StoredPaths;
+		/**
+		 * Web seeds (M5-02): accepted and refused, the most attached at once,
+		 * failures and drops by reason. Absent in records from before it.
+		 */
+		webseeds?: WebSeedDiag;
 	};
 	/** The `/peers` stream. */
 	scout: ScoutStreamStats;
 }
+
+/** Bytes by path as a record keeps them (`webseed` / `webrtc` absent in records from before M5-02 / M5-03). */
+export type StoredPaths = Record<GatewayPathName, PathDiag> & { webseed?: PathDiag; webrtc?: PathDiag };
 
 export function newSession(now = Date.now()): SessionRecord {
 	const dials = (): DialStats => ({ attempted: 0, succeeded: 0, failed: {} });
@@ -224,6 +246,7 @@ export function newSession(now = Date.now()): SessionRecord {
 			upload: { enabled: false, bytes: 0, unchoked: 0, messages: 0 },
 			escalation: { state: "idle", reason: null, afterMs: null, upgrades: 0, accepted: 0, attempts: emptyVpsAttempts() },
 			paths: emptyPaths(),
+			webseeds: emptyWebSeeds(),
 		},
 		scout: { state: "idle", streams: 0, peers: 0, alive: 0, seeds: 0, dead: 0, unknown: 0, rejected: 0, info: "none", firstPeerMs: null },
 	};

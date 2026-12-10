@@ -30,6 +30,8 @@ describe("LookupWait", () => {
 			{ fetching: 1 },
 			{ checking: true },
 			{ lastConnectAt: 9_000 },
+			// A WebSocket tracker not answered yet, or a WebRTC peer coming up (M5-03).
+			{ webrtc: 1 },
 		] satisfies Partial<LookupFacts>[]) {
 			expect(wait.judge({ ...nothing, ...hope }, 10_000)).toEqual({ state: "waiting" });
 		}
@@ -40,6 +42,11 @@ describe("LookupWait", () => {
 		// The stream ends at 3 s with every address dead; the last dial fails at 4 s.
 		const facts = (t: number): LookupFacts => ({ ...nothing, discoveryDone: t >= 3_000, dialling: t < 4_000 ? 1 : 0 });
 		expect(run(wait, facts, 200_000)).toEqual({ at: 4_000, reason: "exhausted" });
+	});
+
+	it("without WebRTC peers on their way, gives up as before (M5-03)", () => {
+		const wait = new LookupWait(0);
+		expect(wait.judge({ ...nothing, webrtc: 0 }, 1_000)).toEqual({ state: "failed", reason: "exhausted" });
 	});
 
 	it("gives a peer that just connected time to offer the metadata", () => {

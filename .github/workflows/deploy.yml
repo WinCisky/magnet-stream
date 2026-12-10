@@ -80,6 +80,15 @@ jobs:
           PUBLIC_WORKER_URL: ${{ vars.PUBLIC_WORKER_URL }}
           PUBLIC_DEFAULT_GATEWAY: ${{ vars.PUBLIC_DEFAULT_GATEWAY }}
           PUBLIC_VPS_GATEWAY_URL: ${{ vars.PUBLIC_VPS_GATEWAY_URL }}
+          # Optional: the WebRTC peers' STUN servers (unset: the default; the build rejects anything but stun:/stuns:, none, off).
+          PUBLIC_WEBRTC_ICE_SERVERS: ${{ vars.PUBLIC_WEBRTC_ICE_SERVERS }}
+          # Optional tuning (unset: the defaults; docs/operations.md › Environment variables › Site build).
+          # The build rejects an out-of-range escalation value.
+          PUBLIC_ESCALATION_AFTER_SECONDS: ${{ vars.PUBLIC_ESCALATION_AFTER_SECONDS }}
+          PUBLIC_SLOW_NOTICE_SECONDS: ${{ vars.PUBLIC_SLOW_NOTICE_SECONDS }}
+          PUBLIC_ESCALATION_MIN_PEERS: ${{ vars.PUBLIC_ESCALATION_MIN_PEERS }}
+          PUBLIC_ESCALATION_WITHDRAW_SECONDS: ${{ vars.PUBLIC_ESCALATION_WITHDRAW_SECONDS }}
+          PUBLIC_LOOKUP_CAP_SECONDS: ${{ vars.PUBLIC_LOOKUP_CAP_SECONDS }}
         run: |
           npm run build -w apps/web
           npm run check:dist -w apps/web
