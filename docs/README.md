@@ -9,3 +9,4 @@
 | `measurements.md` | the three phase numbers: definitions, budget (40 billed requests/GB), synthetic and real-world tables (M2-09) |
 | `decisions/utp.md` | decision record: uTP library vs own implementation for the VPS gateway, with evidence and the split of M4-04 (M4-03) |
 | `operations.md` | operations runbook: automatic deploy of gateway and site, one-time setup, rollback (M2-10); manual deploy and rollback of the VPS service, memory budgets, logging, request limits, default data path, troubleshooting, every environment variable by component (M5-04) |
+| `improvements.md` | work found by the post-M5 review and not yet in the plan: `.torrent` files, WebRTC and web seed robustness, TURN explained; status per item and a log |

@@ -69,32 +69,54 @@ describe("the worker's provider (rtc-bridge)", () => {
 	it("asks the page for an offer, hands over its SDP, the answer and the channel, and closes it", async () => {
 		const { sent, provider } = setup();
 		const pending = provider.offer();
-		expect(sent).toEqual([{ type: "rtc-create", rtc: 1 }]);
+		const id = sent[0].rtc;
+		expect(sent).toEqual([{ type: "rtc-create", rtc: id }]);
 		const channel = new FakeChannel();
 		// The channel comes first (transferred as the page creates it), the SDP once gathered.
-		provider.handle({ type: "rtc-channel", rtc: 1, channel: channel as unknown as RTCDataChannel });
-		provider.handle({ type: "rtc-local", rtc: 1, sdp: sdp("a") });
+		provider.handle({ type: "rtc-channel", rtc: id, channel: channel as unknown as RTCDataChannel });
+		provider.handle({ type: "rtc-local", rtc: id, sdp: sdp("a") });
 		const offer = await pending;
 		expect(offer.sdp).toBe(sdp("a"));
 		expect(await offer.channel).toBe(channel);
 		offer.accept(sdp("b"));
-		expect(sent.at(-1)).toEqual({ type: "rtc-remote", rtc: 1, sdp: sdp("b") });
+		expect(sent.at(-1)).toEqual({ type: "rtc-remote", rtc: id, sdp: sdp("b") });
 		offer.close();
-		expect(sent.at(-1)).toEqual({ type: "rtc-close", rtc: 1 });
+		expect(sent.at(-1)).toEqual({ type: "rtc-close", rtc: id });
 		expect(channel.closed).toBe(true);
 		// Late or foreign channels are closed, never used.
 		const stray = new FakeChannel();
-		provider.handle({ type: "rtc-channel", rtc: 1, channel: stray as unknown as RTCDataChannel });
+		provider.handle({ type: "rtc-channel", rtc: id, channel: stray as unknown as RTCDataChannel });
 		expect(stray.closed).toBe(true);
 	});
 
 	it("asks the page to answer a peer's offer; a failure rejects it", async () => {
 		const { sent, provider } = setup();
 		const pending = provider.answer(sdp("remote"));
-		expect(sent).toEqual([{ type: "rtc-create", rtc: 1, offer: sdp("remote") }]);
-		provider.handle({ type: "rtc-failed", rtc: 1 });
+		const id = sent[0].rtc;
+		expect(sent).toEqual([{ type: "rtc-create", rtc: id, offer: sdp("remote") }]);
+		provider.handle({ type: "rtc-failed", rtc: id });
 		await expect(pending).rejects.toThrow(/failed/);
-		expect(sent.at(-1)).toEqual({ type: "rtc-close", rtc: 1 });
+		expect(sent.at(-1)).toEqual({ type: "rtc-close", rtc: id });
+	});
+
+	it("never reuses an id across sessions: a late reply for an earlier session's connection is not taken", async () => {
+		const first = setup();
+		void first.provider.offer().catch(() => {});
+		const old = first.sent[0].rtc;
+		// The session ends while the page is still gathering for `old`.
+		first.provider.closeAll();
+		const second = setup();
+		const pending = second.provider.offer();
+		const id = second.sent[0].rtc;
+		expect(id).not.toBe(old);
+		// The page's reply for the old connection crosses our rtc-close: ignored, its channel closed.
+		const stale = new FakeChannel();
+		second.provider.handle({ type: "rtc-channel", rtc: old, channel: stale as unknown as RTCDataChannel });
+		second.provider.handle({ type: "rtc-local", rtc: old, sdp: sdp("stale") });
+		expect(stale.closed).toBe(true);
+		second.provider.handle({ type: "rtc-local", rtc: id, sdp: sdp("fresh") });
+		expect((await pending).sdp).toBe(sdp("fresh"));
+		second.provider.closeAll();
 	});
 
 	it("bounds the connections it asks for", async () => {

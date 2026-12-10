@@ -37,10 +37,16 @@ interface Slot {
 	got: DataChannelLike | undefined;
 }
 
+/**
+ * Connection ids, unique for the worker's lifetime (not per provider): a
+ * reply the page sent for a connection of an earlier session (rtc-local,
+ * rtc-channel, crossing our rtc-close) must never match a new slot.
+ */
+let nextId = 1;
+
 export class BridgedRtcProvider implements RtcProvider {
 	private readonly post: (message: RtcRequest) => void;
 	private readonly slots = new Map<number, Slot>();
-	private next = 1;
 
 	constructor(post: (message: RtcRequest) => void) {
 		this.post = post;
@@ -97,7 +103,7 @@ export class BridgedRtcProvider implements RtcProvider {
 
 	private open(offer: string | undefined): { id: number; slot: Slot } | undefined {
 		if (this.slots.size >= MAX_BRIDGED) return undefined;
-		const id = this.next++;
+		const id = nextId++;
 		const slot: Slot = { local: deferred(), channel: deferred(), got: undefined };
 		this.slots.set(id, slot);
 		this.post(offer === undefined ? { type: "rtc-create", rtc: id } : { type: "rtc-create", rtc: id, offer });

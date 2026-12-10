@@ -112,6 +112,8 @@ const MAX_QUEUED = 16 * 1024 * 1024;
 const MAX_MESSAGE = 256 * 1024;
 /** Incoming offers answered, at most, per minute. */
 const INCOMING_PER_MINUTE = 20;
+/** Peers that went, remembered so a late verdict can still ban them. */
+const PAST_PEERS = 256;
 
 /** Our 68-byte handshake. */
 export function encodeHandshake(infoHash: Uint8Array, peerId: Uint8Array, reserved: Uint8Array = DEFAULT_RESERVED): Uint8Array {
@@ -336,6 +338,11 @@ export class WebPeers {
 	/** Connected peers: key → remote peer id (hex). */
 	private readonly peers = new Map<string, string>();
 	private readonly banned = new Set<string>();
+	/**
+	 * Peers that went: key → remote peer id (hex), the latest PAST_PEERS. A
+	 * piece verified after its sender closed may still name it as corrupt.
+	 */
+	private readonly past = new Map<string, string>();
 	private incoming: number[] = [];
 	private nextKey = 0;
 	private running = false;
@@ -419,9 +426,9 @@ export class WebPeers {
 		// Connected peers are closed by the session (their transports); those being set up fail on their own.
 	}
 
-	/** A peer sent corrupt data: refused for the rest of the session. */
+	/** A peer sent corrupt data: refused for the rest of the session (also when it is already gone). */
 	ban(key: string): void {
-		const id = this.peers.get(key);
+		const id = this.peers.get(key) ?? this.past.get(key);
 		if (id) this.banned.add(id);
 	}
 
@@ -535,6 +542,8 @@ export class WebPeers {
 					this.counts.connected++;
 					transport.onEnd = () => {
 						this.peers.delete(key);
+						this.past.set(key, peer);
+						if (this.past.size > PAST_PEERS) this.past.delete(this.past.keys().next().value!);
 						teardown();
 					};
 					this.host.connected(key, transport);

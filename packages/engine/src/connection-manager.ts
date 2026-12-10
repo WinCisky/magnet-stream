@@ -1508,6 +1508,11 @@ export class ConnectionManager {
 				this.webSeedGone(seed, now);
 				if (seed.dropped !== undefined) continue;
 			}
+			// Banned after it went (a corrupt piece verified once it had closed): never attached again.
+			if (this.attribution.isBanned(seed.key)) {
+				this.dropWebSeed(seed, "corrupt");
+				continue;
+			}
 			if (wanted && now >= seed.retryAt) this.attachWebSeed(seed);
 		}
 	}

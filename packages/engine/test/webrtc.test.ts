@@ -291,6 +291,26 @@ describe("the session's WebRTC side", () => {
 		web.stop();
 	});
 
+	it("bans a peer whose corrupt piece is judged after it closed", async () => {
+		const { socket, provider, connected, web } = setup({ want: false, maxPeers: 2 });
+		web.start();
+		socket.open();
+		await tick();
+		const offer = (n: number, id: number) => socket.relay({ peer_id: bin(peerId(n)), offer_id: bin(peerId(id)), offer: { type: "offer", sdp: SDP } });
+		offer(1, 101);
+		await tick();
+		await remoteHandshake(provider.answers[0].far, provider.answers[0].far.other, peerId(1));
+		expect(connected).toHaveLength(1);
+		// It goes first, the verdict comes later.
+		connected[0].transport.close();
+		web.ban(connected[0].key);
+		offer(1, 102);
+		await tick();
+		expect(provider.answers).toHaveLength(1);
+		expect(web.stats.refused).toBe(1);
+		web.stop();
+	});
+
 	it("closes an offer nobody answers", async () => {
 		vi.useFakeTimers();
 		const { socket, provider, web } = setup({ offersPerAnnounce: 1 });
