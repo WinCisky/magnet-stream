@@ -10,7 +10,10 @@
 // Playback starts once the container index is read and about 10 s of
 // video are verified, and after running dry resumes with 5 s
 // (buffering.ts): the first play waits for the source to have them, and a
-// read that left playback waiting is held back until it has them.
+// read that left playback waiting (its clock stopped, not just libmedia
+// reading ahead) is held back until it has them. A remembered position or
+// a seek before the first play is handed to libmedia before it plays, so
+// nothing is decoded (or recovered) at the start of the file first.
 
 import type AVPlayerType from "@libmedia/avplayer";
 import { averageBitrate, byteAt, waitForBuffer, type BufferView, type HoldResult } from "./buffering";
@@ -139,6 +142,13 @@ const IO_ABORT = -1048572;
 const TICK_MS = 250;
 /** At the end and not moving for this long: ended, even if libmedia never says so. */
 const END_STALL_MS = 2_000;
+/**
+ * The clock stood still this long: playback ran dry. libmedia reads ahead
+ * of what it shows, so a read waiting for data doesn't mean the picture is.
+ */
+const STALL_MS = 750;
+/** The first play landed this far before where it was asked to start: seek there. */
+const RESUME_SLACK_MS = 5_000;
 
 /**
  * Sound may only start in a click's handler. libmedia makes its (shared)
@@ -188,7 +198,26 @@ export class VideoPlayer implements MediaPlayer {
 	private started = false;
 	private playingSince: number | null = null;
 	private playedMs = 0;
-	private movedAt = 0;
+	/** When the clock last moved forward. */
+	private movedAt = Number.NEGATIVE_INFINITY;
+	/** The clock at the last tick (null: none since a seek or a play). */
+	private lastSample: number | null = null;
+	/** Play was asked for and not taken back by a pause: a held start goes on only then. */
+	private wantPlay = false;
+	/** Counts play() calls: only the latest one goes on after a held start. */
+	private playCalls = 0;
+	/** libmedia's play was called: seeks go to libmedia from then on (before, they move where it starts). */
+	private launched = false;
+	/** The first play, until libmedia's play() resolved (seeks wait for it). */
+	private launching: Promise<void> | null = null;
+	/** A read is waiting for data. */
+	private readWaiting = false;
+	/** The start hold is running. */
+	private holdingStart = false;
+	/** When the stall shown began (null: none). */
+	private stallSince: number | null = null;
+	/** The read pointing the recovery where a held start waits. */
+	private hinted: { byte: number; abort: AbortController } | null = null;
 	private readonly resizer: ResizeObserver;
 	/** The viewer's picks (undefined: none yet), applied once playback starts. */
 	private chosenAudio: number | undefined;
@@ -227,9 +256,9 @@ export class VideoPlayer implements MediaPlayer {
 	constructor(private readonly opts: PlayerOptions) {
 		this.cursor = new ReadCursor(
 			opts.source,
-			(waiting, ms) => {
-				this.set({ waiting });
-				if (!waiting && ms > 0 && this.state.status === "playing") this.emit({ type: "waited", ms });
+			(waiting) => {
+				this.readWaiting = waiting;
+				this.refreshWaiting();
 			},
 			undefined,
 			undefined,
@@ -262,27 +291,63 @@ export class VideoPlayer implements MediaPlayer {
 	/** Must run in a click handler: that's what lets the sound start. */
 	async play(): Promise<void> {
 		this.playPressedAt ??= performance.now();
+		this.wantPlay = true;
+		const call = ++this.playCalls;
 		unlockAudio(this.lib);
 		if (!(await this.loaded) || this.destroyed) return;
 		if (!this.startHeld && !(await this.holdStart())) return;
+		// Paused while the start was held, or a later play() took over.
+		if (this.destroyed || !this.wantPlay || call !== this.playCalls) return;
 		const player = this.player!;
+		let resume = 0;
+		let launched: (() => void) | null = null;
 		try {
+			if (!this.launched) {
+				this.launched = true;
+				// Seeks from now on wait for the first play to be under way.
+				this.launching = new Promise((resolve) => (launched = resolve));
+				const target = this.resumeMs;
+				this.resumeMs = 0;
+				// Before its first play libmedia seeks without decoding: playback starts there.
+				// Seeks meanwhile queue behind it (libmedia ignores one while another runs).
+				if (target > 0) {
+					this.seekTarget = target;
+					try {
+						resume = await this.runSeeks(player);
+					} finally {
+						this.seekTarget = null;
+					}
+				}
+			}
 			if (player.isSuspended()) await player.resume();
+			this.lastSample = null;
 			await player.play();
+			if (this.destroyed) return;
 			this.keepSubtitlesOff();
 			this.set({ status: "playing", needsGesture: player.isSuspended() });
 			// Decoding: play resolves once the first frames are out.
 			if (!player.isMSE()) this.markStarted();
+			// Paused while libmedia was getting its first frames out.
+			if (!this.wantPlay) {
+				await this.pause();
+				return;
+			}
 		} catch (e) {
 			this.fail("play", e);
 			return;
+		} finally {
+			if (launched) {
+				this.launching = null;
+				(launched as () => void)();
+			}
 		}
-		const resume = this.resumeMs;
-		this.resumeMs = 0;
-		if (resume > 0) await this.seek(resume);
+		// It started elsewhere (the seek before playing didn't take), and no seek since: go there now.
+		if (resume > 0 && this.seekTarget === null && Number(player.currentTime) < resume - RESUME_SLACK_MS) await this.seek(resume);
 	}
 
 	async pause(): Promise<void> {
+		// A start still held won't play.
+		this.wantPlay = false;
 		if (this.state.status !== "playing" || !this.player) return;
 		await this.player.pause();
 		this.set({ status: "paused" });
@@ -305,8 +370,16 @@ export class VideoPlayer implements MediaPlayer {
 		const player = this.player;
 		if (!player || this.state.status === "loading" || this.state.status === "error") return;
 		const target = Math.max(0, Math.min(ms, this.state.durationMs || ms));
+		if (!this.launched) {
+			// Not played yet: the first play starts there (the start hold waits there).
+			this.resumeMs = target;
+			this.set({ currentMs: target });
+			return;
+		}
 		this.resumeMs = 0;
 		this.set({ currentMs: target });
+		this.movedAt = Number.NEGATIVE_INFINITY;
+		this.lastSample = null;
 		// A read held at the old position is let go: the new one holds instead.
 		this.releaseHold?.();
 		// libmedia ignores a seek while one runs ("player is seeking now"):
@@ -318,14 +391,14 @@ export class VideoPlayer implements MediaPlayer {
 		this.seekTarget = target;
 		const startedAt = performance.now();
 		try {
-			if (this.state.status === "ended") {
-				await player.play();
+			// The first play is getting its frames out: seek once it has.
+			if (this.launching) await this.launching;
+			// After the end libmedia's seek replays from the target (a play first would replay from 0).
+			const ended = this.state.status === "ended";
+			await this.runSeeks(player);
+			if (ended && !this.destroyed) {
+				this.wantPlay = true;
 				this.set({ status: "playing" });
-			}
-			let done: number | null = null;
-			while (this.seekTarget !== null && this.seekTarget !== done && !this.destroyed) {
-				done = this.seekTarget;
-				await player.seek(BigInt(Math.round(done)));
 			}
 			this.keepSubtitlesOff();
 			this.emit({ type: "seeked", ms: performance.now() - startedAt });
@@ -334,6 +407,17 @@ export class VideoPlayer implements MediaPlayer {
 		} finally {
 			this.seekTarget = null;
 		}
+	}
+
+	/** Seek libmedia to `seekTarget` until it stops changing; the last target reached. */
+	private async runSeeks(player: AVPlayerType): Promise<number> {
+		let done = 0;
+		let last: number | null = null;
+		while (this.seekTarget !== null && this.seekTarget !== last && !this.destroyed) {
+			last = done = this.seekTarget;
+			await player.seek(BigInt(Math.round(done)));
+		}
+		return done;
 	}
 
 	setVolume(volume: number): void {
@@ -379,6 +463,7 @@ export class VideoPlayer implements MediaPlayer {
 		this.reportStats();
 		this.destroyed = true;
 		this.holds.abort();
+		this.hinted?.abort.abort();
 		this.externalAbort.abort();
 		clearInterval(this.timer);
 		this.resizer.disconnect();
@@ -465,9 +550,14 @@ export class VideoPlayer implements MediaPlayer {
 	 */
 	private holdStart(): Promise<boolean> {
 		this.starting ??= (async () => {
-			const at = () => byteAt(this.resumeMs || this.state.currentMs, this.state.durationMs, this.size);
-			if (this.opts.source.available) void this.opts.source.read(at(), new Uint8Array(1), this.holds.signal).catch(() => {});
-			this.set({ waiting: true });
+			// Asked on every check: a seek meanwhile moves where it starts, and the recovery with it.
+			const at = () => {
+				const byte = byteAt(this.resumeMs || this.state.currentMs, this.state.durationMs, this.size);
+				this.hint(byte);
+				return byte;
+			};
+			this.holdingStart = true;
+			this.refreshWaiting();
 			try {
 				const held = await waitForBuffer("start", () => this.bufferView(), at, this.holds.signal);
 				this.startHeld = true;
@@ -477,19 +567,57 @@ export class VideoPlayer implements MediaPlayer {
 				return false;
 			} finally {
 				this.starting = null;
-				this.set({ waiting: false });
+				this.holdingStart = false;
+				this.hinted?.abort.abort();
+				this.hinted = null;
+				this.refreshWaiting();
 			}
 		})();
 		return this.starting;
 	}
 
+	/** A one-byte read at `byte`: reads steer the recovery, so its window moves there. */
+	private hint(byte: number): void {
+		const source = this.opts.source;
+		if (!source.available || this.hinted?.byte === byte || this.destroyed) return;
+		this.hinted?.abort.abort();
+		const abort = new AbortController();
+		this.hinted = { byte, abort };
+		void source.read(byte, new Uint8Array(1), AbortSignal.any([abort.signal, this.holds.signal])).catch(() => {});
+	}
+
+	/** Playback isn't moving: not playing, mid-seek, or its clock stood still for a while. */
+	private stalled(): boolean {
+		return this.state.status !== "playing" || this.seekTarget !== null || performance.now() - this.movedAt >= STALL_MS;
+	}
+
+	/**
+	 * The spinner shows while the start is held, or while a read waits and
+	 * the picture stands still (libmedia may still be playing what it read
+	 * ahead); a stall that ends while playing is reported.
+	 */
+	private refreshWaiting(): void {
+		if (this.destroyed) return;
+		const stalled = this.readWaiting && this.launched && this.stalled();
+		if (stalled && this.stallSince === null) this.stallSince = performance.now();
+		else if (!stalled && this.stallSince !== null) {
+			const ms = performance.now() - this.stallSince;
+			this.stallSince = null;
+			if (this.state.status === "playing" && this.started) this.emit({ type: "waited", ms });
+		}
+		const waiting = this.holdingStart || (this.readWaiting && (!this.launched || stalled));
+		if (waiting !== this.state.waiting) this.set({ waiting });
+	}
+
 	/**
 	 * A read left playback waiting (its data wasn't in): once in, it goes
 	 * on only with ~5 s verified from there, so playback doesn't stutter
-	 * through every piece as it arrives. A seek lets it go at once.
+	 * through every piece as it arrives. Only if playback did run dry: while
+	 * its clock still moves on what libmedia read ahead, holding the data
+	 * back would stop it. A seek lets it go at once.
 	 */
 	private async holdResume(offset: number, signal: AbortSignal): Promise<void> {
-		if (!this.started || this.destroyed || signal.aborted) return;
+		if (!this.started || this.destroyed || signal.aborted || !this.stalled()) return;
 		const release = new AbortController();
 		const stop = () => release.abort();
 		signal.addEventListener("abort", stop, { once: true });
@@ -694,15 +822,22 @@ export class VideoPlayer implements MediaPlayer {
 		if (!player || this.state.status !== "playing") return;
 		const now = performance.now();
 		// Mid-seek the player's clock still shows the old time.
-		if (this.seekTarget !== null) return;
+		if (this.seekTarget !== null) {
+			this.lastSample = null;
+			this.refreshWaiting();
+			return;
+		}
 		const currentMs = Number(player.currentTime);
+		// Moving: forward since the last sample (the first one after a seek or a play only sets where it stands).
+		if (this.lastSample !== null && currentMs > this.lastSample) this.movedAt = now;
+		this.lastSample = currentMs;
 		if (currentMs !== this.state.currentMs) {
-			this.movedAt = now;
 			this.set({ currentMs });
 		} else if (this.state.durationMs > 0 && currentMs >= this.state.durationMs - 500 && now - this.movedAt > END_STALL_MS) {
 			this.set({ status: "ended", currentMs: this.state.durationMs });
 			this.reportStats();
 		}
+		this.refreshWaiting();
 	}
 
 	private fail(stage: "load" | "play", e: unknown): void {

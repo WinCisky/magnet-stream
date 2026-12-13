@@ -143,6 +143,13 @@ async function main(): Promise<void> {
 		for (let i = 0; i < SKIPS; i++) await page.keyboard.press("ArrowRight");
 		const target = Math.min(DURATION_S - 4, from + SKIPS * 10);
 		const seekedAt = Date.now();
+		// The worker is stopped while the seek's range waits for its pieces (as
+		// the browser may do to an idle worker, or an update replacing it): the
+		// response breaks, and playback carries on without an error.
+		await new Promise((r) => setTimeout(r, 1_000));
+		const cdp = await context.newCDPSession(page);
+		await cdp.send("ServiceWorker.enable");
+		await cdp.send("ServiceWorker.stopAllWorkers");
 		await waitUntil(async () => (await state(page)).time >= target + 2, 90_000, `playback didn't resume past ${target + 2} s after the seek`);
 		const after = await state(page);
 		check(!after.paused && after.error === null, `after the seek: ${JSON.stringify(after)}`);

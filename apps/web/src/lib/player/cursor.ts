@@ -15,6 +15,8 @@ export class ReadCursor {
 	waitingSince: number | null = null;
 	private readonly controller = new AbortController();
 	private pending = 0;
+	/** Bumped by every seek: a read that finishes after one doesn't move the position. */
+	private seeks = 0;
 	private timer: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(
@@ -32,6 +34,7 @@ export class ReadCursor {
 	}
 
 	seek(pos: number): void {
+		this.seeks++;
 		this.pos = Math.max(0, pos);
 	}
 
@@ -41,9 +44,11 @@ export class ReadCursor {
 		if (this.pending++ === 0) this.timer = setTimeout(() => this.startWaiting(startedAt), this.waitingAfterMs);
 		try {
 			const at = this.pos;
+			const seeks = this.seeks;
 			const n = await this.source.read(at, into, this.controller.signal);
 			if (n > 0 && this.waitingSince !== null && this.hold) await this.hold(at, this.controller.signal);
-			this.pos = at + n;
+			// A seek meanwhile wins: the position is where it went.
+			if (this.seeks === seeks) this.pos = at + n;
 			return n;
 		} finally {
 			if (--this.pending === 0) {

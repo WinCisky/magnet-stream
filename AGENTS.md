@@ -24,7 +24,7 @@ document the task cites.
 | `tools/e2e` | hermetic end-to-end download through the gateway (fixtures: a small VP9 MP4); `npm run stack -w tools/e2e [-- --nat]` local stack (`--nat`: only a NATed seed, escalation to the VPS); uTP interop with real clients (`e2e:interop`: libtorrent and Transmission in the Docker image of `tools/e2e/interop/`, M4-04f); web seeds (`e2e:webseed`, M5-02); `.torrent` files (`e2e:torrent-file`, IMP-01); WebRTC peers (`e2e:webrtc`, M5-03) | new (M1-07) |
 | `tools/spike` | Phase 0 measurement CLI | new (M1-07) |
 | `scripts/` | `check-vps-tunnel.mjs`: smoke test of a deployed VPS gateway (DNS, TLS, upgrade with `Origin`, announce/withdraw; exit 1 names the cause, M4-10); `env-docs.mjs`: every environment variable the code reads (Rust config helpers, gateway `Env`/`vars`, `import.meta.env`, workflows, tools) is in docs/operations.md › Environment variables and the VPS env example, run by `npm test` (M5-04); `audit-npm.mjs` | new |
-| `docs/` | architecture, tunnel protocol, discovery API, piece storage (OPFS) and session memory (IndexedDB), spike report, measurements, operations runbook (deploy, VPS manual deploy and rollback, memory budgets, logging, limits, environment variables) | |
+| `docs/` | architecture, tunnel protocol, discovery API, piece storage (OPFS) and session memory (IndexedDB), player internals (`player.md`), spike report, measurements, operations runbook (deploy, VPS manual deploy and rollback, memory budgets, logging, limits, environment variables) | |
 
 npm workspaces (`apps/*`, `packages/*`, `tools/*`) and a Cargo workspace
 (`services/seeders`) share the root. Lockfiles (`package-lock.json`,

@@ -3,7 +3,9 @@
 // playback starts once its index is read and ~10 s are verified, a seek
 // ahead to data not recovered yet holds playback until 5 s are verified
 // there (the peer is paced, a slow one), and the picker's window in bytes
-// follows the bitrate read from the container. The page requests nothing
+// follows the bitrate read from the container; reopened, a seek before the
+// first play starts playback there, never from the start of the file
+// (the path a remembered position takes). The page requests nothing
 // outside the site (libmedia's wasm decoders included), the gateway and
 // the discovery service.
 //
@@ -11,7 +13,9 @@
 //
 // The video is tools/e2e/fixtures/clip-vp9.mp4 remuxed to Matroska with
 // 16 KiB of Void before each frame (mkv-from-mp4.ts): 40 s in about 16 MiB,
-// cues at the end.
+// cues at the end, and an SRT track compressed with zlib as mkvmerge writes
+// it (libmedia stopped on it: "analyze stream failed, ret: -2"; the site
+// patches its demuxer, apps/web/scripts/matroska-zlib.mjs).
 
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
@@ -39,7 +43,7 @@ let siteDir: string | undefined;
 let failed = false;
 
 async function main(): Promise<void> {
-	const content = mp4ToMkv(new Uint8Array(readFileSync(FIXTURE)), 16 * 1024);
+	const content = mp4ToMkv(new Uint8Array(readFileSync(FIXTURE)), 16 * 1024, { subtitles: "zlib" });
 	const torrent = makeTorrent({ content, name: "clip.mkv", pieceLength: 256 * 1024 });
 	// One 16 KiB block every 20 ms (~800 kB/s, about twice the video's
 	// bitrate): a seek soon after the start lands on data not recovered yet.
@@ -95,6 +99,15 @@ async function main(): Promise<void> {
 		const startHold = ((await region.getAttribute("data-buffered")) ?? "").split(" ")[0];
 		check(startHold === "start:end" || (startHold.startsWith("start:") && Number(startHold.slice(6)) >= 9.9), `start hold: ${startHold}`);
 		check(!(await page.locator('[aria-label="Video player"] video[src^="/stream/"]').count()), "Matroska went to the native player");
+		// The subtitle track is compressed with zlib (as mkvmerge writes them): listed, and shown without stopping playback.
+		// (FlagDefault unset means default: they start on.)
+		await region.hover();
+		await page.locator('button[aria-label^="Subtitles ("]').click({ timeout: 10_000 });
+		await page.getByRole("menuitemradio", { name: "English" }).click({ timeout: 10_000 });
+		await page.keyboard.press("Escape");
+		const subtitledFrom = await position(page);
+		await waitUntil(async () => (await position(page)) >= subtitledFrom + 2, 30_000, "playback stopped once the zlib subtitles were shown");
+		check((await page.locator('button[aria-label="Subtitles (on)"]').count()) === 1, "the zlib subtitles aren't on");
 
 		// The seek bar's time comes from libmedia: seek ahead past what's recovered.
 		const before = await percent(page);
@@ -117,6 +130,34 @@ async function main(): Promise<void> {
 		const windowBytes = Number(await windowLine.getAttribute("data-window-bytes"));
 		check(Math.abs(windowBytes - 30 * bitrate) <= 30 * bitrate * 0.02, `window ${windowBytes} B, expected about ${30 * bitrate} B`);
 
+		// Reopened, a seek before the first play picks where it starts (as a
+		// remembered position does) and starts it: libmedia goes there before
+		// decoding anything, so the clock never shows the start of the file.
+		await page.reload({ waitUntil: "domcontentloaded" });
+		await page.locator('[aria-label="Video player"][data-player="libmedia"]').waitFor({ state: "attached", timeout: 60_000 });
+		await waitUntil(
+			async () => Number(await page.locator('[role="slider"][aria-label="Seek"]').getAttribute("aria-valuemax", { timeout: 500 }).catch(() => 0)) > 0,
+			60_000,
+			"the reopened video never read its header",
+		);
+		await page.keyboard.press("ArrowRight");
+		await page.keyboard.press("ArrowRight");
+		const preSeekAt = Date.now();
+		const seen: number[] = [];
+		await waitUntil(
+			async () => {
+				seen.push(await position(page));
+				return seen.at(-1)! >= 22;
+			},
+			60_000,
+			"a seek before the first play didn't start playback there",
+		);
+		check(
+			seen.every((s) => s >= 18),
+			`a seek before the first play went through the start of the file: ${[...new Set(seen)].join(" ")}`,
+		);
+		const preSeekMs = Date.now() - preSeekAt;
+
 		if (failed || process.env.E2E_DEBUG) {
 			console.log("SLIDER max", await page.locator('[role="slider"][aria-label="Seek"]').getAttribute("aria-valuemax"));
 			console.log("LOGS", logs.slice(-40).join("\n"));
@@ -124,7 +165,7 @@ async function main(): Promise<void> {
 		await browser.close();
 		check(foreign.length === 0, `requests outside the site and its services: ${[...new Set(foreign)].join(" ")}`);
 		console.log(
-			`libmedia: MKV playing ${startMs} ms after the paste (${startHold}), seek from ${from} s to ${target} s at ${before.toFixed(1)}% recovered resumed in ${resumeMs} ms (${resumes.join(" ")}), window ${windowBytes} B, wasm from the site: ${[...new Set(wasm)].join(" ") || "none"}`,
+			`libmedia: MKV playing ${startMs} ms after the paste (${startHold}), seek from ${from} s to ${target} s at ${before.toFixed(1)}% recovered resumed in ${resumeMs} ms (${resumes.join(" ")}), reopened and sought to 20 s before playing: at 22 s in ${preSeekMs} ms, window ${windowBytes} B, wasm from the site: ${[...new Set(wasm)].join(" ") || "none"}`,
 		);
 	} finally {
 		await peer.close();

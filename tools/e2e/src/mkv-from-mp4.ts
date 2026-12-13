@@ -10,7 +10,14 @@
 //
 // Handles what the fixture is: one VP9 video track, `stts`, `stss`, no
 // composition offsets. Anything else throws.
+//
+// `subtitles: "zlib"` adds an SRT track (S_TEXT/UTF8, track 2) as mkvmerge
+// writes it by default: its frames compressed with zlib (ContentEncodings,
+// ContentCompAlgo 0), one line per cluster in a BlockGroup with a
+// BlockDuration. libmedia 1.3.1 stopped at the first such block ("demux
+// error, code: -2"); the site patches it (apps/web/scripts/matroska-zlib.mjs).
 
+import { deflateSync } from "node:zlib";
 import { concat, find, sampleTable, u32 } from "./mp4-spread.ts";
 
 const ID = {
@@ -39,6 +46,17 @@ const ID = {
 	TrackType: [0x83],
 	FlagLacing: [0x9c],
 	CodecID: [0x86],
+	Language: [0x22, 0xb5, 0x9c],
+	ContentEncodings: [0x6d, 0x80],
+	ContentEncoding: [0x62, 0x40],
+	ContentEncodingOrder: [0x50, 0x31],
+	ContentEncodingScope: [0x50, 0x32],
+	ContentEncodingType: [0x50, 0x33],
+	ContentCompression: [0x50, 0x34],
+	ContentCompAlgo: [0x42, 0x54],
+	BlockGroup: [0xa0],
+	Block: [0xa1],
+	BlockDuration: [0x9b],
 	Video: [0xe0],
 	PixelWidth: [0xb0],
 	PixelHeight: [0xba],
@@ -89,7 +107,11 @@ const float = (id: readonly number[], n: number) => {
 /** A Void element of exactly `total` bytes (header included). */
 const voidOf = (total: number) => el(ID.Void, new Uint8Array(total - 1 - 8));
 
-export function mp4ToMkv(mp4: Uint8Array, gap: number): Uint8Array {
+/** The subtitle line shown during cluster `n` (from its start, 1.5 s). */
+export const subtitleLine = (n: number) => `Line ${n + 1}`;
+const SUBTITLE_MS = 1_500;
+
+export function mp4ToMkv(mp4: Uint8Array, gap: number, { subtitles }: { subtitles?: "zlib" } = {}): Uint8Array {
 	if (gap < 9) throw new Error("mkv: gap too small for a Void element");
 	const { moov, table, offsets, sizes } = sampleTable(mp4);
 	const trak = find(moov.children!, ["trak"]);
@@ -123,7 +145,19 @@ export function mp4ToMkv(mp4: Uint8Array, gap: number): Uint8Array {
 	let frames: Uint8Array[] = [];
 	let clusterMs = 0;
 	const close = () => {
-		if (frames.length > 0) clusters.push({ ms: clusterMs, bytes: el(ID.Cluster, uint(ID.Timestamp, clusterMs, 4), voidOf(gap * frames.length), ...frames) });
+		if (frames.length > 0) {
+			// The cluster's line, after its keyframe (same time).
+			const line = subtitles
+				? [
+						el(
+							ID.BlockGroup,
+							el(ID.Block, Uint8Array.of(0x82, 0, 0, 0), deflateSync(new TextEncoder().encode(subtitleLine(clusters.length)))),
+							uint(ID.BlockDuration, SUBTITLE_MS, 2),
+						),
+					]
+				: [];
+			clusters.push({ ms: clusterMs, bytes: el(ID.Cluster, uint(ID.Timestamp, clusterMs, 4), voidOf(gap * frames.length), frames[0], ...line, ...frames.slice(1)) });
+		}
 		frames = [];
 	};
 	for (let i = 0; i < sizes.length; i++) {
@@ -151,6 +185,29 @@ export function mp4ToMkv(mp4: Uint8Array, gap: number): Uint8Array {
 			str(ID.CodecID, "V_VP9"),
 			el(ID.Video, uint(ID.PixelWidth, width, 2), uint(ID.PixelHeight, height, 2)),
 		),
+		...(subtitles
+			? [
+					el(
+						ID.TrackEntry,
+						uint(ID.TrackNumber, 2, 1),
+						uint(ID.TrackUID, 2, 1),
+						uint(ID.TrackType, 0x11, 1),
+						uint(ID.FlagLacing, 0, 1),
+						str(ID.Language, "eng"),
+						str(ID.CodecID, "S_TEXT/UTF8"),
+						el(
+							ID.ContentEncodings,
+							el(
+								ID.ContentEncoding,
+								uint(ID.ContentEncodingOrder, 0, 1),
+								uint(ID.ContentEncodingScope, 1, 1),
+								uint(ID.ContentEncodingType, 0, 1),
+								el(ID.ContentCompression, uint(ID.ContentCompAlgo, 0, 1)),
+							),
+						),
+					),
+				]
+			: []),
 	);
 	// Positions are from the start of the Segment's payload; fixed-width
 	// integers keep every size known before the positions are.

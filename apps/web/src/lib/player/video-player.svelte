@@ -143,10 +143,11 @@
 			codecs: codecs ? { video: codecs.video[0] ?? null, audio: codecs.audio[0] ?? null } : undefined,
 			onChange,
 			onEvent: report,
-			// The browser can't decode it after all: libmedia plays it from the same bytes.
-			onUnsupported: () => {
+			// The browser can't decode it after all: libmedia plays it from the same bytes,
+			// from where it stood (or where the first play was to start).
+			onUnsupported: (_reason, atMs) => {
 				if (player !== native) return;
-				const at = native.current.currentMs;
+				const at = atMs > 0 ? atMs : native.current.currentMs;
 				void native.destroy();
 				const next = makePlayer(container, null);
 				player = next;
@@ -170,7 +171,8 @@
 
 	/** Pause from outside (the page's "Keep buffering"): the recovery goes on, playback waits for the viewer. */
 	export function pause(): void {
-		if (s?.status === "playing") void player?.pause();
+		// Also takes back a first play still waiting for its buffer.
+		void player?.pause();
 		pressed = false;
 	}
 
@@ -183,13 +185,18 @@
 	function toggle() {
 		if (!player || !s || s.status === "error") return;
 		if (s.status === "playing") void player.pause();
+		// Waiting for the first play's buffer: the viewer takes it back.
+		else if (pressed && (s.status === "ready" || s.status === "loading")) pause();
 		else play();
 	}
 
 	function seekTo(ms: number) {
 		if (!player || !s || duration <= 0) return;
-		pressed = true;
+		const first = s.status === "ready" && !pressed;
+		if (s.status === "ended") pressed = true;
 		void player.seek(Math.max(0, Math.min(ms, duration)));
+		// Before the first play a seek picks where it starts, and starts it.
+		if (first) play();
 	}
 
 	function toggleFullscreen() {

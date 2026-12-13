@@ -101,6 +101,20 @@ describe("ReadCursor", () => {
 		expect(holds).toEqual([60]);
 	});
 
+	it("keeps a seek made while a read waits: the read's end doesn't move the position back", async () => {
+		const { src, release } = source(50);
+		const cursor = new ReadCursor(src);
+		const into = new Uint8Array(10);
+		cursor.seek(60);
+		const pending = cursor.read(into);
+		cursor.seek(20);
+		release(100);
+		expect(await pending).toBe(10);
+		expect(cursor.pos).toBe(20);
+		expect(await cursor.read(into)).toBe(10);
+		expect(into[0]).toBe(20);
+	});
+
 	it("stop aborts reads in flight and later ones", async () => {
 		const { src } = source(0);
 		const cursor = new ReadCursor(src);

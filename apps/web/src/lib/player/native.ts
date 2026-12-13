@@ -10,6 +10,12 @@
 // of data, the video is held paused until 5 s are verified from there
 // (buffering.ts). Which files come here is decided from their codecs
 // (codecs.ts `nativePlayable`, probe.ts).
+//
+// The bytes come through the streaming service worker, which may be
+// stopped or replaced (an update) while a long response is under way: the
+// browser then reports a network error, and the video is loaded again
+// where it stood instead of failing. A decode error once playing hands the
+// file to libmedia from where it stood (`onUnsupported`).
 
 import { averageBitrate, bufferReady, byteAt, waitForBuffer, type BufferView } from "./buffering";
 import { extensionOf } from "./codecs";
@@ -52,13 +58,20 @@ export interface NativePlayerOptions {
 	onEvent?: (event: PlayerEvent) => void;
 	/** The codecs the probe found (diagnostics). */
 	codecs?: { video: string | null; audio: string | null };
-	/** The browser can't play this file (nothing played yet): use another player. */
-	onUnsupported?: (reason: string) => void;
+	/** The browser can't play this file: use another player, from `atMs` (0: the start). */
+	onUnsupported?: (reason: string, atMs: number) => void;
 }
 
+/** HTMLMediaElement.HAVE_FUTURE_DATA. */
+const HAVE_FUTURE_DATA = 3;
 /** MediaError codes. */
+const MEDIA_ERR_NETWORK = 2;
 const MEDIA_ERR_DECODE = 3;
 const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
+/** Network errors recovered by loading the video again, at most this many… */
+const MAX_RELOADS = 5;
+/** …within this long. */
+const RELOAD_WINDOW_MS = 5 * 60_000;
 
 export class NativePlayer implements MediaPlayer {
 	private readonly video: HTMLVideoElement;
@@ -81,6 +94,16 @@ export class NativePlayer implements MediaPlayer {
 	private starting: Promise<boolean> | null = null;
 	/** A rebuffer in progress: the video is paused until it is let go. */
 	private rebuffering: AbortController | null = null;
+	/** Play was asked for and not taken back by a pause: a held start goes on only then. */
+	private wantPlay = false;
+	/** Counts play() calls: only the latest one goes on after a held start. */
+	private playCalls = 0;
+	/** The container index was read once (a reload reads it again). */
+	private loadedOnce = false;
+	/** A reload after a network error: where it goes back to, and whether it plays on. */
+	private reloading: { ms: number; play: boolean } | null = null;
+	/** When the recent reloads happened. */
+	private reloads: number[] = [];
 	private lastSubtitle: string | null = null;
 	/** Subtitle files as <track>s, once read. */
 	private readonly tracks = new Map<string, Promise<HTMLTrackElement>>();
@@ -143,8 +166,14 @@ export class NativePlayer implements MediaPlayer {
 			this.set({ waiting: true });
 			this.rebuffer();
 		});
-		this.on("canplay", () => this.endWait());
-		this.on("timeupdate", () => this.set({ currentMs: video.currentTime * 1000 }));
+		// Held paused for a rebuffer, the spinner stays until it is let go.
+		this.on("canplay", () => {
+			if (!this.rebuffering) this.endWait();
+		});
+		// Reloading, the element's clock reads 0 until it is back where it stood.
+		this.on("timeupdate", () => {
+			if (!this.reloading) this.set({ currentMs: video.currentTime * 1000 });
+		});
 		this.on("seeked", () => {
 			if (this.seekingSince === null) return;
 			this.emit({ type: "seeked", ms: performance.now() - this.seekingSince });
@@ -174,12 +203,15 @@ export class NativePlayer implements MediaPlayer {
 	async play(): Promise<void> {
 		if (this.destroyed || this.state.status === "error") return;
 		this.playPressedAt ??= performance.now();
+		this.wantPlay = true;
+		const call = ++this.playCalls;
 		const resume = this.resumeMs;
 		this.resumeMs = 0;
 		if (resume > 0) this.video.currentTime = resume / 1000;
 		if (!this.startHeld && !(await this.holdStart())) return;
-		// The hold took a while: the player may have closed or failed meanwhile.
-		if (this.destroyed || (this.state as PlayerState).status === "error") return;
+		// The hold took a while: the player may have closed or failed meanwhile,
+		// the viewer paused, or a later play() took over.
+		if (this.destroyed || (this.state as PlayerState).status === "error" || !this.wantPlay || call !== this.playCalls) return;
 		try {
 			await this.video.play();
 			this.set({ status: "playing", needsGesture: false });
@@ -204,8 +236,13 @@ export class NativePlayer implements MediaPlayer {
 	}
 
 	async pause(): Promise<void> {
-		this.rebuffering?.abort();
-		this.rebuffering = null;
+		// A start still held won't play.
+		this.wantPlay = false;
+		if (this.rebuffering) {
+			this.rebuffering.abort();
+			this.rebuffering = null;
+			this.endWait();
+		}
 		if (this.state.status !== "playing") return;
 		this.video.pause();
 		this.set({ status: "paused" });
@@ -223,6 +260,7 @@ export class NativePlayer implements MediaPlayer {
 		this.resumeMs = 0;
 		this.seekingSince = performance.now();
 		this.set({ currentMs: target });
+		if (this.reloading) this.reloading.ms = target;
 		this.video.currentTime = target / 1000;
 		if (this.state.status === "ended") await this.play();
 	}
@@ -323,7 +361,7 @@ export class NativePlayer implements MediaPlayer {
 	 * show it waiting); a pause by the viewer ends the hold.
 	 */
 	private rebuffer(): void {
-		if (!this.started || this.rebuffering || this.destroyed || this.state.status !== "playing") return;
+		if (!this.started || this.rebuffering || this.reloading || this.destroyed || this.state.status !== "playing") return;
 		if (bufferReady("resume", this.bufferView(), this.positionByte())) return;
 		const hold = new AbortController();
 		this.rebuffering = hold;
@@ -335,6 +373,8 @@ export class NativePlayer implements MediaPlayer {
 				this.rebuffering = null;
 				this.emit({ type: "buffered", ...held });
 				if (this.state.status === "playing") void this.video.play().catch(() => {});
+				// Ready to play on already (else "playing" ends the wait).
+				if (this.video.readyState >= HAVE_FUTURE_DATA) this.endWait();
 			},
 			() => {
 				if (this.rebuffering === hold) this.rebuffering = null;
@@ -344,6 +384,16 @@ export class NativePlayer implements MediaPlayer {
 
 	private loaded(): void {
 		const video = this.video;
+		const again = this.reloading;
+		if (again) {
+			// Loaded again after a network error: back where it stood.
+			this.reloading = null;
+			video.currentTime = again.ms / 1000;
+			if (again.play && this.state.status === "playing") void video.play().catch(() => {});
+			return;
+		}
+		if (this.loadedOnce) return;
+		this.loadedOnce = true;
 		const durationMs = Number.isFinite(video.duration) ? video.duration * 1000 : 0;
 		this.set({
 			status: this.state.status === "loading" ? "ready" : this.state.status,
@@ -438,14 +488,37 @@ export class NativePlayer implements MediaPlayer {
 	private failed(): void {
 		const error = this.video.error;
 		if (!error || this.destroyed) return;
+		if (error.code === MEDIA_ERR_NETWORK && this.reload()) return;
 		this.metadataDone(false);
 		const unsupported = error.code === MEDIA_ERR_SRC_NOT_SUPPORTED || error.code === MEDIA_ERR_DECODE;
 		const reason = error.message || (unsupported ? "The browser can't decode this file" : "Playback failed");
-		if (unsupported && !this.started && this.opts.onUnsupported) {
-			this.opts.onUnsupported(reason);
+		if (unsupported && this.opts.onUnsupported) {
+			this.opts.onUnsupported(reason, this.started ? this.state.currentMs : 0);
 			return;
 		}
 		this.fail(this.state.status === "loading" ? "load" : "play", new Error(reason));
+	}
+
+	/**
+	 * The response carrying the bytes broke (the service worker stopped or
+	 * was replaced, the page's read failed): load the same URL again and go
+	 * back where the video stood. False when it keeps breaking, or before
+	 * the container was ever read.
+	 */
+	private reload(): boolean {
+		if (!this.loadedOnce) return false;
+		const now = performance.now();
+		this.reloads = this.reloads.filter((at) => now - at < RELOAD_WINDOW_MS);
+		if (this.reloads.length >= MAX_RELOADS) return false;
+		this.reloads.push(now);
+		this.rebuffering?.abort();
+		this.rebuffering = null;
+		const ms = this.reloading?.ms ?? this.state.currentMs;
+		this.reloading = { ms, play: this.state.status === "playing" };
+		this.waitingSince ??= now;
+		this.set({ waiting: true });
+		this.video.load();
+		return true;
 	}
 
 	private reportStats(): void {
