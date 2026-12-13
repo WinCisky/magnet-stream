@@ -6,6 +6,7 @@
 	"description": "Browser BitTorrent engine: tunnel client, peer-wire, metadata, peer exchange, verified downloads",
 	"exports": {
 		".": "./src/index.ts",
+		"./magnet": "./src/magnet.ts",
 		"./metainfo": "./src/metainfo.ts",
 		"./torrent-file": "./src/torrent-file.ts",
 		"./bencode": "./src/bencode.ts",

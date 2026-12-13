@@ -4,11 +4,16 @@ Magnet streaming in the browser through persistent tunnels: a full
 BitTorrent client in the page, a tunnel gateway on Cloudflare Durable
 Objects, discovery with peer scouting and metadata, and a fallback gateway
 on a VPS; no database, no persistent server-side storage (bounded in-memory
-caches on the VPS only, OQ-22). The browser uploads to peers (OQ-04). Design: `docs/architecture.md`. Work plan:
-`implementation-plan.json` (milestones M1…M5, one task per session).
+caches on the VPS only, OQ-22). The browser uploads to peers when the user
+turns "Share with peers" on (OQ-04, off by default). Design:
+`docs/architecture.md` (system) and `docs/design.md` (UI). Work plan:
+`implementation-plan.json` 2.0 (UX round, milestones U1…U5; the finished
+M1…M5 plan is in git history): one milestone per session, run by a tech
+lead agent that splits the tasks among subagents and reviews them
+(`agent_policy` in the plan).
 
-Before starting a task, read this file, `docs/architecture.md` and every
-document the task cites.
+Before starting a milestone, read this file, `docs/architecture.md`,
+`docs/design.md` and every document its tasks cite.
 
 ## Layout
 
@@ -24,7 +29,7 @@ document the task cites.
 | `tools/e2e` | hermetic end-to-end download through the gateway (fixtures: a small VP9 MP4); `npm run stack -w tools/e2e [-- --nat]` local stack (`--nat`: only a NATed seed, escalation to the VPS); uTP interop with real clients (`e2e:interop`: libtorrent and Transmission in the Docker image of `tools/e2e/interop/`, M4-04f); web seeds (`e2e:webseed`, M5-02); `.torrent` files (`e2e:torrent-file`, IMP-01); WebRTC peers (`e2e:webrtc`, M5-03) | new (M1-07) |
 | `tools/spike` | Phase 0 measurement CLI | new (M1-07) |
 | `scripts/` | `check-vps-tunnel.mjs`: smoke test of a deployed VPS gateway (DNS, TLS, upgrade with `Origin`, announce/withdraw; exit 1 names the cause, M4-10); `env-docs.mjs`: every environment variable the code reads (Rust config helpers, gateway `Env`/`vars`, `import.meta.env`, workflows, tools) is in docs/operations.md › Environment variables and the VPS env example, run by `npm test` (M5-04); `audit-npm.mjs` | new |
-| `docs/` | architecture, tunnel protocol, discovery API, piece storage (OPFS) and session memory (IndexedDB), player internals (`player.md`), spike report, measurements, operations runbook (deploy, VPS manual deploy and rollback, memory budgets, logging, limits, environment variables) | |
+| `docs/` | architecture, UI design (`design.md`: principles, reference viewports iPhone SE and 1920×1080, tokens, component hierarchy, screens, player controls), tunnel protocol, discovery API, piece storage (OPFS) and session memory (IndexedDB), player internals (`player.md`), spike report, measurements, operations runbook (deploy, VPS manual deploy and rollback, memory budgets, logging, limits, environment variables) | |
 
 npm workspaces (`apps/*`, `packages/*`, `tools/*`) and a Cargo workspace
 (`services/seeders`) share the root. Lockfiles (`package-lock.json`,
@@ -38,7 +43,7 @@ properties, `.ts` extensions in relative imports).
 ```sh
 npm ci                 # install every workspace
 npm run verify         # lint + typecheck + TS tests (incl. scripts/*.test.mjs: env vars documented) + cargo fmt --check + clippy -D warnings + cargo test
-npm run e2e            # tunnel e2e (fake peer → wrangler dev → engine), scout-guided dial, corrupting peer (v1 + v2), the same three through the VPS gateway (e2e:vps), an inbound seed behind NAT through the VPS announce (e2e:inbound), the VPS tunnel smoke test against local gateways (ok, origin refused, inbound off, proxy without upgrade; e2e:check-vps), four few-seeders scenarios on the full local stack (NATed seed via announce + inbound, seed late to unchoke, partial leechers that together cover the file, the VPS gateway killed and restarted mid-download; bytes by path Cloudflare / VPS; declared time 120 s; e2e:few-seeders), uTP downloads from libtorrent and Transmission in both connection directions and a BEP 55 hole punch through a libtorrent relay to a libtorrent target (e2e:interop; needs Docker, skipped without it unless REQUIRE_INTEROP_E2E=1), gateway integration (incl. a peer that does not read) + legacy e2e, browser (upload to a tit-for-tat leecher, "Share with peers" off; again with the VPS as primary gateway, e2e:browser:vps), file-list lookup (VPS info line, forged line, retry in the same session, diagnostics report), few seeders (a seed late to unchoke is waited for; only a NATed seed: escalation to the VPS, the "slower than the video" notice; bytes by path in the Diagnostics menu and report; e2e:few), web seeds (a file only on a local web seed named by `url-list`; a `ws=` seed without CORS and a 404 one fail without blocking; bytes on the `webseed` path; e2e:webseed), `.torrent` files (a non-torrent refused, a file dropped whose only source is a web seed named by its top-level `url-list`: file list at once with no info line and no `/metadata`, every piece verified, bytes on the `webseed` path, metadata source `file`, a reload resumes from session memory; e2e:torrent-file), WebRTC peers (a WebTorrent peer, a second page, found through a test WebSocket tracker: file list and every piece over a data channel with no gateway, only the magnet's loopback `ws:` tracker contacted, bytes on the WebRTC path; e2e:webrtc), OPFS + resume after a reload (session memory), native MP4 playback through the streaming service worker, MKV through libmedia (start/rebuffer thresholds, bitrate → picker window)
+npm run e2e            # tunnel e2e (fake peer → wrangler dev → engine), scout-guided dial, corrupting peer (v1 + v2), the same three through the VPS gateway (e2e:vps), an inbound seed behind NAT through the VPS announce (e2e:inbound), the VPS tunnel smoke test against local gateways (ok, origin refused, inbound off, proxy without upgrade; e2e:check-vps), four few-seeders scenarios on the full local stack (NATed seed via announce + inbound, seed late to unchoke, partial leechers that together cover the file, the VPS gateway killed and restarted mid-download; bytes by path Cloudflare / VPS; declared time 120 s; e2e:few-seeders), uTP downloads from libtorrent and Transmission in both connection directions and a BEP 55 hole punch through a libtorrent relay to a libtorrent target (e2e:interop; needs Docker, skipped without it unless REQUIRE_INTEROP_E2E=1), gateway integration (incl. a peer that does not read) + legacy e2e, browser (upload to a tit-for-tat leecher, "Share with peers" off; again with the VPS as primary gateway, e2e:browser:vps), file-list lookup (VPS info line, forged line, retry in the same session, diagnostics report), few seeders (a seed late to unchoke is waited for; only a NATed seed: escalation to the VPS, the "slower than the video" notice; bytes by path in the Diagnostics menu and report; e2e:few), web seeds (a file only on a local web seed named by `url-list`; a `ws=` seed without CORS and a 404 one fail without blocking; bytes on the `webseed` path; e2e:webseed), `.torrent` files (a non-torrent refused, a file dropped whose only source is a web seed named by its top-level `url-list`: file list at once with no info line and no `/metadata`, every piece verified, bytes on the `webseed` path, metadata source `file`, a reload resumes from session memory; e2e:torrent-file), WebRTC peers (a WebTorrent peer, a second page, found through a test WebSocket tracker: file list and every piece over a data channel with no gateway, only the magnet's loopback `ws:` tracker contacted, bytes on the WebRTC path; e2e:webrtc), OPFS + resume after a reload (session memory), the Library (tabs Saved | History in the URL, `?saved` → Saved, a tab switch replaces the URL and back/forward work; History: a lookup recorded, nothing in Incognito, search by name and info-hash, a row reopens the magnet at the last file, remove and clear; Saved: "Complete only" hides a partial video; e2e:library), native MP4 playback through the streaming service worker, MKV through libmedia (start/rebuffer thresholds, bitrate → picker window)
 npm run build          # apps/web build, apps/gateway typecheck
 npm run lint | typecheck | test
 npm run fake-peer -- --port 6881 --size 8MiB --seed 1
@@ -51,6 +56,7 @@ node scripts/check-vps-tunnel.mjs --gateway https://<vps> --origin https://<site
 npm run e2e:interop -w tools/e2e   # uTP interop: libtorrent + Transmission (Docker) ↔ VPS gateway, both directions
 npm run e2e:torrent-file -w tools/e2e   # .torrent files: dropped file, top-level url-list web seed, no metadata request, reload (Chromium)
 npm run e2e:webrtc -w tools/e2e    # WebRTC peers: test WebSocket tracker + a WebTorrent peer page, no gateway (Chromium)
+npm run e2e:library -w tools/e2e   # Library page: tabs Saved | History, search, Incognito, Complete only, back/forward (Chromium; LIBRARY_SCREENSHOTS=<dir> saves both viewports, light and dark)
 node scripts/env-docs.mjs          # every env var read by the code documented (docs/operations.md › Environment variables); lists what is missing
 PUBLIC_DEFAULT_GATEWAY=vps npm run e2e     # the browser sessions with the VPS as primary gateway (docs/operations.md › Default data path)
 ```
@@ -73,11 +79,17 @@ setup in `docs/operations.md`): after a green CI on a push to `main`,
 
 - The original PoC folders (magnet-watcher, magnet-worker, magnet-seeders)
   are read-only references: never modify them.
-- One task per session; every session starts without memory: read
-  AGENTS.md, docs/architecture.md and the documents the task cites first.
+- One milestone per session, run by a tech lead agent (`agent_policy`):
+  it picks how many subagents and which model and effort for each task
+  (stronger when in doubt) and reviews their diffs. Every session starts
+  without memory: read AGENTS.md, docs/architecture.md, docs/design.md
+  and the documents the tasks cite first.
+- The human is involved only at the gates (U1-03 design sign-off, U4-02
+  Cast), for architectural or layout doubts, and at the final review
+  (U5-06).
 - Never commit, push or deploy: leave changes in the working tree.
-- At the end of every task `npm run verify` exits 0 (and `npm run e2e`
-  from M1-07 on).
+- At the end of every task `npm run verify` exits 0, and `npm run e2e`
+  at the end of every milestone.
 - No secrets in versioned code or config: environment variables or the
   secret store only (`.dev.vars`, `.env*` are git-ignored; only `*.example`
   files with placeholders are versioned).
@@ -89,7 +101,12 @@ setup in `docs/operations.md`): after a green CI on a push to `main`,
   `resolved_decisions` win.
 - If a task is blocked by an open question, don't assume the answer: stop
   and report it.
-- Tasks with `executor: human` are the manual end-of-milestone reviews.
+- Tasks with `executor: human` are gates and the final review: the tech
+  lead stops there and asks.
+- UI work follows docs/design.md: existing primitives and composites, no
+  one-off styles, similar elements look the same, both reference
+  viewports (375×667 and 1920×1080) checked. A layout question that
+  docs/design.md doesn't settle goes to the human.
 
 ## Gateway specifics
 

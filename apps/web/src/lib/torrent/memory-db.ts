@@ -5,12 +5,14 @@
 // opened. A reload, or a second paste of the same magnet, starts from
 // here: no discovery or BEP 9 when the data is present.
 //
-// Lifecycle (OQ-13, as the pieces in OPFS): the records of a torrent with a
-// saved video (`saved`) stay until the user deletes the video; the library
-// removes them with it (`forgetFile`, `forgetTorrent`, `forgetAll`).
-// Torrents only looked up (no video opened) form a small cache: at most
-// SEARCH_CACHE_ENTRIES torrents or SEARCH_CACHE_BYTES of info dicts, the
-// least recently used leaving first, with their peer notes.
+// Lifecycle (OQ-13 revised, as the pieces in OPFS): the records of a torrent
+// with a saved video (`saved`) stay until the user deletes the video; the
+// library removes them with it (`forgetFile`, `forgetTorrent`, `forgetAll`).
+// Torrents only looked up, and those opened with "Save partial video
+// chunks" off (ephemeral: never marked saved, docs/storage.md), form a
+// small cache: at most SEARCH_CACHE_ENTRIES torrents or SEARCH_CACHE_BYTES
+// of info dicts, the least recently used leaving first, with their peer
+// notes. Positions are kept for saved torrents only.
 //
 // Everything read back is untrusted: rows of the wrong shape read as
 // missing, the info dict is checked against the info-hash by whoever uses

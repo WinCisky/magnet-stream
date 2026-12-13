@@ -10,21 +10,30 @@ interface Syncable {
 	createSyncAccessHandle(): Promise<SyncFile>;
 }
 
-export async function openOpfsStore(infoHash: string, layout: PieceLayout): Promise<PieceFile> {
+/**
+ * Open a torrent's store. `create: false` (reads only) opens only files
+ * that are there: a read never brings back the files of a torrent deleted
+ * meanwhile (an empty data file under an old map would read as verified
+ * zeros); missing files fail with a StoreError.
+ */
+export async function openOpfsStore(infoHash: string, layout: PieceLayout, opts: { create?: boolean } = {}): Promise<PieceFile> {
 	const names = storeNames(infoHash);
-	let data: SyncFile | undefined;
+	const create = opts.create ?? true;
+	let map: SyncFile | undefined;
 	try {
 		const root = await navigator.storage.getDirectory();
-		const dir = await root.getDirectoryHandle(STORE_DIR, { create: true });
+		const dir = await root.getDirectoryHandle(STORE_DIR, { create });
 		// Worker-only API, absent from the DOM typings.
-		const dataHandle = (await dir.getFileHandle(names.data, { create: true })) as unknown as Syncable;
-		const mapHandle = (await dir.getFileHandle(names.map, { create: true })) as unknown as Syncable;
-		const opened = await dataHandle.createSyncAccessHandle();
-		data = opened;
-		const map = await mapHandle.createSyncAccessHandle();
-		return new PieceFile(opened, map, layout);
+		const dataHandle = (await dir.getFileHandle(names.data, { create })) as unknown as Syncable;
+		const mapHandle = (await dir.getFileHandle(names.map, { create })) as unknown as Syncable;
+		// The map is held whenever the data file is (opened first, closed last):
+		// a delete, which removes the map first, then finds both in use or neither.
+		const opened = await mapHandle.createSyncAccessHandle();
+		map = opened;
+		const data = await dataHandle.createSyncAccessHandle();
+		return new PieceFile(data, opened, layout);
 	} catch (e) {
-		data?.close();
+		map?.close();
 		throw toStoreError(e);
 	}
 }

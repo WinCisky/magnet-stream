@@ -1,10 +1,9 @@
 <script lang="ts">
-	import HardDriveIcon from "@lucide/svelte/icons/hard-drive";
+	import LibraryIcon from "@lucide/svelte/icons/library";
 	import { Button } from "$lib/components/ui/button/index.js";
 	import DiagnosticsMenu from "./diagnostics-menu.svelte";
 	import MagnetForm from "./magnet-form.svelte";
 	import PageShell from "./page-shell.svelte";
-	import ShareToggle from "./share-toggle.svelte";
 	import type { LookupProgress } from "$lib/torrent/lookup-wait";
 
 	let {
@@ -16,7 +15,7 @@
 		onSubmit,
 		onRetry = undefined,
 		onFile = undefined,
-		onShowSaved,
+		onShowLibrary,
 	}: {
 		value: string;
 		verifying?: boolean;
@@ -26,18 +25,18 @@
 		onSubmit: () => void;
 		onRetry?: () => void;
 		onFile?: (file: File) => void;
-		onShowSaved: () => void;
+		onShowLibrary: () => void;
 	} = $props();
 </script>
 
 <PageShell mainClass="justify-center">
 	{#snippet actions()}
-		<Button variant="outline" size="sm" onclick={onShowSaved}>
-			<HardDriveIcon />
-			Saved
+		<!-- Icon only on mobile (the label stays for screen readers), as the other labelled top-bar buttons. -->
+		<Button variant="outline" size="sm" onclick={onShowLibrary} aria-label="Library" class="max-sm:w-8 max-sm:px-0">
+			<LibraryIcon />
+			<span class="max-sm:sr-only">Library</span>
 		</Button>
 		<DiagnosticsMenu />
-		<ShareToggle />
 	{/snippet}
 
 	<!-- Sits a bit above the middle, like a prompt. -->

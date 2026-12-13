@@ -59,8 +59,8 @@ two significant digits.
 
 Swarm: 2 fast seeds, 1 slow seed, 1 partial peer (first half), 2 peers that
 never unchoke, 3 dead addresses; from M3-12 also a tit-for-tat leecher
-(second half) that the page uploads to ("Share with peers" on, the
-default), so the counted requests include the upload's flushes. The run
+(second half) that the page uploads to ("Share with peers" on: off by
+default since the UX round, the run turns it on first), so the counted requests include the upload's flushes. The run
 also checks that with the setting off the leecher gets no bitfield, have,
 unchoke or piece. From M3-07 the file is 256 MiB: at 128 MiB the 3
 WebSocket upgrades alone weighed ~22 billed requests per GB, and a slower

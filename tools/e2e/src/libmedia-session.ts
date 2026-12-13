@@ -5,7 +5,8 @@
 // there (the peer is paced, a slow one), and the picker's window in bytes
 // follows the bitrate read from the container; reopened, a seek before the
 // first play starts playback there, never from the start of the file
-// (the path a remembered position takes). The page requests nothing
+// (the path a remembered position takes; "Save partial video chunks" is on,
+// so the reopened video has its pieces, as a saved one does). The page requests nothing
 // outside the site (libmedia's wasm decoders included), the gateway and
 // the discovery service.
 //
@@ -76,6 +77,8 @@ async function main(): Promise<void> {
 		page.on("pageerror", (e) => logs.push(`pageerror: ${e.message}`));
 
 		if (process.env.E2E_DEBUG) await page.addInitScript(() => globalThis.localStorage.setItem("mw-debug", "1"));
+		// The reload below reopens a saved video (OQ-13 revised: kept only with the option on).
+		await page.addInitScript(() => globalThis.localStorage.setItem("mw-save-pieces", "on"));
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
 		const box = page.locator('textarea[aria-label="Magnet link"]');
 		await box.waitFor({ timeout: 30_000 });

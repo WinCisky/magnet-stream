@@ -8,13 +8,17 @@
 	import type { LookupProgress } from "$lib/torrent/lookup-wait";
 	import { isVideoFile } from "$lib/magnet/files";
 	import { diagnostics, type SessionRecorder } from "$lib/diagnostics/recorder";
+	import { historyRecorder } from "$lib/history/history-recorder";
+	import { sweepEphemeral } from "$lib/torrent/library";
 	import MagnetInputStep from "./magnet-input-step.svelte";
 	import FileSelectStep from "./file-select-step.svelte";
 	import FileViewStep from "./file-view-step.svelte";
-	import SavedStep from "./saved-step.svelte";
+	import LibraryStep, { type LibraryTab } from "./library-step.svelte";
 
 	let inputValue = $state("");
-	let step = $state<"input" | "select" | "view" | "saved">("input");
+	let step = $state<"input" | "select" | "view" | "library">("input");
+	/** The Library's tab (`?library=`). */
+	let libraryTab = $state<LibraryTab>("saved");
 	let verifying = $state(false);
 	let verifyPhase = $state<"metadata" | "seeders" | null>(null);
 	let error = $state<string | null>(null);
@@ -78,12 +82,21 @@
 		metadata && selectedFileIndex != null ? metadata.files[selectedFileIndex] : null
 	);
 
-	/** `"saved"`: the saved videos; null: home. */
-	function updateUrl(params: { magnet: string; file?: number } | "saved" | null, mode: "push" | "replace") {
+	/**
+	 * Add the torrent now open to the history (UX-01), with the file opened if
+	 * there is one. Not when Incognito is on; failures never reach the flow.
+	 */
+	function recordOpened(file: number | null) {
+		if (!metadata || !currentMagnet) return;
+		void historyRecorder.record({ infoHash: metadata.info_hash, magnet: currentMagnet, name: metadata.name, file });
+	}
+
+	/** `{ library }`: the Library on that tab; null: home. */
+	function updateUrl(params: { magnet: string; file?: number } | { library: LibraryTab } | null, mode: "push" | "replace") {
 		const url = new URL(window.location.href);
 		url.search = "";
-		if (params === "saved") {
-			url.searchParams.set("saved", "");
+		if (params && "library" in params) {
+			url.searchParams.set("library", params.library);
 		} else if (params) {
 			url.searchParams.set("magnet", params.magnet);
 			if (params.file != null) url.searchParams.set("file", String(params.file));
@@ -192,6 +205,7 @@
 				diagnostics.count("file_list_shown");
 				updateUrl({ magnet: magnetUri }, opts.push ? "push" : "replace");
 			}
+			recordOpened(step === "view" ? selectedFileIndex : null);
 		} catch (e) {
 			if (controller.signal.aborted) return;
 			metadata = null;
@@ -234,15 +248,21 @@
 		const fileParam = url.searchParams.get("file");
 		const fileIndex = fileParam != null && /^\d+$/.test(fileParam) ? Number(fileParam) : null;
 
-		if (magnet || url.searchParams.has("saved")) searchFromVideo = false;
+		const library = url.searchParams.get("library");
+		const inLibrary = library !== null || url.searchParams.has("saved");
+		if (magnet || inLibrary) searchFromVideo = false;
 
-		if (url.searchParams.has("saved")) {
+		// The Library (UX-05): `?library=saved|history`; the old `?saved`, or a
+		// tab this page doesn't know, opens Saved and is written the new way.
+		if (inLibrary) {
 			abortController?.abort();
 			abortController = null;
 			verifying = false;
 			verifyPhase = null;
 			error = null;
-			step = "saved";
+			libraryTab = library === "history" ? "history" : "saved";
+			step = "library";
+			if (library !== libraryTab) updateUrl({ library: libraryTab }, "replace");
 			return;
 		}
 
@@ -267,6 +287,7 @@
 			if (fileIndex != null && videos.some((v) => v.index === fileIndex)) {
 				selectedFileIndex = fileIndex;
 				step = "view";
+				recordOpened(fileIndex);
 			} else if (videos.length === 1) {
 				selectedFileIndex = videos[0].index;
 				step = "view";
@@ -325,7 +346,7 @@
 		runVerification(failed.magnet, failed.file, { push: false });
 	}
 
-	function navigate(params: { magnet: string; file?: number } | "saved" | null) {
+	function navigate(params: { magnet: string; file?: number } | { library: LibraryTab } | null) {
 		updateUrl(params, "push");
 		syncFromUrl();
 	}
@@ -335,11 +356,19 @@
 		diagnostics.count(step === "view" ? "other_video_picked" : "file_picked");
 		selectedFileIndex = index;
 		step = "view";
+		recordOpened(index);
 		updateUrl({ magnet: currentMagnet, file: index }, "push");
 	}
 
 	onMount(() => {
 		diagnostics.start();
+		// Scratch pieces a killed tab left behind (OQ-13 revised) go first; a
+		// video opened meanwhile waits for it (library.ts holdTorrent). When it
+		// is over, `data-sweep` on the root says so ("deleted kept", counts
+		// only): the e2e tests wait on it.
+		void sweepEphemeral().then((result) => {
+			document.documentElement.dataset.sweep = result ? `${result.deleted} ${result.kept}` : "none";
+		});
 		syncFromUrl();
 		window.addEventListener("popstate", syncFromUrl);
 		return () => {
@@ -352,10 +381,16 @@
 
 <ModeWatcher />
 
-{#if step === "saved"}
-	<SavedStep
-		onOpen={(magnet, file) => {
-			diagnostics.count("saved_video_opened");
+{#if step === "library"}
+	<LibraryStep
+		tab={libraryTab}
+		onTab={(tab) => {
+			// A tab switch replaces the entry: back leaves the Library.
+			libraryTab = tab;
+			updateUrl({ library: tab }, "replace");
+		}}
+		onOpen={(magnet, file, from) => {
+			diagnostics.count(from === "history" ? "history_entry_opened" : "saved_video_opened");
 			navigate(file === null ? { magnet } : { magnet, file });
 		}}
 		onBack={() => navigate(null)}
@@ -393,9 +428,9 @@
 		onSubmit={handleSubmit}
 		onRetry={failed ? handleRetry : undefined}
 		onFile={(file) => void handleFile(file)}
-		onShowSaved={() => {
-			diagnostics.count("saved_opened");
-			navigate("saved");
+		onShowLibrary={() => {
+			diagnostics.count("library_opened");
+			navigate({ library: "saved" });
 		}}
 	/>
 {/if}

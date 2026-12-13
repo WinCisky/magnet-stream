@@ -20,7 +20,7 @@
 // asks the VPS again, and addresses that failed keep their back-off.
 //
 // Reciprocation (M3-12, OQ-04): with the "Share with peers" setting on
-// (the default), the engine uploads verified pieces to the peers that
+// (off by default), the engine uploads verified pieces to the peers that
 // trade with it, reading them from the OPFS store here, in this worker,
 // and only while a recovery runs. The verified info dict is served to
 // peers that ask for it. Off: nothing is announced or uploaded.
@@ -141,7 +141,8 @@ let meta: Metainfo | undefined;
  */
 const STORE_IDLE_MS = 5_000;
 let store: PieceFile | undefined;
-let storeOpening: Promise<PieceFile | undefined> | undefined;
+/** The store being opened, and whether that open may create the files. */
+let storeOpening: { done: Promise<PieceFile | undefined>; create: boolean } | undefined;
 let storeTimer: ReturnType<typeof setTimeout> | undefined;
 /** Recoveries that store their pieces. */
 const saving = new Set<number>();
@@ -159,7 +160,7 @@ let savedNotes = "";
 /** The page said nothing is wanted (sockets closed on purpose). */
 let idle = false;
 /** The "Share with peers" setting. */
-let share = true;
+let share = false;
 /** The page's RTCPeerConnections, for this session's WebRTC peers (undefined: none). */
 let rtc: BridgedRtcProvider | undefined;
 
@@ -184,7 +185,7 @@ scope.onmessage = (event: MessageEvent) => {
 		return;
 	}
 	if (msg.type === "start") {
-		share = msg.upload ?? true;
+		share = msg.upload ?? false;
 		void start(msg.magnet, msg.gatewayUrl, msg.seedersUrl, msg.capMs, msg.escalation, msg.webrtc === true, msg.torrent);
 		return;
 	}
@@ -608,7 +609,7 @@ async function recover(id: number, offset: number, size: number, position: numbe
 	const known = new Set(have);
 	if (save) {
 		saving.add(id);
-		const opened = await openStore();
+		const opened = await openStore(true);
 		if (manager !== session || !saving.has(id)) return;
 		if (opened.store) for (const piece of opened.store.pieces()) known.add(piece);
 		else post({ type: "store-error", id, code: opened.code });
@@ -658,31 +659,50 @@ async function recover(id: number, offset: number, size: number, position: numbe
 	});
 }
 
-/** Open the torrent's store (once metadata is known), or say why it can't be. */
-async function openStore(): Promise<{ store: PieceFile; code?: undefined } | { store?: undefined; code: StoreErrorCode }> {
+/**
+ * Open the torrent's store (once metadata is known), or say why it can't be.
+ * `create`: a saving recovery may create the files; a read only opens files
+ * that are there, so a read late after the video closed (its torrent
+ * discarded, OQ-13 revised) never brings them back.
+ */
+async function openStore(create: boolean): Promise<{ store: PieceFile; code?: undefined } | { store?: undefined; code: StoreErrorCode }> {
 	armStoreTimer();
 	if (store && !store.isClosed) return { store };
 	const m = meta;
 	if (!m) return { code: "unavailable" };
 	if (typeof navigator === "undefined" || typeof navigator.storage?.getDirectory !== "function") return { code: "unavailable" };
+	// A read's open may not create the files: one that may waits for it, then opens again if it found none.
+	const pending = storeOpening;
+	if (pending && create && !pending.create) {
+		await pending.done;
+		return openStore(true);
+	}
 	let code: StoreErrorCode = "io";
-	storeOpening ??= openOpfsStore(m.infoHash, { pieceLength: m.pieceLength, pieceCount: m.pieceCount, pieceSize: (p) => pieceSize(m, p) })
-		.then(
-			(opened) => {
-				if (meta !== m) {
-					opened.close();
-					return undefined;
-				}
-				store = opened;
-				return opened;
-			},
-			(e: unknown) => {
-				code = toStoreError(e).code;
-				return undefined;
-			},
-		)
-		.finally(() => (storeOpening = undefined));
-	const opened = await storeOpening;
+	if (!pending) {
+		const opening = {
+			create,
+			done: openOpfsStore(m.infoHash, { pieceLength: m.pieceLength, pieceCount: m.pieceCount, pieceSize: (p) => pieceSize(m, p) }, { create })
+				.then(
+					(opened) => {
+						if (meta !== m) {
+							opened.close();
+							return undefined;
+						}
+						store = opened;
+						return opened;
+					},
+					(e: unknown) => {
+						code = toStoreError(e).code;
+						return undefined;
+					},
+				)
+				.finally(() => {
+					if (storeOpening === opening) storeOpening = undefined;
+				}),
+		};
+		storeOpening = opening;
+	}
+	const opened = await storeOpening!.done;
 	armStoreTimer();
 	return opened ? { store: opened } : { code };
 }
@@ -713,7 +733,7 @@ function closeStore(): void {
 
 /** A stored piece for the page's player. */
 async function readPiece(req: number, piece: number): Promise<void> {
-	const opened = await openStore();
+	const opened = await openStore(false);
 	let data: ArrayBuffer | null = null;
 	try {
 		if (opened.store?.has(piece)) data = opened.store.readPiece(piece).buffer as ArrayBuffer;

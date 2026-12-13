@@ -2,17 +2,28 @@ import { describe, expect, it } from "vitest";
 import { FakeFs } from "./fake-opfs";
 import {
 	LEGACY_PREFIX,
+	LOCK_PREFIX,
 	deleteAllSaved,
 	deleteSavedFile,
 	deleteSavedTorrent,
+	discardEphemeral,
 	exclusivePieces,
 	fileProgress,
 	listSaved,
 	migrateLegacy,
+	parseRecord,
 	readSaved,
+	recordLockName,
 	rememberFile,
+	rememberOpened,
 	savedProgress,
 	storedPieces,
+	sweepEphemeral,
+	torrentLockName,
+	webRecordLock,
+	webTorrentLocks,
+	type RecordLock,
+	type TorrentLocks,
 } from "./library-core";
 import { PieceFile } from "./piece-file";
 
@@ -108,8 +119,8 @@ describe("exclusivePieces", () => {
 describe("saved library", () => {
 	it("lists opened files with what's saved, newest first, tagging partial ones", async () => {
 		const fs = new FakeFs();
-		await rememberFile(fs.root, HASH, TORRENT, E1, 1);
-		await rememberFile(fs.root, HASH, TORRENT, E2, 2);
+		await rememberFile(fs.root, HASH, TORRENT, E1, { now: 1 });
+		await rememberFile(fs.root, HASH, TORRENT, E2, { now: 2 });
 		(await store(fs, HASH, [0, 1, 2, 3])).close();
 
 		const { files: list, unnamed } = await listSaved(fs.root);
@@ -139,9 +150,9 @@ describe("saved library", () => {
 
 	it("reopening a file moves it to the top and doesn't duplicate it", async () => {
 		const fs = new FakeFs();
-		await rememberFile(fs.root, HASH, TORRENT, E1, 1);
-		await rememberFile(fs.root, HASH, TORRENT, E2, 2);
-		await rememberFile(fs.root, HASH, TORRENT, E1, 3);
+		await rememberFile(fs.root, HASH, TORRENT, E1, { now: 1 });
+		await rememberFile(fs.root, HASH, TORRENT, E2, { now: 2 });
+		await rememberFile(fs.root, HASH, TORRENT, E1, { now: 3 });
 		(await store(fs, HASH, [1, 3])).close();
 		expect((await listSaved(fs.root)).files.map((f) => f.index)).toEqual([4, 7]);
 	});
@@ -198,6 +209,41 @@ describe("saved library", () => {
 		expect(await files(fs)).toEqual([]);
 	});
 
+	it("removes the map first, so no map is ever left over a data file deleted", async () => {
+		const fs = new FakeFs();
+		await rememberFile(fs.root, HASH, TORRENT, E1);
+		(await store(fs, HASH, [0, 1, 2])).close();
+		const dir = (await fs.root.getDirectoryHandle("pieces")) as unknown as { removeEntry(name: string): Promise<void> };
+		const remove = dir.removeEntry.bind(dir);
+		const order: string[] = [];
+		dir.removeEntry = async (name) => {
+			order.push(name.slice(41));
+			await remove(name);
+		};
+		await deleteSavedTorrent(fs.root, HASH);
+		expect(order).toEqual(["map", "data", "json"]);
+		expect(await files(fs)).toEqual([]);
+	});
+
+	it("a delete stopped at the data file leaves no map: the pieces read as missing, and are written again", async () => {
+		const fs = new FakeFs();
+		await rememberFile(fs.root, HASH, TORRENT, E1);
+		(await store(fs, HASH, [0, 1, 2])).close();
+		const dir = await fs.root.getDirectoryHandle("pieces");
+		// Something holds the data file only (the map is never held without it by the engine worker).
+		const data = await (await dir.getFileHandle(`${HASH}.data`)).createSyncAccessHandle();
+		await expect(deleteSavedTorrent(fs.root, HASH)).rejects.toMatchObject({ code: "busy" });
+		expect(await files(fs)).toEqual([`${HASH}.data`, `${HASH}.json`]);
+		expect(await pieces(fs, HASH)).toEqual([]);
+		data.close();
+		// The store opened again (an empty map): nothing reads as verified, a piece is written for real.
+		const reopened = await store(fs, HASH, []);
+		expect(reopened.size).toBe(0);
+		reopened.write(1, bytesOf(1));
+		expect(reopened.readPiece(1)).toEqual(bytesOf(1));
+		reopened.close();
+	});
+
 	it("refuses to delete files in use, and changes nothing", async () => {
 		const fs = new FakeFs();
 		await rememberFile(fs.root, HASH, TORRENT, E1);
@@ -224,6 +270,282 @@ describe("saved library", () => {
 		expect(await files(fs)).toEqual([]);
 		expect([...fs.root.entries.keys()].sort()).toEqual(["pieces", "some-other-app"]);
 		expect(await legacy.keys()).toEqual(["some-other-app"]);
+	});
+});
+
+/** Web Locks as the library sees them: a torrent is held while a tab has one of its videos open. */
+class FakeLocks implements TorrentLocks {
+	/** Info-hashes some tab holds (shared). */
+	readonly open = new Set<string>();
+	private readonly exclusive = new Set<string>();
+
+	async ifFree(infoHash: string, fn: () => Promise<void>): Promise<boolean> {
+		if (this.open.has(infoHash) || this.exclusive.has(infoHash)) return false;
+		this.exclusive.add(infoHash);
+		try {
+			await fn();
+		} finally {
+			this.exclusive.delete(infoHash);
+		}
+		return true;
+	}
+}
+
+async function recordOf(fs: FakeFs, infoHash: string) {
+	const dir = await fs.root.getDirectoryHandle("pieces");
+	return parseRecord(new Uint8Array(await (await (await dir.getFileHandle(`${infoHash}.json`)).getFile()).arrayBuffer()));
+}
+
+const THIRD = "c".repeat(40);
+const FOURTH = "d".repeat(40);
+const T = (infoHash: string) => ({ ...TORRENT, magnet: `magnet:?xt=urn:btih:${infoHash}` });
+
+describe("ephemeral torrents (OQ-13 revised)", () => {
+	it("an ephemeral open is recorded as such, isn't listed and shows no saved progress, while its pieces stay readable", async () => {
+		const fs = new FakeFs();
+		expect(await rememberFile(fs.root, HASH, TORRENT, E1, { ephemeral: true })).toEqual({ ephemeral: true });
+		const open = await store(fs, HASH, [0, 1, 2]);
+		expect((await recordOf(fs, HASH))?.ephemeral).toBe(true);
+		expect(await listSaved(fs.root)).toEqual({ files: [], unnamed: [] });
+		expect((await savedProgress(fs.root, HASH)).size).toBe(0);
+		// What the engine lists at open (another file of the torrent reuses them).
+		expect(await pieces(fs, HASH)).toEqual([0, 1, 2]);
+		expect(await readSaved(fs.root, HASH, 0, 100, PL)).toEqual(bytesOf(0));
+		// Another file of it opened with the option off: still ephemeral.
+		expect(await rememberFile(fs.root, HASH, TORRENT, E2, { ephemeral: true })).toEqual({ ephemeral: true });
+		expect((await recordOf(fs, HASH))?.files.map((f) => f.index)).toEqual([4, 7]);
+		open.close();
+	});
+
+	it("the option decides at open time: a saved torrent stays saved, an ephemeral one opened with it on becomes saved", async () => {
+		const fs = new FakeFs();
+		// Saved, then opened with the option off.
+		await rememberFile(fs.root, HASH, TORRENT, E1, { now: 1 });
+		(await store(fs, HASH, [0, 1, 2])).close();
+		expect(await rememberFile(fs.root, HASH, TORRENT, E2, { ephemeral: true, now: 2 })).toEqual({ ephemeral: false });
+		expect((await listSaved(fs.root)).files.map((f) => f.index)).toEqual([7, 4]);
+		// Pieces saved before files were recorded (an unnamed torrent): saved.
+		(await store(fs, OTHER, [5])).close();
+		expect(await rememberFile(fs.root, OTHER, T(OTHER), E2, { ephemeral: true })).toEqual({ ephemeral: false });
+		expect((await recordOf(fs, OTHER))?.ephemeral).toBeUndefined();
+		// Ephemeral, then opened with the option on: saved from then on.
+		await rememberFile(fs.root, THIRD, T(THIRD), E1, { ephemeral: true });
+		(await store(fs, THIRD, [1])).close();
+		expect(await rememberFile(fs.root, THIRD, T(THIRD), E1)).toEqual({ ephemeral: false });
+		expect((await listSaved(fs.root)).files.some((f) => f.infoHash === THIRD)).toBe(true);
+		// ...and a later open with the option off doesn't make it ephemeral again.
+		expect(await rememberFile(fs.root, THIRD, T(THIRD), E2, { ephemeral: true })).toEqual({ ephemeral: false });
+	});
+
+	it("reads a record as ephemeral only from `ephemeral: true`", () => {
+		const record = (extra: object) => new TextEncoder().encode(JSON.stringify({ v: 1, name: "x", magnet: "m", pieceLength: 1, files: [], ...extra }));
+		expect(parseRecord(record({ ephemeral: true }))?.ephemeral).toBe(true);
+		for (const value of ["true", 1, false, null, {}]) expect(parseRecord(record({ ephemeral: value }))?.ephemeral).toBeUndefined();
+	});
+
+	it("discards an ephemeral torrent only once no tab holds it", async () => {
+		const fs = new FakeFs();
+		const locks = new FakeLocks();
+		await rememberFile(fs.root, HASH, TORRENT, E1, { ephemeral: true });
+		(await store(fs, HASH, [0, 1])).close();
+		locks.open.add(HASH);
+		expect(await discardEphemeral(fs.root, HASH, { locks, heldIsFinal: true })).toBe("held");
+		expect(await files(fs)).toHaveLength(3);
+		locks.open.delete(HASH);
+		expect(await discardEphemeral(fs.root, HASH, { locks })).toBe("deleted");
+		expect(await files(fs)).toEqual([]);
+		expect(await discardEphemeral(fs.root, HASH, { locks })).toBe("absent");
+	});
+
+	it("never discards a saved torrent: saved record, unnamed pieces, saved in the session memory, or no Web Locks", async () => {
+		const fs = new FakeFs();
+		const locks = new FakeLocks();
+		await rememberFile(fs.root, HASH, TORRENT, E1);
+		(await store(fs, HASH, [0])).close();
+		expect(await discardEphemeral(fs.root, HASH, { locks })).toBe("saved");
+		(await store(fs, OTHER, [3])).close();
+		expect(await discardEphemeral(fs.root, OTHER, { locks })).toBe("saved");
+		// The memory calls it saved (two tabs opened it at once, one with the option on): kept, and the record corrected.
+		await rememberFile(fs.root, THIRD, T(THIRD), E1, { ephemeral: true });
+		(await store(fs, THIRD, [1])).close();
+		expect(await discardEphemeral(fs.root, THIRD, { locks, isSaved: async (ih) => ih === THIRD })).toBe("saved");
+		expect((await recordOf(fs, THIRD))?.ephemeral).toBeUndefined();
+		expect((await listSaved(fs.root)).files.some((f) => f.infoHash === THIRD)).toBe(true);
+		// Without Web Locks a video open in another tab can't be told from a leftover.
+		await rememberFile(fs.root, FOURTH, T(FOURTH), E1, { ephemeral: true });
+		(await store(fs, FOURTH, [1])).close();
+		expect(await discardEphemeral(fs.root, FOURTH, { retries: [1, 1] })).toBe("held");
+		expect(await sweepEphemeral(fs.root, {})).toEqual({ deleted: 0, kept: 1 });
+		expect((await files(fs)).filter((n) => n.startsWith(FOURTH))).toHaveLength(3);
+		expect((await files(fs)).filter((n) => !n.startsWith(FOURTH))).toHaveLength(8);
+	});
+
+	it("a delete refused because the engine worker has the files open changes nothing and is tried again", async () => {
+		const fs = new FakeFs();
+		const locks = new FakeLocks();
+		await rememberFile(fs.root, HASH, TORRENT, E1, { ephemeral: true });
+		const open = await store(fs, HASH, [0, 1, 2]);
+		const waits: number[] = [];
+		// Still in use after every wait: busy, and nothing is gone.
+		expect(await discardEphemeral(fs.root, HASH, { locks, retries: [10, 20], sleep: async (ms) => void waits.push(ms) })).toBe("busy");
+		expect(waits).toEqual([10, 20]);
+		expect(await files(fs)).toHaveLength(3);
+		expect(await pieces(fs, HASH)).toEqual([0, 1, 2]);
+		expect((await recordOf(fs, HASH))?.ephemeral).toBe(true);
+		// The worker lets go of them during the first wait: deleted on the next try.
+		expect(await discardEphemeral(fs.root, HASH, { locks, retries: [10, 20], sleep: async () => open.close() })).toBe("deleted");
+		expect(await files(fs)).toEqual([]);
+	});
+
+	it("tries again while the closing page's own lock is still held (it is leaving), unless held is final", async () => {
+		const fs = new FakeFs();
+		const locks = new FakeLocks();
+		await rememberFile(fs.root, HASH, TORRENT, E1, { ephemeral: true });
+		(await store(fs, HASH, [0])).close();
+		locks.open.add(HASH);
+		let slept = 0;
+		const sleep = async () => {
+			slept++;
+			locks.open.delete(HASH);
+		};
+		expect(await discardEphemeral(fs.root, HASH, { locks, retries: [5], heldIsFinal: true, sleep })).toBe("held");
+		expect(slept).toBe(0);
+		expect(await discardEphemeral(fs.root, HASH, { locks, retries: [5], sleep })).toBe("deleted");
+		expect(slept).toBe(1);
+	});
+
+	it("the start sweep removes what no tab holds, and spares a torrent open in another tab and saved ones", async () => {
+		const fs = new FakeFs();
+		const locks = new FakeLocks();
+		// Open in another tab.
+		await rememberFile(fs.root, HASH, TORRENT, E1, { ephemeral: true });
+		(await store(fs, HASH, [0, 1])).close();
+		locks.open.add(HASH);
+		// Left by a killed tab.
+		await rememberFile(fs.root, OTHER, T(OTHER), E2, { ephemeral: true });
+		(await store(fs, OTHER, [3, 4])).close();
+		// Saved, and saved before records.
+		await rememberFile(fs.root, THIRD, T(THIRD), E1);
+		(await store(fs, THIRD, [0])).close();
+		(await store(fs, FOURTH, [9])).close();
+		expect(await sweepEphemeral(fs.root, { locks })).toEqual({ deleted: 1, kept: 1 });
+		const left = await files(fs);
+		expect(left.filter((n) => n.startsWith(OTHER))).toEqual([]);
+		expect(left.filter((n) => n.startsWith(HASH))).toHaveLength(3);
+		expect(left.filter((n) => n.startsWith(THIRD))).toHaveLength(3);
+		expect(left.filter((n) => n.startsWith(FOURTH))).toHaveLength(2);
+		// The other tab closed its video and its own delete didn't happen: the next start takes it.
+		locks.open.delete(HASH);
+		expect(await sweepEphemeral(fs.root, { locks })).toEqual({ deleted: 1, kept: 0 });
+		expect((await files(fs)).filter((n) => n.startsWith(HASH))).toEqual([]);
+	});
+
+	it("\"Delete all\" leaves ephemeral torrents to their videos and the sweep", async () => {
+		const fs = new FakeFs();
+		await rememberFile(fs.root, HASH, TORRENT, E1);
+		(await store(fs, HASH, [0])).close();
+		await rememberFile(fs.root, OTHER, T(OTHER), E1, { ephemeral: true });
+		(await store(fs, OTHER, [0])).close();
+		await deleteAllSaved(fs.root);
+		expect(await files(fs)).toEqual([`${OTHER}.data`, `${OTHER}.json`, `${OTHER}.map`]);
+	});
+
+	it("memory that can't be read counts as saved: nothing is deleted, nothing is hidden", async () => {
+		const fs = new FakeFs();
+		const locks = new FakeLocks();
+		await rememberFile(fs.root, HASH, TORRENT, E1, { ephemeral: true });
+		(await store(fs, HASH, [0, 1])).close();
+		const unreadable = async (): Promise<boolean> => {
+			throw new Error("IndexedDB refused");
+		};
+		expect(await discardEphemeral(fs.root, HASH, { locks, isSaved: unreadable, retries: [1] })).toBe("saved");
+		expect(await sweepEphemeral(fs.root, { locks, isSaved: unreadable })).toEqual({ deleted: 0, kept: 1 });
+		expect(await files(fs)).toHaveLength(3);
+		// Not corrected either (nothing says saved): a later start, with the memory readable, deletes it.
+		expect((await recordOf(fs, HASH))?.ephemeral).toBe(true);
+		expect(await sweepEphemeral(fs.root, { locks, isSaved: async () => false })).toEqual({ deleted: 1, kept: 0 });
+		// Opened with the option off while the memory can't be read: kept as saved, listed.
+		const memory = { isSaved: unreadable, markSaved: async () => {} };
+		expect(await rememberOpened(fs.root, OTHER, T(OTHER), E1, { ephemeral: true, memory })).toEqual({ ephemeral: false });
+		expect((await recordOf(fs, OTHER))?.ephemeral).toBeUndefined();
+	});
+
+	it("two tabs opening the torrent at once: the record lock keeps both files and the saved state", async () => {
+		const fs = new FakeFs();
+		let saved = false;
+		const memory = { isSaved: async () => saved, markSaved: async () => void (saved = true) };
+		const held: string[] = [];
+		let tail: Promise<unknown> = Promise.resolve();
+		const recordLock: RecordLock = (infoHash, fn) => {
+			held.push(infoHash);
+			const run = tail.then(fn);
+			tail = run.catch(() => {});
+			return run;
+		};
+		// Tab A with the option off, tab B with it on, the same moment.
+		const [a, b] = await Promise.all([
+			rememberOpened(fs.root, HASH, TORRENT, E1, { ephemeral: true, memory, recordLock }),
+			rememberOpened(fs.root, HASH, TORRENT, E2, { ephemeral: false, memory, recordLock }),
+		]);
+		expect(a).toEqual({ ephemeral: true });
+		expect(b).toEqual({ ephemeral: false });
+		const record = await recordOf(fs, HASH);
+		expect(record?.ephemeral).toBeUndefined();
+		expect(record?.files.map((f) => f.index).sort()).toEqual([4, 7]);
+		expect(held).toEqual([HASH, HASH]);
+		// The other order: the saved one first, the one with the option off then stays saved.
+		const fs2 = new FakeFs();
+		saved = false;
+		await Promise.all([
+			rememberOpened(fs2.root, HASH, TORRENT, E2, { ephemeral: false, memory, recordLock }),
+			rememberOpened(fs2.root, HASH, TORRENT, E1, { ephemeral: true, memory, recordLock }),
+		]);
+		expect((await recordOf(fs2, HASH))?.ephemeral).toBeUndefined();
+		expect((await recordOf(fs2, HASH))?.files).toHaveLength(2);
+	});
+
+	it("takes the record lock exclusively, under its own name", async () => {
+		const calls: { name: string; options: LockOptions }[] = [];
+		const manager = {
+			request: (async (name: string, options: LockOptions, callback: (lock: Lock | null) => unknown) => {
+				calls.push({ name, options });
+				return callback({ name, mode: options.mode } as Lock);
+			}) as LockManager["request"],
+		};
+		expect(await webRecordLock(manager)(HASH, async () => 42)).toBe(42);
+		expect(calls).toEqual([{ name: await recordLockName(HASH), options: { mode: "exclusive" } }]);
+		expect(calls[0].name).toBe(`${await torrentLockName(HASH)}-record`);
+	});
+
+	it("names a torrent's lock without the info-hash in it", async () => {
+		const name = await torrentLockName(HASH);
+		expect(name.startsWith(LOCK_PREFIX)).toBe(true);
+		expect(name).toMatch(/^mw-torrent-[0-9a-f]{32}$/);
+		expect(name).not.toContain(HASH.slice(0, 8));
+		expect(await torrentLockName(HASH)).toBe(name);
+		expect(await torrentLockName(OTHER)).not.toBe(name);
+		await expect(torrentLockName("../etc")).rejects.toThrow(/info-hash/);
+	});
+
+	it("asks the Web Locks API for the torrent's lock, exclusive and only if free", async () => {
+		const calls: { name: string; options: LockOptions }[] = [];
+		let free = true;
+		const manager = {
+			request: (async (name: string, options: LockOptions, callback: (lock: Lock | null) => unknown) => {
+				calls.push({ name, options });
+				return callback(free ? ({ name, mode: options.mode } as Lock) : null);
+			}) as LockManager["request"],
+		};
+		const locks = webTorrentLocks(manager);
+		let ran = 0;
+		expect(await locks.ifFree(HASH, async () => void ran++)).toBe(true);
+		free = false;
+		expect(await locks.ifFree(HASH, async () => void ran++)).toBe(false);
+		expect(ran).toBe(1);
+		expect(calls).toEqual([
+			{ name: await torrentLockName(HASH), options: { mode: "exclusive", ifAvailable: true } },
+			{ name: await torrentLockName(HASH), options: { mode: "exclusive", ifAvailable: true } },
+		]);
 	});
 });
 

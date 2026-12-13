@@ -1,11 +1,18 @@
-// The videos saved in this browser (decision OQ-13: every video opened is
-// saved as it is recovered, and deleted only when the user asks). Each
-// torrent has three OPFS files in `pieces/`, named after its hex info-hash:
-// the sparse data file and the verified-piece map (piece-file.ts), and a
-// record of the files opened from it (name, magnet, piece length, files),
-// so they can be listed, reopened and deleted file by file. Pieces at a
-// file's edges may be shared with the neighbouring file: deleting a file
-// keeps the ones another saved file still needs.
+// The videos kept in this browser (decision OQ-13, revised in the UX
+// round). Each torrent has three OPFS files in `pieces/`, named after its
+// hex info-hash: the sparse data file and the verified-piece map
+// (piece-file.ts), and a record of the files opened from it (name, magnet,
+// piece length, files), so they can be listed, reopened and deleted file by
+// file. Pieces at a file's edges may be shared with the neighbouring file:
+// deleting a file keeps the ones another saved file still needs.
+//
+// With "Save partial video chunks" on, a video opened is saved, even partly,
+// until the user deletes it. Off (the default), the record says the torrent
+// is `ephemeral`: OPFS is scratch space while its videos are open, it is not
+// listed, and the page discards it (discardEphemeral) when its last video
+// closes; leftovers (a killed tab) are swept at the next start
+// (sweepEphemeral). A tab with a video of the torrent open holds its Web
+// Lock (shared, torrentLockName): what another tab holds is never deleted.
 //
 // Runs in the library worker (library.worker.ts): deletes need
 // FileSystemSyncAccessHandle, which a page cannot open. Reads use getFile(),
@@ -31,6 +38,12 @@ export interface TorrentRecord {
 	/** Torrent bytes (absent in records migrated from Cache Storage). */
 	totalLength?: number;
 	files: SavedFileRecord[];
+	/**
+	 * Opened with "Save partial video chunks" off: scratch space while its
+	 * videos are open, deleted when the last one closes. Only `true` counts:
+	 * anything else reads as saved (never delete what may be kept).
+	 */
+	ephemeral?: true;
 }
 
 export interface SavedProgress {
@@ -141,7 +154,15 @@ export function parseRecord(bytes: Uint8Array | null): TorrentRecord | null {
 				f.size >= 0 &&
 				typeof f.openedAt === "number",
 		);
-		return { v: 1, name: r.name, magnet: r.magnet, pieceLength: r.pieceLength!, totalLength: r.totalLength, files };
+		return {
+			v: 1,
+			name: r.name,
+			magnet: r.magnet,
+			pieceLength: r.pieceLength!,
+			totalLength: r.totalLength,
+			files,
+			...(r.ephemeral === true ? { ephemeral: true as const } : {}),
+		};
 	} catch {
 		return null;
 	}
@@ -163,20 +184,79 @@ export async function storedPieces(root: DirHandleLike, infoHash: string): Promi
 	return new Set(bits ? bitsToPieces(bits) : []);
 }
 
-/** Record that a file of this torrent is being recovered (and when). */
+/**
+ * Record that a file of this torrent is being recovered (and when).
+ * `ephemeral`: the video is opened with "Save partial video chunks" off. The
+ * torrent then stays (or becomes) ephemeral unless it is saved already: a
+ * record without the flag, or pieces without a record (saved before files
+ * were recorded). Opened with the option on, an ephemeral torrent becomes
+ * saved. Returns what the torrent is now.
+ */
 export async function rememberFile(
 	root: DirHandleLike,
 	infoHash: string,
 	torrent: { name: string; magnet: string; pieceLength: number; totalLength: number },
 	file: Omit<SavedFileRecord, "openedAt">,
-	now = Date.now(),
-): Promise<void> {
+	opts: { now?: number; ephemeral?: boolean } = {},
+): Promise<{ ephemeral: boolean }> {
 	const dir = (await piecesDir(root, true))!;
 	const previous = await readRecord(dir, infoHash);
+	const ephemeral = opts.ephemeral === true && (previous ? previous.ephemeral === true : (await storedPieces(root, infoHash)).size === 0);
 	await writeRecord(dir, infoHash, {
 		v: 1,
 		...torrent,
-		files: [...(previous?.files.filter((f) => f.index !== file.index) ?? []), { ...file, openedAt: now }],
+		files: [...(previous?.files.filter((f) => f.index !== file.index) ?? []), { ...file, openedAt: opts.now ?? Date.now() }],
+		...(ephemeral ? { ephemeral: true as const } : {}),
+	});
+	return { ephemeral };
+}
+
+/**
+ * The part of the session memory (memory-db.ts) kept in step with the
+ * records. `isSaved` rejects when the memory can't be read: the torrent is
+ * then taken for saved (never deleted, never hidden).
+ */
+export interface SavedMarks {
+	isSaved(infoHash: string): Promise<boolean>;
+	markSaved(infoHash: string): Promise<void>;
+}
+
+/**
+ * Runs `fn` while no other tab reads and rewrites the torrent's record
+ * (an exclusive Web Lock, recordLockName; noRecordLock without Web Locks).
+ */
+export type RecordLock = <T>(infoHash: string, fn: () => Promise<T>) => Promise<T>;
+
+/** No lock: the record is read and rewritten as is (tests; browsers without Web Locks). */
+export const noRecordLock: RecordLock = (_infoHash, fn) => fn();
+
+/**
+ * A video was opened: its record (rememberFile) and the session memory. A
+ * saved torrent is marked saved there (its metadata, notes and positions
+ * stay until the user deletes it); an ephemeral one is not, so they follow
+ * the cache of torrents only looked up (M3-04). Asked for scratch space,
+ * a torrent the memory calls saved (or whose memory can't be read) stays
+ * saved. Pass `ephemeral` only where Web Locks exist (nothing else can tell
+ * a video open in another tab from a leftover). `recordLock`: the record's
+ * read and rewrite never interleave with another tab's (two tabs opening
+ * the torrent at once, one with the option on, would otherwise lose a
+ * file or the saved state).
+ */
+export async function rememberOpened(
+	root: DirHandleLike,
+	infoHash: string,
+	torrent: { name: string; magnet: string; pieceLength: number; totalLength: number },
+	file: Omit<SavedFileRecord, "openedAt">,
+	opts: { ephemeral: boolean; memory?: SavedMarks | null; now?: number; recordLock?: RecordLock },
+): Promise<{ ephemeral: boolean }> {
+	const memory = opts.memory ?? null;
+	return (opts.recordLock ?? noRecordLock)(infoHash, async () => {
+		// Saved: marked first (as before), so a record never says ephemeral for a torrent the memory calls saved.
+		if (!opts.ephemeral) await memory?.markSaved(infoHash).catch(() => {});
+		const saved = opts.ephemeral && (await (memory?.isSaved(infoHash) ?? Promise.resolve(false)).catch(() => true));
+		const result = await rememberFile(root, infoHash, torrent, file, { now: opts.now, ephemeral: opts.ephemeral && !saved });
+		if (opts.ephemeral && !result.ephemeral) await memory?.markSaved(infoHash).catch(() => {});
+		return result;
 	});
 }
 
@@ -206,6 +286,8 @@ export async function listSaved(root: DirHandleLike): Promise<SavedLibrary> {
 			if (stored.size > 0) library.unnamed.push({ infoHash, pieces: stored.size });
 			continue;
 		}
+		// Scratch space of a video open (or of a tab killed): not saved.
+		if (record.ephemeral) continue;
 		for (const file of record.files) {
 			const progress = fileProgress(file, record.pieceLength, stored);
 			if (progress.savedBytes === 0) continue;
@@ -222,6 +304,7 @@ export async function savedProgress(root: DirHandleLike, infoHash: string): Prom
 	const dir = await piecesDir(root, false);
 	if (!dir) return progress;
 	const [record, stored] = await Promise.all([readRecord(dir, infoHash), storedPieces(root, infoHash)]);
+	if (record?.ephemeral) return progress;
 	for (const file of record?.files ?? []) {
 		const p = fileProgress(file, record!.pieceLength, stored);
 		if (p.savedBytes > 0) progress.set(file.index, p);
@@ -270,13 +353,20 @@ async function removeIfPresent(dir: DirHandleLike, name: string): Promise<void> 
 	}
 }
 
-/** Remove a torrent's files. The data file goes first: if it's in use, nothing is removed. */
+/**
+ * Remove a torrent's files. The map goes first: a data file without its map
+ * is harmless (nothing in it reads as verified), a map left over a data file
+ * removed (and later created again, empty) would call zero bytes verified.
+ * The engine worker opens and closes the two together, so when they're in
+ * use the map is refused and nothing is removed. The record goes last: what
+ * an interrupted delete leaves is still found by it.
+ */
 export async function deleteSavedTorrent(root: DirHandleLike, infoHash: string): Promise<void> {
 	const dir = await piecesDir(root, false);
 	if (!dir) return;
 	const names = storeNames(infoHash);
-	await removeIfPresent(dir, names.data);
 	await removeIfPresent(dir, names.map);
+	await removeIfPresent(dir, names.data);
 	await removeIfPresent(dir, names.record);
 }
 
@@ -304,10 +394,11 @@ export async function deleteSavedFile(root: DirHandleLike, infoHash: string, ind
 	let data: SyncFile | undefined;
 	let map: SyncFile | undefined;
 	try {
-		data = await dataHandle.createSyncAccessHandle();
+		// The map first, as the engine worker does (opfs-store.ts).
 		map = await mapHandle.createSyncAccessHandle();
+		data = await dataHandle.createSyncAccessHandle();
 	} catch (e) {
-		data?.close();
+		map?.close();
 		throw toStoreError(e);
 	}
 	const pieceCount = Math.max(Math.ceil((record.totalLength ?? 0) / record.pieceLength), map.getSize() * 8, 1);
@@ -328,13 +419,18 @@ export async function deleteSavedFile(root: DirHandleLike, infoHash: string, ind
 	return false;
 }
 
-/** Everything saved: the pieces directory (and Cache Storage left by older versions). */
+/**
+ * Everything saved: the pieces directory (and Cache Storage left by older
+ * versions). Ephemeral torrents aren't saved: they go when their videos
+ * close, or at the next start (another tab may have them open).
+ */
 export async function deleteAllSaved(root: DirHandleLike, legacy?: CacheStorage): Promise<void> {
 	const dir = await piecesDir(root, false);
 	let busy: StoreError | undefined;
 	if (dir) {
 		for (const infoHash of await torrents(dir)) {
 			try {
+				if ((await readRecord(dir, infoHash).catch(() => null))?.ephemeral) continue;
 				await deleteSavedTorrent(root, infoHash);
 			} catch (e) {
 				busy = toStoreError(e);
@@ -343,6 +439,164 @@ export async function deleteAllSaved(root: DirHandleLike, legacy?: CacheStorage)
 	}
 	if (legacy) for (const name of (await legacy.keys()).filter((n) => n.startsWith(LEGACY_PREFIX))) await legacy.delete(name);
 	if (busy) throw busy;
+}
+
+// --- ephemeral torrents (OQ-13 revised) ---------------------------------------
+
+/** Prefix of a torrent's Web Lock name. */
+export const LOCK_PREFIX = "mw-torrent-";
+
+/**
+ * The name of a torrent's Web Lock: a tab holds it (shared) while a video
+ * of the torrent is open. Derived from the info-hash without showing it
+ * (lock names are listed by `navigator.locks.query()` and DevTools).
+ */
+export async function torrentLockName(infoHash: string): Promise<string> {
+	storeNames(infoHash);
+	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`magnet-stream:${infoHash}`)));
+	return LOCK_PREFIX + Array.from(digest.subarray(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The name of the lock that serialises a torrent's record across tabs (exclusive, held for a read and rewrite). */
+export async function recordLockName(infoHash: string): Promise<string> {
+	return `${await torrentLockName(infoHash)}-record`;
+}
+
+/** RecordLock over the Web Locks API. */
+export function webRecordLock(manager: Pick<LockManager, "request">): RecordLock {
+	return async <T>(infoHash: string, fn: () => Promise<T>): Promise<T> => {
+		const name = await recordLockName(infoHash);
+		return (await manager.request(name, { mode: "exclusive" }, fn)) as T;
+	};
+}
+
+/** Whether a torrent is open in some tab (Web Locks in the browser; a fake in tests). */
+export interface TorrentLocks {
+	/**
+	 * Run `fn` holding the torrent's lock exclusively if nobody holds it, and
+	 * return true; return false, without running `fn`, when it is held (a
+	 * video of it is open somewhere).
+	 */
+	ifFree(infoHash: string, fn: () => Promise<void>): Promise<boolean>;
+}
+
+/** TorrentLocks over the Web Locks API (`navigator.locks`, page or worker). */
+export function webTorrentLocks(manager: Pick<LockManager, "request">): TorrentLocks {
+	return {
+		async ifFree(infoHash, fn) {
+			const name = await torrentLockName(infoHash);
+			return manager.request(name, { mode: "exclusive", ifAvailable: true }, async (lock) => {
+				if (!lock) return false;
+				await fn();
+				return true;
+			});
+		},
+	};
+}
+
+/**
+ * What a discard did: `deleted`; `saved` (not ephemeral, or saved in the
+ * session memory: kept); `held` (open in a tab: kept); `busy` (the engine
+ * worker still has the files open: kept, the next start tries again);
+ * `absent` (nothing there).
+ */
+export type DiscardResult = "deleted" | "saved" | "held" | "busy" | "absent";
+
+export interface DiscardOptions {
+	/** Absent (no Web Locks): nothing can be known to be closed everywhere, so nothing is deleted. */
+	locks?: TorrentLocks;
+	/** The session memory says a video of the torrent is saved, or can't be read: never delete it then. */
+	isSaved?: (infoHash: string) => Promise<boolean>;
+	/** The record is read and changed while no other tab does (see RecordLock). */
+	recordLock?: RecordLock;
+	/** Waits (ms) before trying again while the files are in use, or the lock is held. */
+	retries?: readonly number[];
+	/**
+	 * A held lock ends it at once (the sweep: another tab has the video open).
+	 * Otherwise it is tried again: the page closing the video may not have
+	 * let go of its own lock yet (it is leaving: pagehide).
+	 */
+	heldIsFinal?: boolean;
+	sleep?: (ms: number) => Promise<void>;
+}
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Delete an ephemeral torrent's files, its last video closed. Only while no
+ * tab holds its lock, and only if its record still says ephemeral and the
+ * session memory doesn't say saved (a record that says ephemeral although
+ * the memory says saved is corrected). A torrent without a record (saved
+ * before files were recorded) is never deleted here. The data file goes
+ * first: refused because the engine worker still has it open, nothing is
+ * removed and it is tried again after each of `retries`.
+ */
+export async function discardEphemeral(root: DirHandleLike, infoHash: string, opts: DiscardOptions = {}): Promise<DiscardResult> {
+	storeNames(infoHash);
+	const delays = opts.retries ?? [];
+	for (let attempt = 0; ; attempt++) {
+		const result = await discardOnce(root, infoHash, opts);
+		if (result === "deleted" || result === "saved" || result === "absent") return result;
+		if ((result === "held" && (opts.heldIsFinal || !opts.locks)) || attempt >= delays.length) return result;
+		await (opts.sleep ?? pause)(delays[attempt]);
+	}
+}
+
+async function discardOnce(root: DirHandleLike, infoHash: string, opts: DiscardOptions): Promise<DiscardResult> {
+	const dir = await piecesDir(root, false);
+	if (!dir || !(await torrents(dir)).has(infoHash)) return "absent";
+	if (!opts.locks) return "held";
+	let result: DiscardResult = "held";
+	await opts.locks.ifFree(infoHash, () =>
+		(opts.recordLock ?? noRecordLock)(infoHash, async () => {
+			const record = await readRecord(dir, infoHash);
+			if (!record?.ephemeral) {
+				result = "saved";
+				return;
+			}
+			// Memory that can't be read counts as saved: never delete what may be kept.
+			const memory = await (opts.isSaved?.(infoHash) ?? Promise.resolve(false)).then(
+				(saved) => (saved ? "saved" : "not saved"),
+				() => "unreadable",
+			);
+			if (memory === "saved") {
+				const saved: TorrentRecord = { ...record };
+				delete saved.ephemeral;
+				await writeRecord(dir, infoHash, saved).catch(() => {});
+			}
+			if (memory !== "not saved") {
+				result = "saved";
+				return;
+			}
+			try {
+				await deleteSavedTorrent(root, infoHash);
+				result = "deleted";
+			} catch (e) {
+				if (toStoreError(e).code !== "busy") throw e;
+				result = "busy";
+			}
+		}),
+	);
+	return result;
+}
+
+/**
+ * At start: discard the ephemeral torrents no tab holds (left by a killed
+ * tab, a crash, a page that went away before its delete finished). Held
+ * ones are open in another tab and stay. Returns how many went and how
+ * many stayed.
+ */
+export async function sweepEphemeral(root: DirHandleLike, opts: DiscardOptions = {}): Promise<{ deleted: number; kept: number }> {
+	const out = { deleted: 0, kept: 0 };
+	const dir = await piecesDir(root, false);
+	if (!dir) return out;
+	for (const infoHash of await torrents(dir)) {
+		if (!(await readRecord(dir, infoHash).catch(() => null))?.ephemeral) continue;
+		const result = await discardEphemeral(root, infoHash, { ...opts, heldIsFinal: true }).catch(() => "busy" as const);
+		if (result === "deleted") out.deleted++;
+		else if (result !== "absent") out.kept++;
+	}
+	return out;
 }
 
 // --- helpers on piece ranges ---------------------------------------------------

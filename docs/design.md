@@ -1,0 +1,410 @@
+# UI design
+
+The reference for every screen of `apps/web`. Each task of the UX round
+(`implementation-plan.json`, milestones U1…U5) follows this document, and
+U5 audits the whole app against it (`docs/design-audit.md`). If a task and
+this document disagree on layout, ask the human. Don't pick one.
+
+Most of what the app looks like today is right: a neutral shadcn-svelte
+theme, one content width, a prompt-like home, a dark video frame. This
+document writes those choices down as rules, fills the gaps the new
+features open, and lists the inconsistencies found so far.
+
+## 1. Principles
+
+1. **Minimal.** One primary action per screen. Secondary actions are
+   outline or ghost buttons. Anything rare goes in a menu.
+2. **Basic components.** Build from the primitives in §4 only. A new
+   look needs a new primitive or variant here first, never a one-off
+   class string.
+3. **Similar things look the same.** A list row, an icon button, a status
+   line or a badge looks identical on every screen it appears on (§4.3).
+4. **No layout shift.** Text that updates (rates, percentages, counts,
+   times) never moves its neighbours:
+   - numbers use `tabular-nums` with a fixed number of decimals
+   - lines are always rendered: a placeholder (`—`) stands in for a value that isn't known yet
+   - live text refreshes at most about once a second
+5. **Colour is for status only.** The UI is neutral (grey scale tokens).
+   Hue appears only for meaning: destructive red, the speed tag scale, the
+   piece map palette. There are no decorative accents.
+6. **Honest and quiet.** Progress and problems are shown in place, as one
+   line or a tag. There are no alert boxes, modals or toasts for states
+   that fix themselves.
+
+## 2. Reference viewports
+
+| name | size | Tailwind range |
+|---|---|---|
+| Mobile (iPhone SE) | 375 × 667 CSS px, touch | below `sm` (< 640 px) |
+| Desktop | 1920 × 1080, mouse | `md` and up; content capped at `max-w-5xl` |
+
+- Every screen must work at both sizes in light and dark: no horizontal
+  scroll, nothing clipped, nothing overlapping.
+- `sm` (640 px) is the only breakpoint for layout changes such as label
+  to icon, or row to column. `md` only adds vertical room, as in the
+  `md:mt-6` under the top bar.
+- The page width is `PAGE_WIDTH` from `page-shell.svelte`
+  (`mx-auto w-full max-w-5xl px-4`). Narrow content (the home prompt,
+  progress text) uses `max-w-2xl` or `max-w-3xl`, centred.
+- The video is full content width, `aspect-video`. In fullscreen it fills
+  the screen.
+
+## 3. Tokens
+
+- **Colours:** the existing oklch variables in `src/styles/global.css`
+  (`--background`, `--foreground`, `--muted`, `--muted-foreground`,
+  `--border`, `--primary`, `--destructive`, …) for light and dark. Raw
+  Tailwind colours (`amber-500`, `red-400`, …) are not used outside the
+  player frame.
+- **Status scale** (new, used only by the speed tag, §5.4): a hue
+  interpolated in oklch:
+  - red `oklch(0.63 0.2 25)` at ratio ≤ 0.8
+  - yellow `oklch(0.8 0.16 85)` at ratio 1.0
+  - green `oklch(0.7 0.17 150)` at ratio ≥ 1.5
+
+  The tag shows it as a tinted background (about 15 % alpha) and a
+  coloured dot. The text stays `--foreground`, for contrast in both
+  themes.
+- **Player frame:** always dark, whatever the theme: black background,
+  white text at 100 / 80 / 60 % opacity. Menus opened from the player use
+  the `dark` class, as they already do.
+- **Radius:** `--radius` (0.625 rem). Buttons and inputs use `rounded-md`,
+  lists and cards `rounded-md`, the home prompt `rounded-2xl`, pills
+  `rounded-full`.
+- **Type scale:** four sizes and two weights:
+
+  | use | class |
+  |---|---|
+  | Home headline only | `text-2xl sm:text-3xl font-medium` |
+  | Page title | `text-lg font-medium` |
+  | Body, list names, buttons | `text-sm` (`font-medium` for names) |
+  | Secondary lines, badges, hints | `text-xs text-muted-foreground` |
+
+  The large "% recovered" number (`text-2xl font-semibold`) is the one
+  exception, and it is listed here.
+- **Spacing:** a 4 px grid. Between page sections `gap-5`, inside a group
+  `gap-2`, inside a row `gap-1` or `gap-2`.
+- **Icons:** lucide. `size-4` in buttons, rows and menus. `size-5` in the
+  player controls. `size-3` inside badges.
+
+## 4. Component hierarchy
+
+### 4.1 Primitives (`src/lib/components/ui/`)
+
+| primitive | variants in use | rule |
+|---|---|---|
+| `Button` | `default` (the primary action, one per screen), `outline` (top bar, secondary actions), `ghost` (row actions, inline actions), `destructive` (the confirm step of a delete only) | Sizes: `sm` with a label, `icon-sm` icon-only. Nothing else outside the player. On mobile a labelled button may become `icon-sm` (`max-sm:` label `sr-only`). It keeps an `aria-label`. |
+| `Input` / `Textarea` | default | Search and filter fields use `Input` with a leading search icon. |
+| `Switch` (new) | default | Every on/off preference or filter: preferences menu, "Complete only". There are no bare checkboxes. |
+| `Slider` (new) | default | The playback speed and volume. |
+| `Tabs` (new) | default (underline or segmented, one style app-wide) | Saved / History. |
+| `Badge` (new) | `secondary` (Saved ✓), `outline` dashed (Partial · NN %), `status` (speed tag) | Replaces the hand-rolled spans of `saved-badge.svelte`. |
+| `DropdownMenu` | default; checkbox, radio and switch items | Every menu: theme, diagnostics, preferences, audio, subtitles, player settings. |
+| `Tooltip` (new) | default | Disabled controls explain why (the download button). Detail on the speed tag. It is never the only place where information lives on mobile: a tap opens the tooltip there. |
+| `Dialog` | one style: border, `rounded-lg`, header with title, subtitle and close `ghost icon-sm` | "Other videos". Use bits-ui `Dialog` or the native `<dialog>` with this exact anatomy, not both. |
+
+### 4.2 Composites (`src/lib/components/`)
+
+| composite | used by | anatomy |
+|---|---|---|
+| `PageShell` (TopBar) | every page | Left: navigation (Home `outline icon-sm`, or Back `outline sm` with label) and page actions. Right: page-level tools, then the theme toggle. Height 32 px. |
+| `ListRow` (new) | Saved, History, file tree, "Other videos" | One clickable area (`hover:bg-accent rounded-md px-2 py-1.5`): line 1 is the name (`text-sm font-medium`, `FileName` truncation) with an optional badge right-aligned; line 2 is the meta (`text-xs text-muted-foreground tabular-nums`). Trailing actions are `ghost icon-sm`, vertically centred, in a fixed-width slot so rows align. The list is `divide-y rounded-md border`. |
+| `ConfirmDelete` (new, out of `saved-step`) | Saved row, "Delete all", History row, "Clear history" | Trash `ghost icon-sm`, then on click a `destructive sm` "Delete" for 4 s, then a spinner while working. Same timings everywhere. |
+| `StatusLine` | lookup progress, errors, player status | One line of `text-xs` or `text-sm`: muted for progress, `text-destructive` for errors, with an optional spinner `size-4` on the left. Inside the player frame: white 80 %. |
+| `EmptyState` | Saved, History, no search match | One muted `text-sm` sentence, left-aligned, plus an action only if one helps. |
+| `SpeedTag` (new) | player page | §5.4. |
+| `PlayerControls` | player | §6. |
+| `PreferencesMenu` (new) | home | §5.1. |
+| `PlaybackSpeedPanel` (new) | player settings | §6.2. |
+
+### 4.3 Consistency rules
+
+- One component per kind of thing. A row of a list is a `ListRow`, a
+  yes/no is a `Switch`, a status word is a `Badge`.
+- **Top bars:**
+  - every navigation button sits on the left: Home `outline icon-sm`, Back `outline sm` with label
+  - page tools sit on the right
+  - labelled top-bar buttons collapse to icons on mobile, the same way everywhere
+- **Titles:** pages without a player (Library, file select) have a
+  left-aligned `text-lg` title. The player page centres the file name over
+  the video. Home has the headline.
+- **Destructive actions** always use `ConfirmDelete`.
+- **Loading** always uses `LoaderCircle animate-spin size-4` plus a
+  muted word ending in "…".
+
+## 5. Screens
+
+### 5.1 Home
+
+```
+Mobile (375)                         Desktop (1920, content max 1024)
++-------------------------------+    +----------------------------------------------+
+|[Library] [Diag]          [o]  |    |[Library] [Diagnostics]                   [o] |
+|                               |    |                                              |
+|   * What do you want to       |    |        * What do you want to watch?          |
+|     watch?                    |    |  +----------------------------------------+  |
+| +---------------------------+ |    |  | Paste a magnet link, or drop a .torrent|  |
+| | Paste a magnet link...    | |    |  | Enter to search      [.torrent]  (^)   |  |
+| | Enter to search [^] (^)   | |    |  +----------------------------------------+  |
+| +---------------------------+ |    |  [Preferences v]                             |
+| [Preferences v]               |    |                                              |
++-------------------------------+    +----------------------------------------------+
+```
+
+- **Top bar:**
+  - "Library" (`outline sm`, icon plus label; icon only on mobile), then Diagnostics.
+  - The theme toggle sits on the right.
+  - The "Share with peers" toggle is gone from the top bar.
+- **Preferences:** a `ghost sm` button with a settings icon, the label
+  "Preferences" and a chevron. It sits directly under the prompt,
+  left-aligned with it. It opens a `DropdownMenu` (`align="start"`,
+  `w-80`, full width minus the margins on mobile) with three switch rows:
+
+  | row | sub-line (text-xs muted) | default |
+  |---|---|---|
+  | Share with peers | Upload pieces you have to peers that send you pieces. | off |
+  | Save partial video chunks | Keep what you watched on this device to resume later. Off: deleted when you close the video. | off |
+  | Incognito | Don't add what you open to History. | off |
+
+  Each row is a whole clickable area, with the label on the left, the
+  `Switch` on the right and the sub-line under the label. The menu stays
+  open while switches are toggled. Changes save at once; there is no
+  "Save" button.
+- Lookup progress and errors stay where they are: the status line inside
+  the prompt, and the error with Retry under it. The error sits under the
+  Preferences button so the button doesn't jump.
+
+### 5.2 Library (`?library=saved|history`)
+
+```
+Mobile                                 Desktop
++-------------------------------+      +--------------------------------------------+
+|[<- Back]                 [o]  |      |[<- Back]                               [o] |
+| Library                       |      | Library                                    |
+| [ Saved | History ]           |      | [ Saved | History ]                        |
+| 3 videos . 4.2 GB . 1 partial |      | 3 videos . 4.2 GB . 1 partial              |
+| (o) Complete only  [Delete..] |      |          (o) Complete only   [x Delete all]|
+|+-----------------------------+|      |+------------------------------------------+|
+||Name.mkv     [Saved]  [v] [x] ||      || Name.mkv            [Saved]     [v] [x]  ||
+||Show / S1 . 1.4 GB           ||      || Show / S1 . 1.4 GB                       ||
+|+-----------------------------+|      |+------------------------------------------+|
++-------------------------------+      +--------------------------------------------+
+```
+
+- Title "Library", then `Tabs`, then a toolbar row, then the list.
+- **Saved toolbar:**
+  - on the left, the summary (`text-xs muted`)
+  - on the right, the "Complete only" `Switch` with its label, then "Delete all" (`ConfirmDelete`)
+  - on mobile the toolbar wraps onto two lines: the summary, then the controls
+- **History toolbar:**
+  - a search `Input` (full width on mobile, `max-w-sm` on desktop), then "Clear history" (`ConfirmDelete`)
+  - each row: the torrent name; the meta line reads "opened 2 h ago · last: file name" (or the info-hash prefix when there is no name)
+  - row actions: remove (`ConfirmDelete`)
+  - a click on the row opens the magnet
+- **Empty states:**
+  - Saved: "Nothing saved yet. Turn on 'Save partial video chunks' in Preferences to keep what you watch."
+  - History: "Nothing here yet." In incognito it adds: "Incognito is on: nothing is being added."
+  - No match: "No match for '…'."
+- Switching tab replaces the URL (`replaceState`). It does not add a
+  history entry.
+
+### 5.3 File select
+
+- The top bar holds Home only.
+- The left-aligned `text-lg` title is the torrent name, with the subtitle
+  "N videos · pick one".
+- Below it, the file tree, made of `ListRow`s with the folder rows' tree
+  lines. The filter `Input` appears from 8 videos up, as today.
+
+### 5.4 Player page
+
+```
+Mobile                                  Desktop
++-------------------------------+       +----------------------------------------------+
+|[H] [= 12]                [o]  |       |[H] [= Other videos 12]                   [o] |
+|   Show / Season 1             |       |                 Show / Season 1              |
+|   Episode 01.mkv              |       |                 Episode 01.mkv               |
+|   1.4 GB . 702 pieces of 2 MB |       |         1.4 GB . 702 pieces of 2 MB          |
+|+-----------------------------+|       |+--------------------------------------------+|
+||           VIDEO             ||       ||                  VIDEO                     ||
+||> 0:12/45:00    [C][v][*][F] ||       ||> << >> vol- 0:12/45:00 [C][v][S][A][*][F]  ||
+|+-----------------------------+|       |+--------------------------------------------+|
+|  42.3 % recovered             |       |     42.3 % recovered   (* 2.1 MB/s . 1.4x)   |
+|      (* 2.1 MB/s)             |       |   296 / 702 pieces . 0.6 GB of 1.4 GB . ETA  |
+|  296 / 702 . 0.6 of 1.4 GB    |       |   Playable from the start: 210 MB (14.6 %)   |
+|  Playable from start: ...     |       |  [piece map]                                 |
+|  [piece map]                  |       |  legend . peers . details                    |
+|  legend . peers . details     |       |                                              |
++-------------------------------+       +----------------------------------------------+
+Controls: C cast, v download, S subtitles, A audio, * settings, F fullscreen.
+```
+
+- **Top bar:**
+  - left: Home and "Other videos" (the count only on mobile)
+  - right: the theme toggle only
+  - the search button is gone, and so is the top-bar download: download lives in the player (§6)
+- **Title block:** centred, as today. Folders in `text-sm muted`, the file
+  name in `text-lg font-medium`, the size line in `text-sm muted`. It is
+  always three lines, with `—` until the piece count is known.
+- **Progress block** (`max-w-3xl`, centred, fixed height):
+  1. "NN.N % recovered" (the percent always has one decimal), with the
+     **speed tag** on the same line to the right. On mobile the line
+     wraps under the percent, still centred.
+  2. "verified / total pieces · X of Y · ETA m:ss". Every field is always
+     present. While complete it reads "· complete". The rate is not in
+     this line: it is in the tag.
+  3. "Playable from the start: X (N.N %)".
+  4. The piece map, then the legend.
+  5. The details lines (peers, playback window, requests), each always
+     rendered. Errors (storage, swarm) take the last line in
+     `text-destructive` and replace no other line.
+- **Speed tag:** a `Badge` `status` pill with a coloured dot.
+
+  | state | text |
+  |---|---|
+  | Measuring | "Measuring…" (neutral) |
+  | rate | "2.1 MB/s", plus "· 1.4×" (the ratio) on desktop |
+  | Complete | "Complete" (green) |
+
+  - It has a fixed minimum width, so changes in the number don't move it.
+  - The tooltip (tap on mobile) shows the rate, the rate needed at the
+    current speed, and the relay server status ("asking the relay server
+    to join…", "relay joined · N peers").
+- Nothing else on the page shows "slower than the video". The tag's colour
+  is the signal.
+
+### 5.5 Dialogs and menus
+
+- **"Other videos":** one dialog, header (title, torrent name, close),
+  then a scrolling file tree with a sticky filter. Width
+  `min(42rem, 100vw - 2rem)`, height at most `85dvh`.
+- **Menus:** item height and padding from the `DropdownMenu` defaults. A
+  label (`DropdownMenu.Label`) heads a group. Switch rows and radio rows
+  don't mix in one group.
+
+## 6. Player controls
+
+The control bar sits over a gradient at the bottom of the frame, with the
+seek bar above it, as today. Controls are 36 × 36 px (`.control`) and
+44 × 44 px on touch (`pointer: coarse`), with `size-5` icons. They are
+ordered left to right:
+
+| control | desktop | mobile (< 640 px) |
+|---|---|---|
+| Play / pause | ✓ | ✓ |
+| Back / forward 10 s | ✓ | — (double-tap sides is not planned; use the seek bar) |
+| Mute + volume slider | ✓ | — (device volume) |
+| Time "0:12 / 45:00" | ✓ | ✓ (`tabular-nums`) |
+| *spacer* | | |
+| Cast | ✓ when available | ✓ when available |
+| Download | ✓ (disabled until complete) | ✓ (disabled until complete) |
+| Subtitles | ✓ when tracks exist | in ⚙ menu |
+| Audio track | ✓ when > 1 | in ⚙ menu |
+| Settings ⚙ (speed, plus subtitles and audio on mobile) | ✓ | ✓ |
+| Fullscreen | ✓ | ✓ |
+
+- **Download:**
+  - The icon button is always shown.
+  - Until the file is complete it is disabled (50 % opacity). Its tooltip
+    reads "Available when fully downloaded · NN %", and it is reachable by
+    keyboard (`aria-disabled`, not `disabled`), so the tooltip can show.
+  - While saving, a spinner replaces the icon. A failed save shows the icon
+    in red with the error in the tooltip.
+- **Cast:** see §6.3.
+
+### 6.1 Settings menu (⚙)
+
+It is a `DropdownMenu` inside the frame (`portalProps={{ to: frame }}`,
+`dark`). The first level is a list of rows with label and value:
+"Speed · 1.25×", plus "Subtitles · English" and "Audio · Track 2" on
+mobile. A row opens its panel in the same menu (a sub-menu on desktop, the
+panel replacing the list on mobile, with a back row).
+
+### 6.2 Playback speed panel
+
+```
++----------------------------------+
+| < Speed                  1.35x   |
+| [-] -------o---------------- [+] |   slider 1-3, step 0.05
+| [1] [1.25] [1.5] [2] [3]         |   presets: toggle-group, current highlighted
++----------------------------------+
+```
+
+- The value is shown with two decimals, trailing zeros trimmed (`1×`,
+  `1.25×`, `1.35×`).
+- − and + are `ghost icon-sm` buttons, a 0.05 step each, disabled at the
+  ends. Presets highlight only on an exact match.
+- Keyboard: arrows on the slider. Shift+> and Shift+< anywhere in the
+  player step by 0.25.
+
+### 6.3 Cast
+
+The Cast design is final after the U4 gate (UX-Q1), but this much holds
+for either path:
+
+- The cast icon appears only when a device is available and the format
+  can be cast. It never shows as a dead button.
+- **While connecting:**
+  - the icon pulses
+  - the status line in the frame reads "Connecting to <device>…"
+  - "Cancel" is in the cast menu
+- **While casting:**
+  - the frame shows a dark still with "Playing on <device>" centred
+  - the controls drive the remote; the speed tag and progress block go on
+    as before
+- **On failure:**
+  - one status line in the frame, for example "Lost the connection to the Chromecast: playing here", for 5 s
+  - local playback continues from the same position
+  - there is no modal
+
+## 7. States, accessibility, motion
+
+- **Loading:** a spinner plus a word, in place: never a full-page overlay
+  outside the player.
+- **Empty:** an `EmptyState` (§4.2).
+- **Errors:** a `StatusLine` in `text-destructive` where the action
+  happened, with Retry when one exists.
+- **Focus:**
+  - focus rings come from the primitives (`ring-3 ring-ring/50`)
+  - inside the player, a 2 px white outline
+  - every icon-only control has an `aria-label`; disabled ones explain why in a tooltip
+- **Touch targets:** at least 44 × 44 px on mobile, for top-bar buttons
+  too. This can come from the hit area (padding or `::after`) while the
+  visual size stays 32 px.
+- **Motion:** transitions under 200 ms, colour and opacity only. Spinners
+  only while work is happening. `prefers-reduced-motion` turns off the
+  pulse animations.
+- **Text overflow:** file and torrent names go through `FileName`
+  (wrapping at separators, never clipped silently). Numbers never wrap
+  inside a value.
+
+## 8. Known inconsistencies (input for the U5 audit)
+
+Found while writing this document. Each one breaks a rule above:
+
+1. `saved-badge.svelte` hand-rolls two badges with different line heights
+   (`leading-5` vs `leading-[18px]`) instead of `Badge` (§4.1).
+2. Rows: `saved-step.svelte` and `file-tree.svelte` build list rows
+   separately, with different paddings and action alignment (§4.2
+   `ListRow`).
+3. The player's own controls use a custom `.control` class and native
+   `<input type=range>`, while the rest of the app uses `Button` and will
+   use `Slider` (§4.1). Keep the player look, but derive it from one
+   variant.
+4. Status colours inside the player use raw Tailwind colours
+   (`text-amber-300`, `text-red-400`) and the page uses an
+   `amber-500/40` alert box (§1.5, §3). The alert goes in U3-03.
+5. Top bars mix `outline icon-sm` Home with `outline sm` labelled buttons
+   that collapse differently on mobile (`max-sm:w-8` hacks vs `sr-only`)
+   (§4.3).
+6. The share toggle is a bordered `<label>` with a native checkbox, unlike
+   any other control (§4.1 `Switch`). It moves in U2-01.
+7. The "Other videos" picker is a hand-built `<dialog>`. It must keep the
+   dialog anatomy of §4.1.
+8. Titles: the Saved page uses a left `text-lg` h1, while file select
+   uses a centred one (§4.3: left on non-player pages).
+9. The progress block adds and removes lines (ETA, resting and banned
+   peers, the playback window, "not saved"), so the page jumps (§1.4).
+   This is fixed in U3-02.
+10. Top-bar buttons are 32 px tall: below the 44 px touch target on mobile
+    (§7).

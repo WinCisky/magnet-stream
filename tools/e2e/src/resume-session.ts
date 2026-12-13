@@ -1,7 +1,17 @@
 // Session memory in the browser (M3-04): a reload halfway through a
 // download resumes from what IndexedDB kept, with no `/peers` request and
 // no metadata fetch (BEP 9), and the download completes; a magnet only
-// looked up before lists its files again from the cache within 1 s.
+// looked up before lists its files again from the cache within 1 s. Those
+// run with "Save partial video chunks" on (OQ-13 revised: the pieces are
+// kept), set before the first page loads.
+//
+// Then, in another browser context with the option off (the default):
+// the torrent is ephemeral (recorded so in OPFS, not marked saved in the
+// session memory); switching to another file of it keeps its pieces; a
+// second tab's start sweep removes a killed tab's leftover but spares the
+// torrent the first tab has open; once that tab is killed, the next start
+// sweeps its pieces too; and a video watched and closed leaves nothing in
+// OPFS nor in the Saved list.
 //
 //   chromium (system or CHROMIUM_PATH) + fake peers + /peers stub + wrangler dev + the site's production build
 //
@@ -14,6 +24,7 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { closedPort, freePort, startPeersStub } from "@magnet-stream/harness";
+import { pieceStore, plantLeftover, sweepResult } from "./opfs-probe.ts";
 import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
 const FILE_BYTES = 64 * 1024 * 1024;
@@ -67,6 +78,8 @@ async function main(): Promise<void> {
 			const url = new URL(req.url());
 			if (url.pathname === "/peers" && url.searchParams.has("ih")) peersRequests.push(url.searchParams.get("ih")!);
 		});
+		// "Save partial video chunks" on (the Preferences menu's key): the resume needs the pieces kept.
+		await page.addInitScript(() => globalThis.localStorage.setItem("mw-save-pieces", "on"));
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
 
 		// 1. Open the film, recover part of it.
@@ -116,15 +129,76 @@ async function main(): Promise<void> {
 
 		// 4. Deleting the film deletes what was kept about it.
 		await page.getByRole("button", { name: "Home" }).click();
-		await page.getByRole("button", { name: "Saved" }).click();
+		await page.getByRole("button", { name: "Library" }).click();
 		await page.getByRole("button", { name: "Delete film.mkv" }).click();
+		// The confirm button ignores a click within 400 ms of appearing (ConfirmDelete: no double-click delete).
+		await page.waitForTimeout(500);
 		await page.getByRole("button", { name: "Delete", exact: true }).click();
 		await page.getByText("Nothing saved yet").waitFor({ timeout: 15_000 });
 		const gone = await memory(page, film.infoHashHex);
 		check(!gone.info && !gone.saved && gone.notes === 0, `records left after the delete: ${JSON.stringify(gone)}`);
+
+		// 5. "Save partial video chunks" off (the default): another context (its own storage), two tabs.
+		const ih = show.infoHashHex;
+		const EP1 = Array.from({ length: 16 }, (_, i) => i);
+		const EP2 = Array.from({ length: 16 }, (_, i) => 16 + i);
+		const has = (pieces: number[], want: number[]) => want.every((p) => pieces.includes(p));
+		const context = await browser.newContext();
+		const tabA = await context.newPage();
+		await tabA.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await paste(tabA, magnet(ih, "show"));
+		await tabA.getByRole("button", { name: /ep1\.mkv/ }).first().click({ timeout: 60_000 });
+		await tabA.getByText("complete", { exact: false }).waitFor({ timeout: 180_000 });
+		const opened = await pieceStore(tabA, ih);
+		check(opened.ephemeral && has(opened.pieces, EP1), `ep1 open: ephemeral ${opened.ephemeral}, pieces ${opened.pieces.length}`);
+		check(!(await memory(tabA, ih)).saved, "a torrent opened with saving off is marked saved");
+		// Another file of it ("Other videos"): ep1's pieces aren't deleted in between.
+		await tabA.getByRole("button", { name: /Other videos/ }).click();
+		await tabA.getByRole("dialog", { name: "Choose another video" }).getByRole("button", { name: /ep2\.mkv/ }).click();
+		await waitUntil(async () => new URL(tabA.url()).searchParams.get("file") === "1", 10_000, "ep2 never opened");
+		await waitUntil(async () => has((await pieceStore(tabA, ih)).pieces, EP2), 180_000, "ep2 never recovered");
+		await tabA.waitForTimeout(1_000);
+		const switched = await pieceStore(tabA, ih);
+		check(switched.ephemeral && has(switched.pieces, [...EP1, ...EP2]), `after switching to ep2: ${switched.pieces.length} pieces (ep1's kept: ${has(switched.pieces, EP1)})`);
+		// A killed tab's leftover (planted), then a second tab: its start sweep removes that one, not the open one.
+		const LEFT = "f".repeat(40);
+		await plantLeftover(tabA, LEFT);
+		check((await pieceStore(tabA, LEFT)).names.length === 3, "the leftover wasn't planted");
+		const tabB = await context.newPage();
+		await tabB.goto(PAGE, { waitUntil: "domcontentloaded" });
+		// The sweep is over: it deleted the leftover and left the torrent tab A holds.
+		const sweptB = await sweepResult(tabB);
+		check(sweptB.deleted === 1 && sweptB.kept === 1, `the second tab's start sweep: ${JSON.stringify(sweptB)}`);
+		check((await pieceStore(tabB, LEFT)).names.length === 0, "the start sweep left a killed tab's pieces");
+		check(has((await pieceStore(tabB, ih)).pieces, [...EP1, ...EP2]), "the start sweep deleted the torrent another tab has open");
+		await tabB.close();
+		// The tab is killed (no pagehide): its pieces stay, and the next start sweeps them.
+		const crashed = new Promise((resolve) => tabA.once("crash", resolve));
+		const cdp = await context.newCDPSession(tabA);
+		void cdp.send("Page.crash").catch(() => {});
+		await Promise.race([crashed, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+		const tabC = await context.newPage();
+		// A file of the site that isn't the app (no sweep): the killed tab's pieces are there.
+		await tabC.goto(`${PAGE}favicon.svg`, { waitUntil: "domcontentloaded" });
+		check(has((await pieceStore(tabC, ih)).pieces, EP1), "the killed tab's pieces were gone before the next start");
+		await tabC.goto(PAGE, { waitUntil: "domcontentloaded" });
+		const sweptC = await sweepResult(tabC);
+		check(sweptC.deleted === 1 && sweptC.kept === 0, `the next start's sweep: ${JSON.stringify(sweptC)}`);
+		check((await pieceStore(tabC, ih)).names.length === 0, "the next start didn't sweep the killed tab's pieces");
+		// Watched and closed: nothing left in OPFS, nothing in the Saved list.
+		await paste(tabC, magnet(ih, "show"));
+		await tabC.getByRole("button", { name: /ep1\.mkv/ }).first().click({ timeout: 60_000 });
+		await tabC.getByText("complete", { exact: false }).waitFor({ timeout: 180_000 });
+		check(has((await pieceStore(tabC, ih)).pieces, EP1), "ep1's pieces aren't in OPFS while it is open");
+		await tabC.getByRole("button", { name: "Home" }).click();
+		await waitUntil(async () => (await pieceStore(tabC, ih)).names.length === 0, 15_000, "pieces left after closing the video with saving off");
+		await tabC.getByRole("button", { name: "Library" }).click();
+		await tabC.getByText("Nothing saved yet. Turn on 'Save partial video chunks' in Preferences to keep what you watch.").waitFor({ timeout: 10_000 });
+		await context.close();
 		await browser.close();
 		console.log(
-			`resume: reload at ${before.toFixed(1)}% → complete with no /peers and no metadata request; cached file list in ${listMs} ms; delete cascades`,
+			`resume: reload at ${before.toFixed(1)}% → complete with no /peers and no metadata request; cached file list in ${listMs} ms; delete cascades; ` +
+				"saving off: ephemeral, kept across a file switch, spared by another tab's sweep, swept after a killed tab, gone once closed",
 		);
 	} finally {
 		await Promise.all([...seeds, showPeer].map((p) => p.close()));

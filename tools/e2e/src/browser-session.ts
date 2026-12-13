@@ -1,13 +1,17 @@
 // Browser session on a mixed swarm: paste a magnet, recover the whole file
 // through the tunnel, never call the legacy endpoints, and stay within the
-// billed-request budget (docs/measurements.md, decision OQ-19). The video is
-// saved in OPFS, still listed after a reload, and gone once deleted.
+// billed-request budget (docs/measurements.md, decision OQ-19). With "Save
+// partial video chunks" on, the video is saved in OPFS, still listed after a
+// reload, and gone once deleted; off (the second session, OQ-13 revised),
+// its pieces are in OPFS only while it is open (not listed in "Saved", spared
+// by a second tab's start sweep) and gone once it closes.
 //
 //   chromium (system or CHROMIUM_PATH) + fake peers + /peers stub + wrangler dev (PUBLIC_DEFAULT_GATEWAY=vps: the VPS gateway) + the site's production build
 //
 // The swarm: 2 fast seeds, 1 slow seed, 1 partial peer (first half), 2 peers
 // that never unchoke, 1 tit-for-tat leecher (second half), 3 dead addresses.
-// With "Share with peers" on (the default) the page uploads to the leecher
+// "Share with peers" is off by default (OQ-04, UX round), like the other two Preferences switches (home page menu): the run checks that,
+// turns them on (kept across a reload), leaves sharing and saving on, and then the page uploads to the leecher
 // and the diagnostics menu shows the bytes; turned off, a second session
 // sends it no bitfield, have, unchoke or piece (M3-12). Billed requests are counted from what
 // the browser actually sent (WebSocket upgrades + messages / 20) and must stay
@@ -21,6 +25,7 @@ import { dirname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
 import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { closedPort, freePort, startPeersStub } from "@magnet-stream/harness";
+import { pieceStore, plantLeftover, sweepResult } from "./opfs-probe.ts";
 import { ROOT, buildSite, cloudflareSockets, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
 /** Agreed budget (OQ-19): billed Cloudflare requests per GB. */
@@ -80,7 +85,9 @@ async function main(): Promise<void> {
 		await waitFor(PAGE, 30_000);
 
 		const browser = await chromium.launch({ executablePath: chromiumPath, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
-		const page = await browser.newPage();
+		// A context of its own pages (a second tab opens later).
+		const context = await browser.newContext();
+		const page = await context.newPage();
 		const urls: string[] = [];
 		const sockets: { url: string; closed: boolean; sent: number }[] = [];
 		page.on("request", (req) => urls.push(req.url()));
@@ -91,6 +98,54 @@ async function main(): Promise<void> {
 			ws.on("close", () => (entry.closed = true));
 		});
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		// Preferences menu on the home page: three switches, all off by default; kept across a reload.
+		const KEYS = { share: "mw-share-with-peers", save: "mw-save-pieces", incognito: "mw-incognito" } as const;
+		const ROWS = { share: /Share with peers/, save: /Save partial video chunks/, incognito: /Incognito/ } as const;
+		type Pref = keyof typeof KEYS;
+		const stored = (pref: Pref) => page.evaluate((key) => globalThis.localStorage.getItem(key), KEYS[pref]);
+		const openMenu = async () => {
+			await page.getByRole("button", { name: "Preferences" }).click({ timeout: 15_000 });
+			await page.getByRole("menuitemcheckbox", { name: ROWS.share }).waitFor({ timeout: 10_000 });
+		};
+		const closeMenu = async () => {
+			await page.keyboard.press("Escape");
+			await page.getByRole("menuitemcheckbox", { name: ROWS.share }).waitFor({ state: "hidden", timeout: 5_000 });
+		};
+		const checkedOf = async (pref: Pref) => (await page.getByRole("menuitemcheckbox", { name: ROWS[pref] }).getAttribute("aria-checked")) === "true";
+		// The menu reflects what is stored once the island hydrates (its mount reads localStorage).
+		const settle = async (pref: Pref, want: boolean) => {
+			const by = Date.now() + 10_000;
+			while ((await checkedOf(pref)) !== want && Date.now() < by) await page.waitForTimeout(100);
+			return (await checkedOf(pref)) === want;
+		};
+		// Until the island hydrates a click isn't saved: click until the value is stored.
+		const turn = async (pref: Pref, on: boolean) => {
+			const by = Date.now() + 15_000;
+			while ((await stored(pref)) !== (on ? "on" : "off") && Date.now() < by) {
+				if ((await checkedOf(pref)) !== on) await page.getByRole("menuitemcheckbox", { name: ROWS[pref] }).click();
+				await page.waitForTimeout(200);
+			}
+			check((await stored(pref)) === (on ? "on" : "off"), `turning ${pref} ${on ? "on" : "off"} was not saved`);
+		};
+		for (const pref of Object.keys(KEYS) as Pref[]) check((await stored(pref)) === null, `a ${pref} value is already stored`);
+		await openMenu();
+		for (const pref of Object.keys(KEYS) as Pref[]) check(await settle(pref, false), `${pref} is not off by default`);
+		await turn("share", true);
+		await turn("save", true);
+		await turn("incognito", true);
+		await closeMenu();
+		await page.reload({ waitUntil: "domcontentloaded" });
+		await openMenu();
+		for (const pref of Object.keys(KEYS) as Pref[]) check(await settle(pref, true), `the ${pref} setting (on) was not kept`);
+		// Sharing and saving stay on for this session (the video is kept, checked below); incognito goes off.
+		await turn("incognito", false);
+		await closeMenu();
+		await page.reload({ waitUntil: "domcontentloaded" });
+		await openMenu();
+		check(await settle("share", true), "the Share with peers setting (on) was not kept");
+		check(await settle("save", true), "the save setting (on) was not kept");
+		check(await settle("incognito", false), "the incognito setting (off) was not kept");
+		await closeMenu();
 		const box = page.locator('textarea[aria-label="Magnet link"]');
 		await box.waitFor({ timeout: 30_000 });
 		await box.click();
@@ -132,18 +187,19 @@ async function main(): Promise<void> {
 		await page.keyboard.press("Escape");
 
 		// Saved in OPFS (M3-03): the torrent's data, map and record, every piece verified.
-		const opfs = () =>
-			page.evaluate(async (ih) => {
+		const opfs = (on = page) =>
+			on.evaluate(async (ih) => {
 				// Browser-side code: the DOM types aren't loaded here.
 				type Dir = {
 					getDirectoryHandle(name: string): Promise<Dir>;
-					getFileHandle(name: string): Promise<{ getFile(): Promise<{ arrayBuffer(): Promise<ArrayBuffer> }> }>;
+					getFileHandle(name: string): Promise<{ getFile(): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; text(): Promise<string> }> }>;
 					keys(): AsyncIterable<string>;
 				};
 				const storage = (globalThis as unknown as { navigator: { storage: { getDirectory(): Promise<Dir> } } }).navigator.storage;
 				const root = await storage.getDirectory();
 				const names: string[] = [];
 				let bits = 0;
+				let ephemeral = false;
 				try {
 					const dir = await root.getDirectoryHandle("pieces");
 					for await (const name of dir.keys()) names.push(name);
@@ -151,22 +207,29 @@ async function main(): Promise<void> {
 						const map = new Uint8Array(await (await (await dir.getFileHandle(`${ih}.map`)).getFile()).arrayBuffer());
 						for (const byte of map) for (let i = 0; i < 8; i++) bits += (byte >> i) & 1;
 					}
+					if (names.includes(`${ih}.json`)) {
+						const record = JSON.parse(await (await (await dir.getFileHandle(`${ih}.json`)).getFile()).text()) as { ephemeral?: unknown };
+						ephemeral = record.ephemeral === true;
+					}
 				} catch {
 					// No pieces directory.
 				}
-				return { names: names.sort(), bits };
+				return { names: names.sort(), bits, ephemeral };
 			}, torrent.infoHashHex);
 		const saved = await opfs();
 		const ih = torrent.infoHashHex;
 		check(saved.names.join() === [`${ih}.data`, `${ih}.json`, `${ih}.map`].join(), `OPFS files: ${saved.names.join(" ")}`);
 		check(saved.bits === torrent.pieceCount, `OPFS map has ${saved.bits} of ${torrent.pieceCount} pieces`);
+		check(!saved.ephemeral, "the video opened with 'Save partial video chunks' on is recorded as ephemeral");
 		// Still saved after a reload, without doing anything; deleted only when asked.
 		await page.reload({ waitUntil: "domcontentloaded" });
-		await page.getByRole("button", { name: "Saved" }).click();
+		await page.getByRole("button", { name: "Library" }).click();
 		const entry = page.getByRole("button", { name: /clip\.mkv/ }).first();
 		await entry.waitFor({ timeout: 15_000 });
 		check((await opfs()).bits === torrent.pieceCount, "pieces gone after a reload");
 		await page.getByRole("button", { name: "Delete clip.mkv" }).click();
+		// The confirm button ignores a click within 400 ms of appearing (ConfirmDelete: no double-click delete).
+		await page.waitForTimeout(500);
 		await page.getByRole("button", { name: "Delete", exact: true }).click();
 		const deadline = Date.now() + 15_000;
 		while ((await opfs()).names.length > 0 && Date.now() < deadline) await page.waitForTimeout(200);
@@ -182,17 +245,19 @@ async function main(): Promise<void> {
 
 		// "Share with peers" off: a second session (the video was deleted, so a
 		// full recovery) sends the leecher no bitfield, have, unchoke or piece.
+		// "Save partial video chunks" off too: nothing is kept once it closes.
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
-		const toggle = page.getByRole("checkbox", { name: "Share with peers" });
-		await toggle.waitFor({ timeout: 15_000 });
-		check(await toggle.isChecked(), "Share with peers is not on by default");
-		await toggle.uncheck();
+		await openMenu();
+		check(await settle("share", true), "Share with peers (turned on earlier) is not on");
+		check(await settle("save", true), "Save partial video chunks (turned on earlier) is not on");
+		await turn("share", false);
+		await turn("save", false);
+		await closeMenu();
 		await page.reload({ waitUntil: "domcontentloaded" });
-		// Read from localStorage once the island hydrates.
-		const kept = page.getByRole("checkbox", { name: "Share with peers" });
-		const keptBy = Date.now() + 10_000;
-		while ((await kept.isChecked()) && Date.now() < keptBy) await page.waitForTimeout(100);
-		check(!(await kept.isChecked()), "the Share with peers setting was not kept");
+		await openMenu();
+		check(await settle("share", false), "the Share with peers setting was not kept");
+		check(await settle("save", false), "the save setting (off) was not kept");
+		await closeMenu();
 		const box2 = page.locator('textarea[aria-label="Magnet link"]');
 		await box2.waitFor({ timeout: 30_000 });
 		await box2.click();
@@ -205,6 +270,28 @@ async function main(): Promise<void> {
 		for (const k of ["bitfield", "have", "haveAll", "unchoke", "piece"] as const) {
 			check(after[k] === leecherBefore[k], `with sharing off the leecher received ${after[k] - leecherBefore[k]} ${k} message(s)`);
 		}
+		// Saving off (OQ-13 revised): the open video's pieces are scratch space in OPFS. A second tab's
+		// start sweep removes a killed tab's leftover (planted) and spares the torrent this one holds;
+		// its "Saved" list shows nothing.
+		const open = await opfs();
+		check(open.ephemeral && open.bits === torrent.pieceCount, `the open video's scratch pieces: ${open.bits} of ${torrent.pieceCount}, ephemeral ${open.ephemeral}`);
+		const LEFT = "f".repeat(40);
+		await plantLeftover(page, LEFT);
+		const tab = await context.newPage();
+		await tab.goto(`${PAGE}?saved`, { waitUntil: "domcontentloaded" });
+		const swept = await sweepResult(tab);
+		check(swept.deleted === 1 && swept.kept === 1, `the second tab's start sweep: ${JSON.stringify(swept)}`);
+		check((await pieceStore(tab, LEFT)).names.length === 0, "the second tab's start sweep left a killed tab's pieces");
+		check((await opfs(tab)).bits === torrent.pieceCount, "the second tab's start sweep deleted the video open in the first");
+		await tab.getByText("Nothing saved yet. Turn on 'Save partial video chunks' in Preferences to keep what you watch.").waitFor({ timeout: 15_000 });
+		await tab.close();
+		// Closed: its pieces and its record go.
+		await page.getByRole("button", { name: "Home" }).click();
+		const closedBy = Date.now() + 15_000;
+		while ((await opfs()).names.length > 0 && Date.now() < closedBy) await page.waitForTimeout(200);
+		check((await opfs()).names.length === 0, `OPFS files left after closing the video with saving off: ${(await opfs()).names.join(" ")}`);
+		await page.getByRole("button", { name: "Library" }).click();
+		await page.getByText("Nothing saved yet").waitFor({ timeout: 10_000 });
 		await browser.close();
 
 		const legacy = firstUrls.filter((u) => /\/(files|metadata|swarm|v1\/blocks|v1\/info)(\?|$)/.test(u));

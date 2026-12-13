@@ -22,8 +22,9 @@
 	import type { PlayerEvent } from "$lib/player/player";
 	import { downloadStream, serveFile, streamUrl, streamWorkerReady } from "$lib/stream/bridge";
 	import { diagnostics } from "$lib/diagnostics/recorder";
-	import { savedProgress, type SavedProgress } from "$lib/torrent/library";
+	import { holdTorrent, savedProgress, type SavedProgress } from "$lib/torrent/library";
 	import { sessionMemory } from "$lib/torrent/memory-db";
+	import { readPreference } from "$lib/settings/preferences";
 	import { resumePoint } from "$lib/player/resume";
 	import { mode } from "mode-watcher";
 	import { LEGEND, palette } from "$lib/torrent/palette";
@@ -229,9 +230,16 @@
 	}
 
 	onMount(() => {
-		void engine.start();
+		// OQ-13 (revised): "Save partial video chunks" as the video opens decides
+		// for it until it closes. Off, its torrent's pieces are scratch space,
+		// deleted once no video of it is open in this page (nor another tab).
+		// The recovery starts once the torrent's lock is held.
+		const hold = holdTorrent(infoHash, { ephemeral: !readPreference("savePieces") });
 		let unserve: (() => void) | undefined;
 		let gone = false;
+		void hold.ready.then(({ ephemeral }) => {
+			if (!gone) void engine.start({ ephemeral });
+		});
 		void streamWorkerReady().then((ok) => {
 			if (gone) return;
 			if (ok) {
@@ -245,8 +253,17 @@
 			.then((memory) => memory?.position(infoHash, fileIndex))
 			.then((kept) => (resumeMs = resumePoint(kept)))
 			.catch(() => {});
-		// The tab may never come back: keep where playback is.
-		const onHide = () => savePosition();
+		// The tab may never come back: keep where playback is. Leaving for good
+		// (not into the back/forward cache) closes the video: the recovery stops
+		// so the engine worker lets go of the files, and the torrent goes if it
+		// is ephemeral (what this page can't finish, the next start sweeps).
+		const onHide = (event: PageTransitionEvent) => {
+			savePosition();
+			if (event.persisted) return;
+			gone = true;
+			engine.stop();
+			hold.release({ unloading: true });
+		};
 		window.addEventListener("pagehide", onHide);
 		return () => {
 			gone = true;
@@ -254,6 +271,7 @@
 			window.removeEventListener("pagehide", onHide);
 			savePosition();
 			engine.stop();
+			hold.release();
 			recorder.end();
 		};
 	});

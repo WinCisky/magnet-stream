@@ -145,10 +145,19 @@ export class RecoveryEngine {
 	private bitrate = 0;
 	/** Our hold on the shared tunnel session, while recovering. */
 	private release: ((completed: boolean) => void) | null = null;
+	/** The pieces are scratch space, deleted when the video closes (OQ-13 revised). */
+	private ephemeral = false;
 
 	constructor(private readonly opts: EngineOptions) {}
 
-	async start(): Promise<void> {
+	/**
+	 * `ephemeral`: "Save partial video chunks" was off as the video opened and
+	 * the page holds the torrent (library.ts holdTorrent): the library
+	 * records it as scratch space, unless it is saved already.
+	 */
+	async start(opts: { ephemeral?: boolean } = {}): Promise<void> {
+		if (this.stopped) return;
+		this.ephemeral = opts.ephemeral === true;
 		this.tunnelBase = this.opts.session?.baseline() ?? null;
 		this.timer = setInterval(() => this.emit(), SNAPSHOT_MS);
 		this.emit();
@@ -182,11 +191,20 @@ export class RecoveryEngine {
 		this.release = null;
 	}
 
-	/** The whole file's bytes, for a download; null until every piece is verified. */
+	/**
+	 * The whole file's bytes, for a download; null until every piece is
+	 * verified. The download fails once the engine stops (the video closed):
+	 * no read reaches the store after that, which may be deleted then
+	 * (OQ-13 revised).
+	 */
 	fileBytes(): ReadableStream<Uint8Array> | null {
 		const { meta, range, readable, tracker } = this;
 		if (!meta || !range || !readable || !tracker?.complete) return null;
-		return fileBytes((piece) => readable.get(piece), range, meta.pieceLength);
+		return fileBytes(
+			(piece) => (this.stopped ? Promise.reject(new Error("The video was closed: the download stopped")) : readable.get(piece)),
+			range,
+			meta.pieceLength,
+		);
 	}
 
 	/**
@@ -271,13 +289,25 @@ export class RecoveryEngine {
 			const session = this.opts.session!;
 			this.store = this.opts.store ?? (libraryAvailable() ? new SessionPieceStore(session, meta.infoHash) : new MemoryPieceStore());
 			if (this.store.kind === "memory" && !this.opts.store) this.storageError = describeStoreError("unavailable");
-			const stored = await this.store.list().catch(() => [] as number[]);
 			const { index, path } = this.opts.file;
-			if (this.store.kind === "opfs" && index !== undefined) {
-				// Every video opened stays saved, even partly, until the user deletes it (OQ-13).
+			// The file's record (OQ-13 revised): saved until the user deletes it, or
+			// scratch space until the video closes. Written before the recovery
+			// opens the store, so pieces never sit in OPFS without it (a torrent
+			// without a record would be taken for one saved before records).
+			const recorded = this.store.kind === "opfs" && index !== undefined;
+			let remembered: Promise<{ ephemeral: boolean } | undefined> = Promise.resolve(undefined);
+			if (recorded) {
 				const { offset, size } = this.range;
 				const torrent = { name: meta.name, magnet: this.opts.magnet, pieceLength: meta.pieceLength, totalLength: meta.totalLength };
-				void rememberFile(meta.infoHash, torrent, { index, path, offset, size }).catch(() => {});
+				remembered = rememberFile(meta.infoHash, torrent, { index, path, offset, size }, { ephemeral: this.ephemeral }).catch(() => undefined);
+			}
+			const [listed, record] = await Promise.all([this.store.list().catch(() => [] as number[]), remembered]);
+			let stored = listed;
+			if (recorded && this.ephemeral && !record) {
+				// Scratch pieces without their record would read as saved before
+				// records (listed, never swept): kept in memory only instead.
+				this.store = new MemoryPieceStore();
+				stored = [];
 			}
 			this.phase = "recovering";
 			this.message = null;

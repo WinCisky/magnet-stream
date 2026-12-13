@@ -1184,6 +1184,7 @@ Read by the e2e suites, the harness and the spike CLI; never deployed.
 | `INTEROP_TRANSMISSION_LOG` | `e2e:interop`: Transmission's `message-level` | `4` | no |
 | `OPFS_E2E_QUOTA_MIB` | `e2e:opfs`: storage quota of the test browser profile | `2048` | no |
 | `MEASUREMENTS_OUT` | where the browser e2e writes its measurements | `tools/e2e/results/browser-session[-vps].json` | no |
+| `LIBRARY_SCREENSHOTS` | `e2e:library`: a directory where it also saves screenshots of the Library (both tabs, with data and empty, 375×667 and 1920×1080, light and dark) | unset (none) | no |
 | `FEW_SEEDERS_BUDGET_S` | `e2e:few-seeders`: declared time of the four scenarios | `120` | no |
 | `SPIKE_GATEWAY` | spike CLI: default `--gateway` | unset | no |
 | `SPIKE_PEER` | spike CLI: default `--peer` | unset | no |

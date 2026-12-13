@@ -15,7 +15,7 @@ import { ESCALATION, GATEWAY_URL, SEEDERS_API_URL, type TorrentFile, type Torren
 import SessionWorker from "./session.worker.ts?worker&inline";
 import type { StoreErrorCode } from "./piece-file.ts";
 import type { LookupFailure, LookupProgress } from "./lookup-wait.ts";
-import { onShareChange, readShare } from "$lib/settings/share";
+import { onShareChange, readShare } from "$lib/settings/preferences";
 import { RtcHost, canTransferDataChannels } from "./rtc-host.ts";
 import { resolveIceServers } from "./webrtc-config.ts";
 import {

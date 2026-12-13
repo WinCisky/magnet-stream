@@ -71,7 +71,7 @@ Pieces flow right to left: peers, gateway, engine, buffer, player. Path 1 carrie
 | Component | Runs | Responsibilities | Deliberately does not |
 | --- | --- | --- | --- |
 | Torrent engine | Browser, dedicated worker | Peer-wire protocol, metadata (BEP 9), peer exchange, piece picking, SHA-1 checks, connection scoring, escalation | Depend on which gateway carries a connection |
-| Piece buffer | Browser, OPFS | Random-access store of verified pieces, range reads for the player; every video opened stays saved until the user deletes it (OQ-13, docs/storage.md) | Leave the browser, except as upload to peers |
+| Piece buffer | Browser, OPFS | Random-access store of verified pieces, range reads for the player; with "Save partial video chunks" on a video opened stays saved until the user deletes it, off (the default) its pieces are scratch space deleted when it closes (OQ-13 revised, docs/storage.md) | Leave the browser, except as upload to peers |
 | Player | Browser | Native `<video>` over a service-worker URL, or libmedia | Touch the network |
 | Tunnel gateway | Cloudflare Durable Object (magnet-worker) | Accept WebSockets, dial peers, gate on the BitTorrent handshake, forward bytes | Parse messages, hash, store, or choose pieces |
 | Discovery and scout | VPS (magnet-seeders) | DHT lookups, UDP and HTTP tracker announces; probing and ranking every address found; metadata fetch (BEP 9); all streamed as found; bounded in-memory caches | Mint tokens, carry piece data, store anything on disk, make choices for the browser (it only ranks) |
@@ -152,7 +152,7 @@ The browser uploads, so that leechers unchoke it as a trading partner instead of
 - **What it serves.** Only verified pieces, read from the piece buffer (OPFS), including pieces of saved videos from earlier sessions. After the metadata it sends a bitfield (or `have_none` plus `have`s), then `have` for each newly verified piece, batched into the next upstream message. It also answers `ut_metadata` requests once it holds the verified info dict.
 - **Whom it serves (choker).** Every 10 s it unchokes the 4 interested peers that delivered most to it over the last 20 s, plus one optimistic slot rotated every 30 s that favours newly connected peers. Seeds need nothing and are never unchoked. A peer that has delivered nothing yet can only get the optimistic slot, which is how a trade starts (`packages/engine/src/upload.ts`). Requests from a choked peer, for a piece we lack, or beyond the queue depth we advertise are rejected (BEP 6) or ignored, and never read from storage.
 - **What it costs.** Uploaded bytes ride in the batched upstream messages. When no other message is due, upload data is flushed at most every 2 s per socket, so upload adds at most about half a message per second per socket, and only while a download is active: an idle, suspended or finished session chokes everyone. Total upload rate is capped (default 2 MiB/s), and so are each peer's queued bytes; the gateway also bounds the bytes it holds for a peer that reads slowly. The 40 billed requests per downloaded GB budget is unchanged.
-- **The user decides.** A setting in the page turns upload off; it is on by default. With upload off the engine behaves as before (no bitfield, no unchoke).
+- **The user decides.** The "Share with peers" preference (kept in localStorage; a toggle on the home page, moving to the preferences menu under the home search input in U2-01) turns upload on; it is off by default (OQ-04, revised Dec 13). With upload off the engine behaves as before (no bitfield, no unchoke).
 
 ### Swarms with few seeders
 
@@ -231,8 +231,8 @@ Nothing is stored persistently on any server, and no database is needed. The VPS
 
 | Data | Where | Lifetime |
 | --- | --- | --- |
-| Verified pieces | Browser, one sparse OPFS file per torrent, written from the engine worker | Every video opened is kept, even partly recovered, until the user deletes it (one video or all; OQ-13, docs/storage.md) |
-| Metadata, peer notes, playback position | Browser, IndexedDB | Until the pieces are deleted (metadata of magnets only looked up: a small bounded cache) |
+| Verified pieces | Browser, one sparse OPFS file per torrent, written from the engine worker | "Save partial video chunks" on: kept, even partly recovered, until the user deletes it (one video or all). Off (the default): while the video is open, deleted when it closes; a killed tab's are swept at the next start (OQ-13 revised, docs/storage.md) |
+| Metadata, peer notes, playback position | Browser, IndexedDB | Until the pieces of a saved video are deleted (metadata of magnets only looked up or opened with the option off: a small bounded cache; positions of saved videos only) |
 | Tunnel state | Durable Object memory | The WebSocket's lifetime |
 | DHT routing table, tracker responses | VPS memory, 5 minute cache | Process lifetime |
 | Verified info dicts | VPS memory, size-bounded cache | Until evicted (least used first) or restart |
@@ -315,12 +315,12 @@ The largest unknown is whether a free-plan Durable Object may spend enough CPU t
 | VPS probing looks like port scanning to providers or peers | Low | Probes go only to addresses that trackers and the DHT announced for the info-hash (never to addresses a browser supplies), speak BitTorrent, never re-probe within 10 minutes, and are capped globally |
 | Closing a jammed exploring WebSocket does not free the Durable Object's pending connects | Unknown | Not measured: the spike showed a new WebSocket opens at once while another is stuck, not what happens after the stuck one closes. Recycling is capped (4 per session) and can be turned off (`maxRecycles: 0`); measure with tools/spike before relying on it |
 | VPS memory | Low | Every cache is weighed in bytes with a fixed budget; probe and fetch pools are bounded |
-| Uploading changes the user's legal position and uses their upstream | Certain | Decided (OQ-04): on by default with a setting to turn it off, capped rate, only verified pieces, only while downloading |
+| Uploading changes the user's legal position and uses their upstream | Certain | Decided (OQ-04, revised Dec 13): off by default, a preference turns it on, capped rate, only verified pieces, only while downloading |
 | One lossy client link stalls all peers on a socket (head-of-line blocking) | Low | Two sockets for sessions that need throughput |
 
 ### Open questions
 
-- [x] Should the page upload to peers that reciprocate? Yes (OQ-04, revised Nov 19): tit-for-tat choker, capped, on by default with a setting to turn it off. See Reciprocation.
+- [x] Should the page upload to peers that reciprocate? Yes (OQ-04, revised Nov 19): tit-for-tat choker, capped, off by default with a preference to turn it on (revised Dec 13). See Reciprocation.
 - [x] Are BitTorrent v2-only torrents (SHA-256 merkle trees) in scope for the first version, or hybrids and v1 only? Yes (OQ-05, confirmed Dec 10): v1, hybrid and v2-only (`packages/engine/src/metainfo.ts`, `verify.ts`).
 - [x] Is the static site moving to Cloudflare Pages, which would let it send the isolation headers itself and drop the service-worker workaround? Yes (OQ-06): `_headers` sends COOP/COEP and the isolation worker is gone.
 - [x] What session length cap is acceptable for a slow swarm on the free plan: 2 hours, or until complete? Both (OQ-07, revised Dec 10): a gateway session lasts at most 2 h (`TUNNEL_SESSION_TIMEOUT_S`), and the engine then goes on in a new session, so a download that keeps making progress runs until complete. Each renewal costs one billed upgrade per WebSocket; a stalled download still ends after 60 s without progress.

@@ -5,6 +5,7 @@
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import RotateCwIcon from "@lucide/svelte/icons/rotate-cw";
 	import { Button } from "$lib/components/ui/button/index.js";
+	import PreferencesMenu from "./preferences-menu.svelte";
 	import type { LookupProgress } from "$lib/torrent/lookup-wait";
 
 	let {
@@ -169,6 +170,8 @@
 			</Button>
 		</div>
 	</div>
+
+	<PreferencesMenu />
 
 	{#if error}
 		<div class="flex flex-col items-center gap-2 px-1">

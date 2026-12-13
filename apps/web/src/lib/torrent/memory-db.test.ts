@@ -1,11 +1,14 @@
 // Session memory (M3-04): schema and its migration, the bounded cache of
-// magnets only looked up, cascade deletion with the video, and rows read
-// back as untrusted.
+// magnets only looked up, cascade deletion with the video, rows read back
+// as untrusted, and ephemeral torrents (OQ-13 revised: opened with "Save
+// partial video chunks" off) left to the cache.
 
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it } from "vitest";
 import { DB_NAME, DB_VERSION, MIGRATIONS, SEARCH_CACHE_BYTES, SEARCH_CACHE_ENTRIES, SessionMemory, openMemory } from "./memory-db";
+import { FakeFs } from "./fake-opfs";
+import { rememberOpened } from "./library-core";
 
 const hash = (n: number) => n.toString(16).padStart(40, "0");
 const A = hash(0xa);
@@ -219,5 +222,69 @@ describe("cache of magnets only looked up", () => {
 		// Its notes went with it.
 		expect(await memory.peerNotes(hash(1))).toEqual([]);
 		expect(await memory.metadata(hash(3))).not.toBeNull();
+	});
+});
+
+describe("ephemeral torrents (opened with 'Save partial video chunks' off)", () => {
+	const torrent = (n: number) => ({ name: "Show", magnet: `magnet:?xt=urn:btih:${hash(n)}`, pieceLength: 16, totalLength: 64 });
+	const file = { index: 0, path: "Show/E1.mkv", offset: 0, size: 64 };
+
+	async function clocked(): Promise<SessionMemory> {
+		const factory = new IDBFactory();
+		(await openMemory(factory))!.close();
+		let t = 1_000;
+		const raw = await new Promise<IDBDatabase>((resolve) => {
+			const req = factory.open(DB_NAME, DB_VERSION);
+			req.onsuccess = () => resolve(req.result);
+		});
+		return new SessionMemory(raw, () => t++);
+	}
+
+	it("isn't marked saved: no position is kept, and its metadata and notes leave with the cache", async () => {
+		const memory = await clocked();
+		const fs = new FakeFs();
+		const E = hash(0xe000e);
+		// Looked up (the info dict kept), then a video opened with the option off.
+		await memory.rememberMetadata(E, info(1));
+		expect(await rememberOpened(fs.root, E, torrent(0xe000e), file, { ephemeral: true, memory })).toEqual({ ephemeral: true });
+		expect(await memory.isSaved(E)).toBe(false);
+		expect(await memory.counts()).toEqual({ saved: 0, cached: 1, cachedBytes: 64 });
+		expect(await memory.rememberPeers(E, [{ addr: "1.1.1.1:6881" }])).toBe(true);
+		expect(await memory.rememberPosition(E, 0, 5_000, 60_000)).toBe(false);
+		expect(await memory.position(E, 0)).toBeNull();
+		// A saved torrent opened at the same time, for comparison.
+		const S = hash(0x50005);
+		await memory.rememberMetadata(S, info(2));
+		expect(await rememberOpened(fs.root, S, torrent(0x50005), file, { ephemeral: false, memory })).toEqual({ ephemeral: false });
+		expect(await memory.isSaved(S)).toBe(true);
+		// Later lookups push it out of the cache, least recently used first, notes included; the saved one stays.
+		for (let i = 0; i < SEARCH_CACHE_ENTRIES; i++) await memory.rememberMetadata(hash(i + 1), info(i));
+		expect(await memory.metadata(E)).toBeNull();
+		expect(await memory.peerNotes(E)).toEqual([]);
+		expect(await memory.metadata(S)).toEqual(info(2));
+	});
+
+	it("opened with the option off once saved, it stays saved; ephemeral, then opened with it on, it becomes saved", async () => {
+		const memory = await clocked();
+		const fs = new FakeFs();
+		const S = hash(0x50005);
+		await rememberOpened(fs.root, S, torrent(0x50005), file, { ephemeral: false, memory });
+		expect(await rememberOpened(fs.root, S, torrent(0x50005), { ...file, index: 1 }, { ephemeral: true, memory })).toEqual({ ephemeral: false });
+		expect(await memory.isSaved(S)).toBe(true);
+		const E = hash(0xe000e);
+		expect(await rememberOpened(fs.root, E, torrent(0xe000e), file, { ephemeral: true, memory })).toEqual({ ephemeral: true });
+		expect(await memory.isSaved(E)).toBe(false);
+		expect(await rememberOpened(fs.root, E, torrent(0xe000e), file, { ephemeral: false, memory })).toEqual({ ephemeral: false });
+		expect(await memory.isSaved(E)).toBe(true);
+		expect(await memory.rememberPosition(E, 0, 5_000, 60_000)).toBe(true);
+	});
+
+	it("a torrent the memory calls saved is never recorded ephemeral (another tab saved it meanwhile)", async () => {
+		const memory = await clocked();
+		const fs = new FakeFs();
+		const S = hash(0x50005);
+		await memory.markSaved(S);
+		expect(await rememberOpened(fs.root, S, torrent(0x50005), file, { ephemeral: true, memory })).toEqual({ ephemeral: false });
+		expect(await memory.isSaved(S)).toBe(true);
 	});
 });

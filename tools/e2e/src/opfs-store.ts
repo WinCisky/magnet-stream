@@ -6,7 +6,12 @@
 //   - reports the missing pieces of a range instead of returning bytes,
 //   - keeps its map across a reopen (a reload), and
 //   - the library (library-core.ts, in the page's library worker) lists,
-//     reads and deletes it, refusing while the engine worker holds it open.
+//     reads and deletes it, refusing while the engine worker holds it open,
+//   - and, with the real Web Locks API (OQ-13 revised), the start sweep
+//     deletes an ephemeral torrent no one holds and spares one whose lock is
+//     held (a tab with its video open); a discard refused while the store is
+//     open changes nothing, and goes through once it is closed; a read-only
+//     open afterwards fails and creates nothing.
 // Nothing leaves the browser: the page has no network access besides itself.
 //
 // Quota: Chromium sizes an origin's quota from the machine (RAM for an
@@ -113,6 +118,46 @@ onmessage = async ({ data: step }) => {
 			for await (const name of (await root.getDirectoryHandle("pieces")).keys()) names.push(name);
 			check(names.length === 0, "delete all leaves nothing: " + names);
 			postMessage({ ok: true });
+		} else if (step === "ephemeral") {
+			const E = "e".repeat(40);
+			const F = "f".repeat(40);
+			const one = { pieceLength: PL, pieceCount: 1, pieceSize: () => PL };
+			const listed = async () => { const out = []; for await (const name of (await root.getDirectoryHandle("pieces")).keys()) out.push(name); return out.sort(); };
+			for (const ih of [E, F]) {
+				const r = await lib.rememberFile(root, ih, { name: "e", magnet: "magnet:?xt=urn:btih:" + ih, pieceLength: PL, totalLength: PL }, { index: 0, path: "e/a.mkv", offset: 0, size: PL }, { ephemeral: true });
+				check(r.ephemeral, "recorded as ephemeral");
+				const store = await openOpfsStore(ih, one);
+				store.write(0, fill(0, PL));
+				store.close();
+			}
+			check((await lib.listSaved(root)).files.length === 0, "ephemeral torrents aren't listed");
+			const locks = lib.webTorrentLocks(navigator.locks);
+			// E is open in a tab: its lock held, shared.
+			let unlock;
+			const until = new Promise((r) => (unlock = r));
+			let granted;
+			const held = new Promise((r) => (granted = r));
+			const request = navigator.locks.request(await lib.torrentLockName(E), { mode: "shared" }, () => { granted(); return until; });
+			await held;
+			const lockNames = (await navigator.locks.query()).held.map((l) => l.name);
+			check(lockNames.every((n) => /^mw-torrent-[0-9a-f]{32}$/.test(n) && !n.includes(E)), "lock names: " + lockNames);
+			const swept = await lib.sweepEphemeral(root, { locks });
+			check(swept.deleted === 1 && swept.kept === 1, "sweep: " + JSON.stringify(swept));
+			check((await listed()).join() === [E + ".data", E + ".json", E + ".map"].join(), "the held torrent stays, the free one goes: " + (await listed()));
+			// Closed in that tab, but the engine worker still has the files open: refused, nothing changes.
+			const open = await openOpfsStore(E, one);
+			unlock();
+			await request;
+			const busy = await lib.discardEphemeral(root, E, { locks, retries: [50, 50] });
+			check(busy === "busy" && (await listed()).length === 3 && open.has(0), "a discard while the store is open: " + busy);
+			open.close();
+			const done = await lib.discardEphemeral(root, E, { locks });
+			check(done === "deleted" && (await listed()).length === 0, "discarded once closed: " + done + " " + (await listed()));
+			// A late read (a closed video's) opens without creating: the deleted files don't come back.
+			let late = "";
+			try { (await openOpfsStore(E, one, { create: false })).close(); late = "opened"; } catch (e) { late = e.code; }
+			check(late === "io" && (await listed()).length === 0, "a read-only open of a deleted torrent: " + late + " " + (await listed()));
+			postMessage({ ok: true });
 		}
 	} catch (e) {
 		postMessage({ ok: false, error: String(e && e.stack || e) });
@@ -165,7 +210,10 @@ async function main(): Promise<void> {
 		await tab.reload();
 		await tab.waitForFunction(() => (globalThis as unknown as { ready?: boolean }).ready === true);
 		await run("reopen");
-		console.log(`OPFS store: random writes and reads on a ${(written.size! / 2 ** 30).toFixed(2)} GiB sparse file, block reads, reload, partial and full delete — ok`);
+		await run("ephemeral");
+		console.log(
+			`OPFS store: random writes and reads on a ${(written.size! / 2 ** 30).toFixed(2)} GiB sparse file, block reads, reload, partial and full delete, ephemeral sweep and discard with Web Locks — ok`,
+		);
 	} finally {
 		await context.close();
 		server.close();

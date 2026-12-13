@@ -200,6 +200,7 @@ export class PieceFile {
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;
+		// The data file first, the map last (opfs-store.ts: the map is held whenever the data file is).
 		try {
 			this.data.close();
 		} finally {

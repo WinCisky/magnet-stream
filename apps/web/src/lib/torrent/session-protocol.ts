@@ -247,7 +247,7 @@ const MAX_RTC_ID = 2 ** 31 - 1;
 export type PageMessage =
 	/**
 	 * `capMs`: the lookup's hard cap (lookup-wait.ts; default 120 s).
-	 * `upload`: the "Share with peers" setting (default on).
+	 * `upload`: the "Share with peers" setting (default off).
 	 * `escalation`: the VPS gateway and thresholds (absent: escalation off).
 	 * `webrtc`: the page makes RTCPeerConnections for the session (rtc-host.ts; absent: no WebRTC peers).
 	 */
