@@ -32,10 +32,13 @@
 // transport with a WebSeedError (`reason`, `permanent`); the session
 // decides whether to try it again (connection-manager.ts).
 
-import { isPublicIpv4, isPublicIpv6, parseIp } from "@magnet-stream/tunnel-protocol";
+import { publicHost } from "./hosts.ts";
 import { BLOCK_SIZE, geometryOf, pieceSize, type Metainfo, type MetainfoFile } from "./metainfo.ts";
 import { MSG, RESERVED_FAST, WireParser, encodeMessage, encodeRequest } from "./peer-wire.ts";
 import { BufferedTransport, type HandshakeInfo } from "./transport.ts";
+
+/** The host filter, shared with the WebSocket trackers (hosts.ts, IMP-03). */
+export { publicHost };
 
 /** Web seeds used by one session, at most. */
 export const MAX_WEB_SEEDS = 4;
@@ -46,27 +49,6 @@ export interface WebSeedPolicy {
 	httpsOnly: boolean;
 	/** Loopback and private hosts are allowed (local tests only, as for peers). */
 	allowPrivate: boolean;
-}
-
-/** Host names that only make sense on a local network. */
-const LOCAL_SUFFIXES = ["localhost", "local", "localdomain", "internal", "intranet", "lan", "home", "corp", "home.arpa"];
-
-/**
- * A public host: a public IP literal, or a DNS name of at least two labels
- * outside the local suffixes. (A name is not resolved here; the browser's
- * own private-network rules apply to what it resolves to.)
- */
-export function publicHost(hostname: string): boolean {
-	const host = hostname.toLowerCase().replace(/\.$/, "");
-	if (host === "") return false;
-	if (host.startsWith("[") && host.endsWith("]")) {
-		const ip = parseIp(host.slice(1, -1));
-		return ip?.family === 6 && isPublicIpv6(ip.ip);
-	}
-	const ip = parseIp(host);
-	if (ip) return ip.family === 4 ? isPublicIpv4(ip.ip) : isPublicIpv6(ip.ip);
-	if (!host.includes(".")) return false;
-	return !LOCAL_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`));
 }
 
 /** A web seed URL the session may fetch from, normalised (fragment dropped); undefined if refused. */

@@ -106,6 +106,18 @@ describe("parseTorrentFile", () => {
 		expect(parsed.trackers).toEqual(["udp://t.example:1"]);
 	});
 
+	it("reads a file whose long name is cut inside an emoji: no lone surrogate, the magnet builds (review fix)", async () => {
+		const name = `${"a".repeat(254)}\u{1F600}.mkv`;
+		const t = makeTorrent({ ...SMALL, seed: 11, name });
+		const parsed = await parseTorrentFile(torrentFile(t));
+		expect(parsed.meta.name).toBe("a".repeat(254));
+		expect(/[\uD800-\uDFFF]/.test(parsed.meta.name)).toBe(false);
+		const magnet = torrentMagnet(parsed);
+		expect(parseMagnet(magnet).infoHashHex).toBe(parsed.meta.infoHash);
+		// A Magnet from elsewhere with a lone surrogate in its name does not throw either.
+		expect(() => magnetUri({ ...magnetOf(parsed), name: "x\uD83D" })).not.toThrow();
+	});
+
 	it("refuses what is not a .torrent file", async () => {
 		const t = makeTorrent({ ...SMALL, seed: 7 });
 		const refuse = (bytes: Uint8Array, opts = {}) => expect(parseTorrentFile(bytes, opts)).rejects.toBeInstanceOf(TorrentFileError);

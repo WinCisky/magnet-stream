@@ -11,7 +11,8 @@
 // 404); the info dict's `url-list` names one that can (CORS, Range). The
 // page (on another origin than the seeds, so CORS applies) downloads the
 // whole file from that one alone, every piece verified; the two others fail
-// (no CORS: a network error; 404: dropped at once) without blocking the
+// (no CORS: a network error on its first request, dropped at once, IMP-06;
+// 404: dropped at once) without blocking the
 // session. The diagnostics count the bytes on
 // the `webseed` path (none through a gateway) and the dropped seeds by
 // reason, with no URL anywhere.
@@ -112,12 +113,12 @@ async function main(): Promise<void> {
 		const last = report.visits.flatMap((v) => v.sessions ?? []).at(-1)?.tunnel;
 		check((last?.paths?.webseed?.downloaded ?? 0) >= torrent.totalLength, `the session's paths: ${JSON.stringify(last?.paths)}`);
 		check(last?.webseeds?.sources === 3 && last.webseeds.refused === 0, `the session's web seeds: ${JSON.stringify(last?.webseeds)}`);
-		// The 404 seed is dropped at once; the no-CORS one failed (`network`: the browser
-		// refuses its answer) and would be dropped after 3 tries (5 s, then 15 s
-		// apart: the file is complete long before; webseed.integration.test.ts).
+		// Both are dropped at once: the 404 seed (`http_4xx`), and the no-CORS one,
+		// whose first request failed with `network` before it ever sent a byte
+		// (the browser refuses its answer; retrying cannot help, IMP-06).
 		const failures = last?.webseeds?.failures ?? {};
 		const dropped = last?.webseeds?.dropped ?? {};
-		check(dropped.http_4xx === 1 && (failures.network ?? 0) >= 1 && failures.http_4xx === 1, `web seeds failed ${JSON.stringify(failures)}, dropped ${JSON.stringify(dropped)}`);
+		check(dropped.http_4xx === 1 && dropped.network === 1 && failures.network === 1 && failures.http_4xx === 1, `web seeds failed ${JSON.stringify(failures)}, dropped ${JSON.stringify(dropped)}`);
 		check((report.health.tunnel.details.webseeds?.sessions ?? 0) >= 1, `the report's web seeds: ${JSON.stringify(report.health.tunnel.details.webseeds)}`);
 		check(!/127\.0\.0\.1|\/files\/|webseed\.mkv/.test(text) && !text.includes(torrent.infoHashHex), "the report names a web seed, the file or the info-hash");
 		console.log(`diagnostics: ${shownSeed} B from web seeds, 0 through the gateways; failed ${JSON.stringify(failures)}, dropped ${JSON.stringify(dropped)}`);

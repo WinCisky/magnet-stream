@@ -409,6 +409,8 @@ export class WebPeers {
 				prepare: () => this.prepare(tracker),
 				offer: (t, m) => this.onOffer(t, m),
 				answer: (_t, m) => this.onAnswer(m),
+				ended: (t) => this.closeOffersOf(t),
+				counters: () => this.host.counters(),
 			});
 		}
 	}
@@ -424,6 +426,20 @@ export class WebPeers {
 			this.offers.delete(id);
 		}
 		// Connected peers are closed by the session (their transports); those being set up fail on their own.
+	}
+
+	/**
+	 * The tracker that carried these offers went away (IMP-04): nobody can
+	 * answer them, so they close now and give their slots back instead of
+	 * waiting out offerTimeoutMs. Answered ones (being set up) are not here.
+	 */
+	private closeOffersOf(tracker: WsTracker): void {
+		for (const [id, p] of this.offers) {
+			if (p.tracker !== tracker) continue;
+			clearTimeout(p.timer);
+			this.offers.delete(id);
+			p.offer.close();
+		}
 	}
 
 	/** A peer sent corrupt data: refused for the rest of the session (also when it is already gone). */
@@ -453,7 +469,8 @@ export class WebPeers {
 		const offers: OutgoingOffer[] = [];
 		for (const offer of made) {
 			if (!offer) continue;
-			if (!this.running || !tracker.active || !validSdp(offer.sdp)) {
+			// (Its socket may have closed while the offers gathered: they could never be sent.)
+			if (!this.running || !tracker.connected || !validSdp(offer.sdp)) {
 				offer.close();
 				continue;
 			}

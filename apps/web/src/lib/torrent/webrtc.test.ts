@@ -5,7 +5,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import astroConfig from "../../../astro.config.mjs";
-import { BridgedRtcProvider, MAX_BRIDGED } from "./rtc-bridge";
+import { BridgedRtcProvider, MAX_BRIDGED, SDP_TIMEOUT_MS } from "./rtc-bridge";
 import { GATHER_TIMEOUT_MS, MAX_RTC_CONNECTIONS, RtcHost, SETUP_TIMEOUT_MS } from "./rtc-host";
 import type { PageMessage, WorkerMessage } from "./session-protocol";
 import { DEFAULT_ICE_SERVERS, allowLocalTrackers, resolveIceServers } from "./webrtc-config";
@@ -117,6 +117,56 @@ describe("the worker's provider (rtc-bridge)", () => {
 		second.provider.handle({ type: "rtc-local", rtc: id, sdp: sdp("fresh") });
 		expect((await pending).sdp).toBe(sdp("fresh"));
 		second.provider.closeAll();
+	});
+
+	it("frees the slot of a connection the page never answers (IMP-02); 16 silent ones do not block the 17th", async () => {
+		vi.useFakeTimers();
+		try {
+			const { sent, provider } = setup();
+			const silent = Array.from({ length: MAX_BRIDGED }, () => provider.offer());
+			for (const p of silent) p.catch(() => {});
+			await expect(provider.offer()).rejects.toThrow(/too many/);
+			// Just before the timeout, still held.
+			await vi.advanceTimersByTimeAsync(SDP_TIMEOUT_MS - 1);
+			expect(sent.filter((m) => m.type === "rtc-close")).toHaveLength(0);
+			await vi.advanceTimersByTimeAsync(1);
+			for (const p of silent) await expect(p).rejects.toThrow(/timeout/);
+			// The page is told to drop each one.
+			expect(sent.filter((m) => m.type === "rtc-close")).toHaveLength(MAX_BRIDGED);
+			// Room again: a page that answers in time is not timed out.
+			const pending = provider.offer();
+			const id = sent.at(-1)!.rtc;
+			provider.handle({ type: "rtc-local", rtc: id, sdp: sdp("late-ok") });
+			const offer = await pending;
+			await vi.advanceTimersByTimeAsync(SDP_TIMEOUT_MS * 2);
+			expect(sent.at(-1)).toEqual({ type: "rtc-create", rtc: id });
+			offer.close();
+			expect(sent.at(-1)).toEqual({ type: "rtc-close", rtc: id });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("takes the timeout as an option, and clears it when the slot closes first", async () => {
+		vi.useFakeTimers();
+		try {
+			const sent: Extract<WorkerMessage, { type: `rtc-${string}` }>[] = [];
+			const provider = new BridgedRtcProvider((m) => sent.push(m), { sdpTimeoutMs: 100 });
+			const a = provider.answer(sdp("remote"));
+			a.catch(() => {});
+			await vi.advanceTimersByTimeAsync(100);
+			await expect(a).rejects.toThrow(/timeout/);
+			const b = provider.offer();
+			b.catch(() => {});
+			provider.closeAll();
+			const closes = sent.filter((m) => m.type === "rtc-close").length;
+			await vi.advanceTimersByTimeAsync(1_000);
+			// No second rtc-close from a stale timer.
+			expect(sent.filter((m) => m.type === "rtc-close")).toHaveLength(closes);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("bounds the connections it asks for", async () => {

@@ -10,11 +10,11 @@ Statuses: `todo` · `in progress` · `done` · `dropped` (with the reason).
 | id | item | kind | status |
 |---|---|---|---|
 | IMP-01 | `.torrent` files as input (upload, drag and drop) | feature | done |
-| IMP-02 | Timeout for WebRTC connections asked of the page | robustness | todo |
-| IMP-03 | One host filter for WebSocket trackers and web seeds | robustness | todo |
-| IMP-04 | Offers of a tracker that went away free their slots at once | robustness | todo |
-| IMP-05 | Real counters in the tracker's `stopped` announce | robustness | todo |
-| IMP-06 | Drop a web seed at once when it fails CORS before any byte | robustness | todo |
+| IMP-02 | Timeout for WebRTC connections asked of the page | robustness | done |
+| IMP-03 | One host filter for WebSocket trackers and web seeds | robustness | done |
+| IMP-04 | Offers of a tracker that went away free their slots at once | robustness | done |
+| IMP-05 | Real counters in the tracker's `stopped` announce | robustness | done |
+| IMP-06 | Drop a web seed at once when it fails CORS before any byte | robustness | done |
 | IMP-07 | TURN relay for WebRTC peers | feature (explained, not scheduled) | todo |
 
 Every item follows the project's global rules (AGENTS.md): validate every
@@ -171,6 +171,13 @@ requests do not block the 17th once they expire.
 
 **Done when.** No slot outlives the timeout without an SDP.
 
+**As built.** `SDP_TIMEOUT_MS` (20 s) in `rtc-bridge.ts`, one timer per
+slot, armed in `open()`, cleared by `rtc-local` and by any close; on expiry
+the slot closes like any other (`rtc-close` to the page, the offer or
+answer promise rejected with `timeout`). The constructor takes
+`{ sdpTimeoutMs }` for tests. After the SDP the channel is the engine's to
+wait for (`connectTimeoutMs`, webrtc.ts), as before.
+
 ---
 
 ## IMP-03 · One host filter for WebSocket trackers and web seeds
@@ -199,6 +206,17 @@ such a request can do, but the project's rule is to refuse it ourselves.
 **Done when.** Both modules import the same filter and the new cases are
 refused.
 
+**As built.** `packages/engine/src/hosts.ts` holds `publicHost` and
+`LOCAL_SUFFIXES` (moved from `webseed.ts`, which re-exports `publicHost` so
+its importers are unchanged). `webSocketTrackers` drops its own IP regex:
+a `wss:` tracker is kept only if `publicHost` accepts its host; the
+`allowLocal` loopback exception for local tests is as before. Tests in
+`ws-tracker.test.ts`: local names (`.lan`, `.local`, `.internal`,
+`.home.arpa`, `.home`, `.corp`, `.localdomain`, one label), link-local,
+ULA, unspecified and IPv4-mapped private IPv6, 0.0.0.0, link-local and
+172.16/12 IPv4 refused; public names and IPs kept; the tracker filter
+agrees with `publicHost` case by case.
+
 ---
 
 ## IMP-04 · Offers of a tracker that went away free their slots at once
@@ -221,6 +239,19 @@ room is back.
 
 **Done when.** No offer outlives its tracker.
 
+**As built.** `WsTrackerHandlers.ended(tracker)` is called once per
+connection that ends (`failed()`: close, error, open timeout, `failure
+reason`; and `stop()`), before any reconnect or drop; `WsTracker.connected`
+says whether its socket is open. `WebPeers` closes that tracker's pending
+offers at once (`closeOffersOf`, timers cleared). Also fixed on the way:
+offers that finished gathering after their tracker's socket closed were
+registered anyway (`prepare` checked `active`, which stays true while a
+reconnect is pending); it now checks `connected` and closes them. Tests:
+`webrtc.test.ts` (unanswered offers closed at once, the answered one kept;
+offers gathered for a closed socket never kept, nothing sent),
+`ws-tracker.test.ts` (`ended` on close, failure reason and stop). (`ended` is also called on a `stop()` or failure with no connection open, e.g. during a back-off: harmless, there is nothing to close.) Both
+webrtc tests fail on the code before the change.
+
 ---
 
 ## IMP-05 · Real counters in the tracker's `stopped` announce
@@ -239,6 +270,16 @@ offers; a synchronous getter, since `stop()` cannot wait) and sends
 counters the host reports.
 
 **Done when.** The `stopped` announce carries the session's real numbers.
+
+**As built.** `WsTrackerHandlers.counters()` (optional, synchronous);
+`WebPeers` passes the session's `counters()` (the same numbers its
+announces carry; the uploader's byte count survives the session's
+`closeConnections`, which stops the trackers). `stop()` sends `left`
+(when known), `uploaded` and `downloaded` from it; if the handler is
+missing or throws, those of the last announce, never zeros. Tests:
+`ws-tracker.test.ts` (current counters; fallback to the last announce's;
+`left` left out while unknown), `webrtc.test.ts` (the session's counters
+reach the `stopped` announce).
 
 ---
 
@@ -268,6 +309,17 @@ still retried. The `e2e:webseed` check updated: the no-CORS seed shows
 `dropped {"network":1}`.
 
 **Done when.** A no-CORS seed costs one request per session.
+
+**As built.** `WebSeed.delivered` in `connection-manager.ts` is set once
+a seed has sent any bytes this session (blocks delivered, or body bytes
+read by its transport). `webSeedGone` drops a seed whose failure is
+`network`, that never delivered, on its first failure of the session; every
+other case keeps the retry rules (`timeout` and `http_5xx` stay
+retryable). Tests: `webseed.integration.test.ts` (no CORS: one request,
+dropped `network`; a seed that served, then fails twice with `network`,
+is retried and completes the file); `e2e:webseed` now checks the no-CORS
+seed is dropped after one failure; `docs/operations.md` › Web seeds says
+so.
 
 ---
 
@@ -352,3 +404,9 @@ Needs a human decision (cost, legal exposure) recorded as a new
 |---|---|---|
 | 2026-12-10 | — | document created from the post-M5 review |
 | 2026-12-10 | IMP-01 | done: `packages/engine/src/torrent-file.ts` (`parseTorrentFile`, `magnetOf`, `torrentMagnet`; `dictValueSpan` in `bencode.ts`, `magnetUri` in `magnet.ts`), `torrentFile` in `tools/fake-peer`; page: file picker and drag and drop (`magnet-form.svelte`), `torrent-input.ts`, `start.torrent` (validated, transferred), worker metadata source `file` kept in session memory; URL and saved list keep the file's magnet (see As built); tests: engine `torrent-file.test.ts`, web `torrent-input.test.ts`, `session-protocol.test.ts`, `metadata-race.test.ts`; `e2e:torrent-file` in `npm run e2e` |
+| 2026-12-13 | IMP-02 | done: per-slot SDP timeout in `apps/web/src/lib/torrent/rtc-bridge.ts` (`SDP_TIMEOUT_MS`, 20 s, `sdpTimeoutMs` option); tests in `webrtc.test.ts`: 16 silent requests expire and free their slots, an SDP in time is not timed out, no stale timer after a close |
+| 2026-12-13 | IMP-03 | done: shared host filter `packages/engine/src/hosts.ts` (`publicHost`), used by `webseed.ts` and `ws-tracker.ts` (`webSocketTrackers`); tracker tests for local names and private IPv6/IPv4 ranges |
+| 2026-12-13 | IMP-04 | done: `ended` handler and `connected` getter in `ws-tracker.ts`; `WebPeers.closeOffersOf` and the `connected` check in `prepare` (`webrtc.ts`); tests in `webrtc.test.ts` and `ws-tracker.test.ts` |
+| 2026-12-13 | IMP-05 | done: `counters` handler and last-announce fallback in `ws-tracker.ts` `stop()`; `WebPeers` passes the session's counters; tests in `ws-tracker.test.ts` and `webrtc.test.ts` |
+| 2026-12-13 | IMP-06 | done: never-served web seed dropped on its first `network` failure (`connection-manager.ts`, `WebSeed.delivered`); tests in `webseed.integration.test.ts`; `e2e:webseed` check and `docs/operations.md` updated |
+| 2026-12-13 | review | final review fixes: a long `.torrent` name cut inside an emoji left a lone surrogate and `torrentMagnet` threw (`sliceWhole` in `metainfo.ts`, `dn` made well formed in `magnetUri`); `publicHost` strips every trailing dot and refuses empty labels (`router.lan..`); a doc comment in `ws-tracker.ts` back on its getter; tests in `torrent-file.test.ts`, `webseed.test.ts`, `ws-tracker.test.ts`. Kept as designed: IMP-06 may drop a CORS-correct seed whose first request hits a passing network blip (see operations.md › Web seeds) |

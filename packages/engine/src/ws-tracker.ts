@@ -17,6 +17,8 @@
 // loopback host only for local tests on an http page): webSocketTrackers.
 // Nothing is logged.
 
+import { publicHost } from "./hosts.ts";
+
 /** Largest tracker message accepted (an offer's SDP is a few KiB). */
 export const MAX_TRACKER_MESSAGE = 64 * 1024;
 /** Largest SDP accepted from a tracker (or sent to one). */
@@ -204,13 +206,11 @@ function equal(a: Uint8Array, b: Uint8Array): boolean {
 
 /** Loopback names (Chromium resolves `*.localhost` there too). */
 const LOOPBACK = /^(localhost|[a-z0-9.-]*\.localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
-/** IP literals of private, loopback, link-local or unspecified ranges (a magnet must not aim the browser there). */
-const LOCAL_IP = /^(?:10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)|^\[(?:::1?|f[cd][0-9a-f]{0,2}:.*|fe[89ab][0-9a-f]?:.*|::ffff:.*)\]$/i;
 
 /**
  * The WebSocket trackers of a magnet that may be contacted: `wss:` URLs
- * (not to a local or private IP literal, nor `localhost`), deduplicated, at
- * most MAX_WS_TRACKERS. `allowLocal` (local tests on an http page only):
+ * to a public host (hosts.ts: no private or loopback IP, no local name),
+ * deduplicated, at most MAX_WS_TRACKERS. `allowLocal` (local tests on an http page only):
  * `ws:` and `wss:` to a loopback host too. Nothing else is ever contacted.
  */
 export function webSocketTrackers(trackers: readonly string[], allowLocal = false): string[] {
@@ -225,9 +225,11 @@ export function webSocketTrackers(trackers: readonly string[], allowLocal = fals
 		}
 		if (url.username || url.password) continue;
 		// (`localhost.` is `localhost`.)
-		const host = url.hostname.replace(/\.$/, "");
+		const host = url.hostname.replace(/\.+$/, "");
 		const loopback = LOOPBACK.test(host);
-		const ok = url.protocol === "wss:" ? !loopback && !LOCAL_IP.test(host) : false;
+		// The same host filter as web seeds (hosts.ts, IMP-03): no private or
+		// loopback IP, no local name (`.local`, `.lan`, `.internal`, one label...).
+		const ok = url.protocol === "wss:" && !loopback && publicHost(host);
 		const local = allowLocal && loopback && (url.protocol === "ws:" || url.protocol === "wss:");
 		if (!ok && !local) continue;
 		url.hash = "";
@@ -263,6 +265,18 @@ export interface WsTrackerHandlers {
 	announced?(tracker: WsTracker): void;
 	/** It failed too often: dropped for the session. */
 	dropped?(tracker: WsTracker): void;
+	/**
+	 * Its connection ended (closed, failed, refused, or stop()): nobody can
+	 * answer the offers it carried any more (IMP-04). Called once per
+	 * connection, before a reconnect or a drop.
+	 */
+	ended?(tracker: WsTracker): void;
+	/**
+	 * The transfer counters now, synchronously: the `stopped` announce
+	 * carries them (IMP-05; stop() cannot wait for prepare()). Without it,
+	 * those of the last announce.
+	 */
+	counters?(): { left?: number; uploaded: number; downloaded: number };
 }
 
 export interface WsTrackerOptions {
@@ -301,6 +315,8 @@ export class WsTracker {
 	private intervalS = DEFAULT_ANNOUNCE_INTERVAL_S;
 	private started = false;
 	private rate: number[] = [];
+	/** What the last announce reported (the `stopped` one's fallback). */
+	private lastCounters: { left?: number; uploaded: number; downloaded: number } = { uploaded: 0, downloaded: 0 };
 
 	constructor(opts: WsTrackerOptions) {
 		this.url = opts.url;
@@ -310,6 +326,11 @@ export class WsTracker {
 	/** Connected and announcing (or about to). */
 	get active(): boolean {
 		return this.running && !this.dropped;
+	}
+
+	/** Its WebSocket is open now: offers made for it can still be sent and answered. */
+	get connected(): boolean {
+		return this.active && this.socket !== undefined && this.socket.readyState === OPEN;
 	}
 
 	/**
@@ -337,10 +358,30 @@ export class WsTracker {
 		this.clearTimers();
 		const socket = this.socket;
 		this.socket = undefined;
+		this.handlers?.ended?.(this);
 		if (!socket) return;
 		if (socket.readyState === OPEN && this.started) {
 			try {
-				socket.send(encodeAnnounce({ infoHash: this.opts.infoHash, peerId: this.opts.peerId, uploaded: 0, downloaded: 0, event: "stopped", offers: [], trackerId: this.trackerId }));
+				// The session's real numbers, as every other announce (IMP-05).
+				let counters = this.lastCounters;
+				try {
+					counters = this.handlers?.counters?.() ?? counters;
+				} catch {
+					// Keep the last announce's.
+				}
+				const { left, uploaded, downloaded } = counters;
+				socket.send(
+					encodeAnnounce({
+						infoHash: this.opts.infoHash,
+						peerId: this.opts.peerId,
+						...(left !== undefined ? { left } : {}),
+						uploaded,
+						downloaded,
+						event: "stopped",
+						offers: [],
+						trackerId: this.trackerId,
+					}),
+				);
 			} catch {
 				// Closing anyway.
 			}
@@ -424,6 +465,7 @@ export class WsTracker {
 			socket.send(encodeAnnounce({ ...params, infoHash: this.opts.infoHash, peerId: this.opts.peerId, event, trackerId: this.trackerId }));
 			this.started = true;
 			this.stats.announces++;
+			this.lastCounters = { ...(params.left !== undefined ? { left: params.left } : {}), uploaded: params.uploaded, downloaded: params.downloaded };
 		} catch {
 			return;
 		}
@@ -481,6 +523,7 @@ export class WsTracker {
 
 	private failed(): void {
 		this.clearTimers();
+		this.handlers?.ended?.(this);
 		this.stats.failures++;
 		this.failuresInRow++;
 		this.answered = false;

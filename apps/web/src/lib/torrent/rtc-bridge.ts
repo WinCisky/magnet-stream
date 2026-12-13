@@ -8,6 +8,15 @@ import type { PageMessage, WorkerMessage } from "./session-protocol.ts";
 
 /** Connections asked of the page and not closed yet, at most (the page caps them too). */
 export const MAX_BRIDGED = 16;
+/**
+ * The page's SDP (rtc-local) for a connection asked of it, at most this
+ * long after the request (IMP-02): above the page's own 5 s ICE gathering
+ * cap. A page that never replies (busy, a browser bug, a reply lost in a
+ * reload) would otherwise hold the slot forever: the engine's own timeout
+ * only closes what the provider has handed back. The channel itself is the
+ * engine's to wait for (webrtc.ts, connectTimeoutMs).
+ */
+export const SDP_TIMEOUT_MS = 20_000;
 
 type RtcRequest = Extract<WorkerMessage, { type: "rtc-create" | "rtc-remote" | "rtc-close" }>;
 type RtcReply = Extract<PageMessage, { type: "rtc-channel" | "rtc-local" | "rtc-failed" }>;
@@ -35,6 +44,8 @@ interface Slot {
 	channel: Deferred<DataChannelLike>;
 	/** The channel, once here (closed with the slot). */
 	got: DataChannelLike | undefined;
+	/** Until the page's SDP arrives (SDP_TIMEOUT_MS). */
+	timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 /**
@@ -47,9 +58,11 @@ let nextId = 1;
 export class BridgedRtcProvider implements RtcProvider {
 	private readonly post: (message: RtcRequest) => void;
 	private readonly slots = new Map<number, Slot>();
+	private readonly sdpTimeoutMs: number;
 
-	constructor(post: (message: RtcRequest) => void) {
+	constructor(post: (message: RtcRequest) => void, opts: { sdpTimeoutMs?: number } = {}) {
 		this.post = post;
+		this.sdpTimeoutMs = Math.max(1, opts.sdpTimeoutMs ?? SDP_TIMEOUT_MS);
 	}
 
 	offer(): Promise<RtcOffer> {
@@ -92,8 +105,11 @@ export class BridgedRtcProvider implements RtcProvider {
 			return;
 		}
 		if (!slot) return;
-		if (msg.type === "rtc-local") slot.local.resolve(msg.sdp);
-		else this.close(msg.rtc, new Error("connection failed"));
+		if (msg.type === "rtc-local") {
+			clearTimeout(slot.timer);
+			slot.timer = undefined;
+			slot.local.resolve(msg.sdp);
+		} else this.close(msg.rtc, new Error("connection failed"));
 	}
 
 	/** Close every connection (the session ends). */
@@ -104,8 +120,12 @@ export class BridgedRtcProvider implements RtcProvider {
 	private open(offer: string | undefined): { id: number; slot: Slot } | undefined {
 		if (this.slots.size >= MAX_BRIDGED) return undefined;
 		const id = nextId++;
-		const slot: Slot = { local: deferred(), channel: deferred(), got: undefined };
+		const slot: Slot = { local: deferred(), channel: deferred(), got: undefined, timer: undefined };
 		this.slots.set(id, slot);
+		slot.timer = setTimeout(() => {
+			slot.timer = undefined;
+			if (this.slots.get(id) === slot) this.close(id, new Error("timeout"));
+		}, this.sdpTimeoutMs);
 		this.post(offer === undefined ? { type: "rtc-create", rtc: id } : { type: "rtc-create", rtc: id, offer });
 		return { id, slot };
 	}
@@ -114,6 +134,8 @@ export class BridgedRtcProvider implements RtcProvider {
 		const slot = this.slots.get(id);
 		if (!slot) return;
 		this.slots.delete(id);
+		clearTimeout(slot.timer);
+		slot.timer = undefined;
 		slot.local.reject(error);
 		slot.channel.reject(error);
 		try {

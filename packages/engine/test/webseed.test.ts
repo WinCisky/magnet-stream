@@ -39,6 +39,12 @@ describe("web seed URLs", () => {
 		expect(checkWebSeedUrl("https://cdn.example.org/f#x", open)).toBe("https://cdn.example.org/f");
 		expect(publicHost("cdn.example.org.")).toBe(true);
 		expect(publicHost("svc.home.arpa")).toBe(false);
+		// Every trailing dot, and no empty label (review fix).
+		expect(publicHost("router.lan..")).toBe(false);
+		expect(publicHost("localhost...")).toBe(false);
+		expect(publicHost("nas..local")).toBe(false);
+		expect(publicHost(".example.org")).toBe(false);
+		expect(publicHost("cdn.example.org..")).toBe(true);
 	});
 
 	it("at most MAX_WEB_SEEDS, without duplicates, refused ones skipped", () => {

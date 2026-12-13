@@ -272,7 +272,18 @@ export function sanitizeComponent(raw: string): string {
 	// eslint-disable-next-line no-control-regex
 	let s = raw.replace(/[\u0000-\u001f\u007f/\\]/g, "_").trim();
 	if (s === "" || s === "." || s === "..") s = "_";
-	return s.length > 255 ? s.slice(0, 255) : s;
+	return s.length > 255 ? sliceWhole(s, 255) : s;
+}
+
+/**
+ * The first `n` UTF-16 units of `s`, without cutting a surrogate pair in
+ * half (a lone surrogate makes encodeURIComponent throw, e.g. a long name
+ * cut inside an emoji, then put in a magnet's `dn`).
+ */
+export function sliceWhole(s: string, n: number): string {
+	if (s.length <= n) return s;
+	const last = s.charCodeAt(n - 1);
+	return s.slice(0, last >= 0xd800 && last <= 0xdbff ? n - 1 : n);
 }
 
 /** Real (non-padding) files containing piece `p`'s first byte, for v2 piece sizes. */

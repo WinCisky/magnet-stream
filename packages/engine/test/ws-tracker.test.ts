@@ -17,6 +17,7 @@ import {
 	webSocketTrackers,
 	type TextSocketLike,
 } from "../src/index.ts";
+import { publicHost } from "../src/hosts.ts";
 
 const IH = Uint8Array.from({ length: 20 }, (_, i) => i * 7 + 200);
 const ME = Uint8Array.from({ length: 20 }, (_, i) => i + 1);
@@ -43,6 +44,7 @@ export const SDP = [
 ].join("\r\n");
 
 const bin = toBinaryString;
+const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe("binary strings", () => {
 	it("round-trips 20 bytes, rejects other lengths and wide chars", () => {
@@ -178,6 +180,45 @@ describe("which WebSocket trackers are contacted", () => {
 		).toEqual(["wss://tracker.example/announce"]);
 	});
 
+	it("refuses local names and the rest of the private ranges, as web seeds do (IMP-03)", () => {
+		const local = [
+			"wss://router.lan/announce",
+			"wss://nas.local/",
+			"wss://tracker.internal/",
+			"wss://box.home.arpa/",
+			"wss://printer.home/",
+			"wss://srv.corp/",
+			"wss://intranet.intranet/",
+			"wss://host.localdomain/",
+			"wss://tracker/",
+			"wss://tracker./",
+			"wss://[fe80::1]/",
+			"wss://[fc00::1]/",
+			"wss://[fd12:3456::1]/",
+			"wss://[::ffff:10.0.0.1]/",
+			"wss://[::ffff:192.168.0.1]/",
+			"wss://[::]/",
+			"wss://0.0.0.0/",
+			"wss://169.254.1.1/",
+			"wss://172.16.0.1/",
+			"wss://router.lan../",
+			"wss://nas.local.../",
+			"wss://localhost../",
+		];
+		for (const url of local) expect(webSocketTrackers([url]), url).toEqual([]);
+		// Public names and addresses still pass, under the same filter as web seeds.
+		expect(webSocketTrackers(["wss://tracker.openwebtorrent.example/", "wss://8.8.8.8/", "wss://[2001:4860:4860::8888]/", "wss://lan.example.org/"])).toEqual([
+			"wss://tracker.openwebtorrent.example/",
+			"wss://8.8.8.8/",
+			"wss://[2001:4860:4860::8888]/",
+			"wss://lan.example.org/",
+		]);
+		for (const url of [...local, "wss://8.8.8.8/", "wss://lan.example.org/"]) {
+			const host = new URL(url).hostname;
+			expect(webSocketTrackers([url]).length === 1, url).toBe(publicHost(host.replace(/\.$/, "")));
+		}
+	});
+
 	it("allows ws: and wss: to loopback only when asked (local tests on an http page)", () => {
 		expect(webSocketTrackers(["ws://127.0.0.1:9/announce", "ws://192.0.2.1/announce", "wss://localhost:9/", "ws://tracker.example/"], true)).toEqual([
 			"ws://127.0.0.1:9/announce",
@@ -254,6 +295,67 @@ describe("one tracker's life", () => {
 		expect(JSON.parse(sockets[0].sent[2]).event).toBeUndefined();
 		tracker.stop();
 		expect(JSON.parse(sockets[0].sent[3])).toMatchObject({ event: "stopped" });
+	});
+
+	it("sends the session's real counters with `stopped` (IMP-05)", async () => {
+		const sockets: FakeSocket[] = [];
+		const factory = () => sockets[sockets.push(new FakeSocket()) - 1];
+		// With a counters handler: the numbers now, not those of the last announce.
+		const now = { left: 1_000, uploaded: 5_000, downloaded: 9_000 };
+		const a = new WsTracker({ url: "wss://a.example/", infoHash: IH, peerId: ME, factory });
+		a.start({ ...handlers(), prepare: async () => ({ left: 2_000, uploaded: 10, downloaded: 20, offers: [] }), counters: () => now });
+		sockets[0].open();
+		await tick();
+		a.stop();
+		expect(JSON.parse(sockets[0].sent.at(-1)!)).toMatchObject({ event: "stopped", left: 1_000, uploaded: 5_000, downloaded: 9_000 });
+		// Without one (or if it throws): those of the last announce, never zeros.
+		const b = new WsTracker({ url: "wss://b.example/", infoHash: IH, peerId: ME, factory });
+		b.start({
+			...handlers(),
+			prepare: async () => ({ left: 2_000, uploaded: 10, downloaded: 20, offers: [] }),
+			counters: () => {
+				throw new Error("gone");
+			},
+		});
+		sockets[1].open();
+		await tick();
+		b.stop();
+		expect(JSON.parse(sockets[1].sent.at(-1)!)).toMatchObject({ event: "stopped", left: 2_000, uploaded: 10, downloaded: 20 });
+		// `left` stays out while unknown (no metadata yet).
+		const c = new WsTracker({ url: "wss://c.example/", infoHash: IH, peerId: ME, factory });
+		c.start({ ...handlers(), counters: () => ({ uploaded: 3, downloaded: 4 }) });
+		sockets[2].open();
+		await tick();
+		c.stop();
+		const last = JSON.parse(sockets[2].sent.at(-1)!) as Record<string, unknown>;
+		expect(last).toMatchObject({ event: "stopped", uploaded: 3, downloaded: 4 });
+		expect(last).not.toHaveProperty("left");
+	});
+
+	it("tells its owner each time its connection ends: close, failure reason, stop (IMP-04)", async () => {
+		vi.useFakeTimers();
+		try {
+			const sockets: FakeSocket[] = [];
+			const tracker = new WsTracker({ url: "wss://t.example/", infoHash: IH, peerId: ME, factory: () => (sockets.push(new FakeSocket()), sockets.at(-1)!) });
+			const ended = vi.fn();
+			tracker.start({ prepare: async () => ({ uploaded: 0, downloaded: 0, offers: [] }), offer: () => {}, answer: () => {}, ended });
+			sockets[0].open();
+			expect(tracker.connected).toBe(true);
+			sockets[0].close();
+			expect(ended).toHaveBeenCalledTimes(1);
+			expect(tracker.connected).toBe(false);
+			// Reconnected after the back-off, then refused by the tracker.
+			await vi.advanceTimersByTimeAsync(5_000);
+			sockets[1].open();
+			sockets[1].emit("message", JSON.stringify({ "failure reason": "no" }));
+			expect(ended).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(10_000);
+			sockets[2].open();
+			tracker.stop();
+			expect(ended).toHaveBeenCalledTimes(3);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("rate limits what a tracker sends", async () => {

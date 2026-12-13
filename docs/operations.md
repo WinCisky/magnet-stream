@@ -839,7 +839,12 @@ if its server answers cross-origin range requests
 exposed), over https when the site is served over https. Their bytes are a
 path of their own, `webseed`, and `tunnel.webseeds` in the report says why
 web seeds failed or were dropped (`network` is also what a server without
-CORS headers gives). Nothing to configure.
+CORS headers gives: a web seed whose first request fails that way, before
+it ever sent a byte, is dropped at once, since the browser hides the
+difference and retrying cannot help; one that delivered before is retried
+with back-off, IMP-06; the price: a seed whose very first request meets a
+passing network blip, at the start of a session, is dropped too, until the
+next session). Nothing to configure.
 
 ### WebRTC peers
 

@@ -305,7 +305,7 @@ describe("web seeds that misbehave are dropped without blocking the session", { 
 		expect(down.stats.requests).toBe(3);
 	});
 
-	it("no CORS (the browser refuses the response: fetch fails) is retried, then dropped", async () => {
+	it("no CORS (the browser refuses the response: fetch fails) on the first request: dropped at once (IMP-06)", async () => {
 		const torrent = makeTorrent({ seed: 1913, size: MiB, pieceLength: 256 * 1024 });
 		const good = await seed(torrent, SLOW_GOOD);
 		let blocked = 0;
@@ -321,7 +321,24 @@ describe("web seeds that misbehave are dropped without blocking the session", { 
 		const r = await download(torrent, manager(torrent, { urls: [blockedUrl, good.url], fetch: fetchImpl, ...ONE_AT_A_TIME }));
 		expectComplete(r);
 		expect(r.diag.webseeds.dropped).toEqual({ network: 1 });
-		expect(blocked).toBe(3);
+		expect(r.diag.webseeds.failures).toEqual({ network: 1 });
+		expect(blocked).toBe(1);
+	});
+
+	it("a seed that delivered and then fails with a network error is still retried (an outage can clear) (IMP-06)", async () => {
+		const torrent = makeTorrent({ seed: 1920, size: 2 * MiB, pieceLength: 256 * 1024 });
+		const flaky = await seed(torrent);
+		let calls = 0;
+		const fetchImpl: typeof fetch = (input, init) => {
+			calls++;
+			// The first request is served; the next two fail like a dropped connection; then it is back.
+			if (calls === 2 || calls === 3) return Promise.reject(new TypeError("Failed to fetch"));
+			return fetch(input, init);
+		};
+		const r = await download(torrent, manager(torrent, { urls: [flaky.url], fetch: fetchImpl, maxFailures: 3, ...ONE_AT_A_TIME }));
+		expectComplete(r);
+		expect(r.diag.webseeds.failures).toEqual({ network: 2 });
+		expect(r.diag.webseeds.dropped).toEqual({});
 	});
 
 	it("more bytes than asked: the body is cut, the seed dropped", async () => {

@@ -114,7 +114,8 @@ export function magnetUri(m: Pick<Magnet, "infoHashHex" | "v1" | "v2" | "name" |
 		const part = `&${key}=${encodeURIComponent(value)}`;
 		if (out.length + part.length <= MAX_MAGNET_LENGTH) out += part;
 	};
-	if (m.name) add("dn", m.name.slice(0, MAX_NAME));
+	// Lone surrogates (never from parseInfoDict, but a Magnet may come from elsewhere) would make encodeURIComponent throw.
+	if (m.name) add("dn", wellFormed(m.name.slice(0, MAX_NAME)));
 	for (const w of m.webSeeds) add("ws", w);
 	for (const t of m.trackers) add("tr", t);
 	return out;
@@ -157,4 +158,9 @@ export function hexToBytes(hex: string): Uint8Array {
 
 export function bytesToHex(bytes: Uint8Array): string {
 	return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** `s` with any lone surrogate replaced by U+FFFD (String.prototype.toWellFormed, spelled out). */
+function wellFormed(s: string): string {
+	return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
 }

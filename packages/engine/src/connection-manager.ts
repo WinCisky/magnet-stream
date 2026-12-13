@@ -299,6 +299,8 @@ interface WebSeed {
 	retryAt: number;
 	/** Dropped for the session, and why. */
 	dropped: string | undefined;
+	/** It sent bytes at some point this session (IMP-06: a network error then may be an outage, not CORS). */
+	delivered: boolean;
 }
 
 const WEB_SEED_RETRY_MS = 5_000;
@@ -1484,7 +1486,7 @@ export class ConnectionManager {
 		const raw = [...new Set([...(o?.urls ?? []), ...(o?.urlList === false ? [] : (meta.urlList ?? []))])];
 		const urls = webSeedUrls(raw, this.webSeedPolicy());
 		this.webSeedsRefused = raw.length - urls.length;
-		this.webSeeds = urls.map((url, i) => ({ url, key: `webseed:${i}`, live: undefined, transport: undefined, failures: 0, failuresTotal: 0, retryAt: 0, dropped: undefined }));
+		this.webSeeds = urls.map((url, i) => ({ url, key: `webseed:${i}`, live: undefined, transport: undefined, failures: 0, failuresTotal: 0, retryAt: 0, dropped: undefined, delivered: false }));
 	}
 
 	private webSeedPolicy(): WebSeedPolicy {
@@ -1536,6 +1538,7 @@ export class ConnectionManager {
 	private webSeedGone(seed: WebSeed, now: number): void {
 		const delivered = (seed.live?.downloaded ?? 0) > 0;
 		const failure = seed.transport?.failure;
+		if (delivered || (seed.transport?.bytesRead ?? 0) > 0) seed.delivered = true;
 		seed.live = undefined;
 		seed.transport = undefined;
 		if (this.attribution.isBanned(seed.key)) {
@@ -1552,7 +1555,11 @@ export class ConnectionManager {
 		seed.failuresTotal++;
 		const o = this.opts.webSeeds || undefined;
 		const max = Math.max(1, Math.floor(o?.maxFailures ?? WEB_SEED_MAX_FAILURES));
-		if (failure.permanent || seed.failures >= max || seed.failuresTotal >= 4 * max) {
+		// A network error on the very first request of a seed that never sent a
+		// byte is almost always CORS (the browser hides the response; the two
+		// cannot be told apart in JavaScript): retrying cannot help (IMP-06).
+		const neverServed = failure.reason === "network" && !seed.delivered && seed.failuresTotal === 1;
+		if (failure.permanent || neverServed || seed.failures >= max || seed.failuresTotal >= 4 * max) {
 			this.dropWebSeed(seed, failure.reason);
 			return;
 		}

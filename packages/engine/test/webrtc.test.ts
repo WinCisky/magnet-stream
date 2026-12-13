@@ -311,6 +311,51 @@ describe("the session's WebRTC side", () => {
 		web.stop();
 	});
 
+	it("closes the unanswered offers of a tracker that went away, and keeps the answered one (IMP-04)", async () => {
+		const { socket, provider, web } = setup({ offersPerAnnounce: 4 });
+		web.start();
+		socket.open();
+		await tick();
+		const announce = socket.sent[0] as { offers: { offer_id: string }[] };
+		expect(provider.offers).toHaveLength(4);
+		// One is answered before the tracker goes: its connection is being set up.
+		socket.relay({ peer_id: bin(peerId(5)), offer_id: announce.offers[2].offer_id, answer: { type: "answer", sdp: SDP } });
+		socket.readyState = 3;
+		socket.emit("close");
+		// At once, not after offerTimeoutMs: the three unanswered ones are closed.
+		expect(provider.offers.map((o) => o.closed)).toEqual([true, true, false, true]);
+		expect(web.pending).toBe(1);
+		web.stop();
+	});
+
+	it("never keeps offers made for a tracker whose socket closed while they gathered (IMP-04)", async () => {
+		const { socket, provider, web } = setup({ offersPerAnnounce: 3 });
+		web.start();
+		socket.open();
+		// The socket goes before the offers are ready.
+		socket.readyState = 3;
+		socket.emit("close");
+		await tick();
+		expect(provider.offers).toHaveLength(3);
+		expect(provider.offers.every((o) => o.closed)).toBe(true);
+		expect(web.stats.offersSent).toBe(0);
+		expect(socket.sent).toHaveLength(0);
+		web.stop();
+	});
+
+	it("leaves the trackers with the session's counters (IMP-05)", async () => {
+		const socket = new TrackerSocket();
+		const web = new WebPeers(
+			{ provider: new FakeProvider(), trackers: ["wss://t.example/announce"], factory: () => socket, offersPerAnnounce: 0 },
+			{ infoHash: IH, peerId: ME, want: () => false, counters: () => ({ left: 7, uploaded: 8, downloaded: 9 }), connected: () => {} },
+		);
+		web.start();
+		socket.open();
+		await tick();
+		web.stop();
+		expect(socket.sent.at(-1)).toMatchObject({ event: "stopped", left: 7, uploaded: 8, downloaded: 9 });
+	});
+
 	it("closes an offer nobody answers", async () => {
 		vi.useFakeTimers();
 		const { socket, provider, web } = setup({ offersPerAnnounce: 1 });
