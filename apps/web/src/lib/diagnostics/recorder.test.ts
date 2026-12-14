@@ -158,6 +158,20 @@ describe("RecoveryRecorder", () => {
 		expect(quantile(record.seeks.readyMs, MS_BOUNDS, 0.5)).toBe(600);
 	});
 
+	it("counts a fresh start whose first snapshot comes after the first pieces", () => {
+		const { record, at, recorder } = setup();
+		recorder.ready({ pieceLength: MiB, totalLength: PIECES * MiB, files: [{}] } as never, {
+			offset: 0,
+			size: PIECES * MiB,
+			firstPiece: 0,
+			lastPiece: PIECES - 1,
+		}, 0);
+		// The swarm is fast and the page slow: three pieces are in before the first snapshot.
+		at(900, { phase: "recovering", bytesReceived: 3 * MiB, front: 3, verifiedPieces: 3 });
+		expect(record.traits.freshStart).toBe(true);
+		expect(record.milestones.firstPiece).toBe(900);
+	});
+
 	it("tells resumed files apart, and a seek to the end is ready at once", () => {
 		const { record, at, recorder } = setup();
 		recorder.ready({ pieceLength: MiB, totalLength: 3_210_000_000, files: [{}, {}, {}] } as never, {

@@ -352,6 +352,8 @@ export class RecoveryRecorder implements EngineObserver {
 	private lastAt: number;
 	/** Verified pieces when the engine first knew (saved earlier). */
 	private baseline: number | null = null;
+	/** Pieces already verified (from storage) when the recovery started; null until `ready`. */
+	private startVerified: number | null = null;
 	private lastBytes = 0;
 	private lastBytesAt: number;
 	private stallFrom: number | null = null;
@@ -379,6 +381,7 @@ export class RecoveryRecorder implements EngineObserver {
 		traits.torrentSize = coarse(meta.totalLength);
 		traits.files = meta.files.length;
 		traits.resumed = Math.round((100 * verifiedPieces) / (range.lastPiece - range.firstPiece + 1)) / 100;
+		this.startVerified = verifiedPieces;
 		this.changed();
 	}
 
@@ -456,8 +459,11 @@ export class RecoveryRecorder implements EngineObserver {
 	private front(s: EngineSnapshot, now: number, at: number): void {
 		const r = this.record;
 		if (this.baseline === null) {
-			this.baseline = s.verifiedPieces;
-			r.traits.freshStart = s.front === s.cursor;
+			// Nothing stored when the recovery started: a fresh start, even when the first
+			// snapshot comes after the first pieces are in (a fast swarm, a slow page: seen in CI).
+			const fresh = this.startVerified === 0;
+			this.baseline = fresh ? 0 : s.verifiedPieces;
+			r.traits.freshStart = fresh || s.front === s.cursor;
 		}
 		if (s.verifiedPieces > this.baseline) this.mark("firstPiece", at);
 		const last = s.firstPiece + s.states.length - 1;
