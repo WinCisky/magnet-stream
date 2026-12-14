@@ -21,7 +21,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { freePort, startPeersStub } from "@magnet-stream/harness";
 import { mp4ToMkv } from "./mkv-from-mp4.ts";
@@ -49,7 +49,9 @@ async function main(): Promise<void> {
 	// One 16 KiB block every 20 ms (~800 kB/s, about twice the video's
 	// bitrate): a seek soon after the start lands on data not recovered yet.
 	const peer = await startFakePeer({ torrent, blockGapMs: 20 });
-	const stub = await startPeersStub([peer.addr]);
+	// The speed checks at the end swap in a slower peer for their own recovery.
+	let peers = [peer.addr];
+	const stub = await startPeersStub(() => peers);
 	try {
 		const port = await freePort();
 		const PAGE = `http://localhost:${port}/`;
@@ -133,6 +135,13 @@ async function main(): Promise<void> {
 		const windowBytes = Number(await windowLine.getAttribute("data-window-bytes"));
 		check(Math.abs(windowBytes - 30 * bitrate) <= 30 * bitrate * 0.02, `window ${windowBytes} B, expected about ${30 * bitrate} B`);
 
+		// Playback speed (UX-04): Shift+> past 3× stays at 3×, kept for the browser session.
+		for (let i = 0; i < 9; i++) await page.keyboard.press("Shift+Period");
+		check((await region.getAttribute("data-rate")) === "3", `libmedia's rate after Shift+> nine times: ${await region.getAttribute("data-rate")}`);
+		// The whole file in (and saved) first: the reopened video then plays at 3× without waiting for data.
+		const downloadControl = page.locator('[aria-label="Video player"] [aria-label="Download clip.mkv"]').first();
+		await waitUntil(async () => (await downloadControl.getAttribute("aria-disabled")) === null, 120_000, "the MKV was never complete");
+
 		// Reopened, a seek before the first play picks where it starts (as a
 		// remembered position does) and starts it: libmedia goes there before
 		// decoding anything, so the clock never shows the start of the file.
@@ -160,15 +169,38 @@ async function main(): Promise<void> {
 			`a seek before the first play went through the start of the file: ${[...new Set(seen)].join(" ")}`,
 		);
 		const preSeekMs = Date.now() - preSeekAt;
+		// The reopened video kept 3× (sessionStorage) and libmedia plays at it, past
+		// its own 2× clamp (player.ts unclampRate): its clock runs about 3 s a second, after a seek too.
+		check((await region.getAttribute("data-rate")) === "3", `the reopened video's rate: ${await region.getAttribute("data-rate")}`);
+		// Measured over 5 s each, from seeks back (20+ s from 22 s at 3× would run past the end).
+		const clock: number[] = [];
+		for (const skips of [2, 1]) {
+			const beforeBack = await position(page);
+			for (let i = 0; i < skips; i++) await page.keyboard.press("ArrowLeft");
+			await waitUntil(async () => (await position(page)) < beforeBack - 5, 10_000, "the seek back didn't happen");
+			await new Promise((r) => setTimeout(r, 500));
+			clock.push(await clockRate(page));
+		}
+		check(clock.every((c) => c >= 2.7 && c <= 3.3), `libmedia's clock at 3×: ${clock.map((c) => c.toFixed(2)).join(", ")} s per second`);
 
 		if (failed || process.env.E2E_DEBUG) {
 			console.log("SLIDER max", await page.locator('[role="slider"][aria-label="Seek"]').getAttribute("aria-valuemax"));
 			console.log("LOGS", logs.slice(-40).join("\n"));
 		}
+		// The rate in a fresh recovery (its own browsing session) from a slower
+		// peer (about 50 s for the file): the picker's window grows with it.
+		const slow = await startFakePeer({ torrent, blockGapMs: 50 });
+		peers = [slow.addr];
+		let speed: string;
+		try {
+			speed = await speedChecks(browser, PAGE, torrent.magnet, Math.round(torrent.totalLength / DURATION_S));
+		} finally {
+			await slow.close();
+		}
 		await browser.close();
 		check(foreign.length === 0, `requests outside the site and its services: ${[...new Set(foreign)].join(" ")}`);
 		console.log(
-			`libmedia: MKV playing ${startMs} ms after the paste (${startHold}), seek from ${from} s to ${target} s at ${before.toFixed(1)}% recovered resumed in ${resumeMs} ms (${resumes.join(" ")}), reopened and sought to 20 s before playing: at 22 s in ${preSeekMs} ms, window ${windowBytes} B, wasm from the site: ${[...new Set(wasm)].join(" ") || "none"}`,
+			`libmedia: MKV playing ${startMs} ms after the paste (${startHold}), seek from ${from} s to ${target} s at ${before.toFixed(1)}% recovered resumed in ${resumeMs} ms (${resumes.join(" ")}), reopened and sought to 20 s before playing: at 22 s in ${preSeekMs} ms, window ${windowBytes} B, clock at 3× ${clock.map((c) => c.toFixed(2)).join(" / ")} s/s, ${speed}, wasm from the site: ${[...new Set(wasm)].join(" ") || "none"}`,
 		);
 	} finally {
 		await peer.close();
@@ -176,6 +208,79 @@ async function main(): Promise<void> {
 		site?.close();
 		if (siteDir) rmSync(siteDir, { recursive: true, force: true });
 		await dev?.stop();
+	}
+}
+
+/** Milliseconds of video per millisecond, over 5 s (the player's clock, read every 250 ms). */
+async function clockRate(page: Page): Promise<number> {
+	const region = page.locator('[aria-label="Video player"]');
+	const from = Number(await region.getAttribute("data-current-ms"));
+	const at = Date.now();
+	await new Promise((r) => setTimeout(r, 5_000));
+	return (Number(await region.getAttribute("data-current-ms")) - from) / (Date.now() - at);
+}
+
+/**
+ * Playback speed (UX-04) in a new browsing session, a fresh recovery (the
+ * picker reports its window while it runs): before the first play, ⚙ ›
+ * Speed › preset 1.5, then Shift+> six times → 3×. libmedia's
+ * `getPlaybackRate` (the player's `data-rate`) follows, and the picker's
+ * window (30 s at the bitrate) grows with the rate; playback starts at it.
+ */
+async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bitrate: number): Promise<string> {
+	const context = await browser.newContext();
+	const page = await context.newPage();
+	try {
+		await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+		const box = page.locator('textarea[aria-label="Magnet link"]');
+		await box.waitFor({ timeout: 30_000 });
+		await box.click();
+		await page.keyboard.insertText(magnet);
+		await page.locator('button[aria-label="Search"]').click();
+		const region = page.locator('[aria-label="Video player"]');
+		await page.locator('[aria-label="Video player"][data-player="libmedia"]').waitFor({ state: "attached", timeout: 60_000 });
+		const windowLine = page.getByTestId("playback-window");
+		const windows: string[] = [];
+		/** The picker's window and the bitrate it was given follow the rate (within 2 %). */
+		const windowAt = async (rate: number, timeoutMs = 15_000) => {
+			let last = "";
+			const ok = await waitUntil(
+				async () => {
+					const bytes = Number(await windowLine.getAttribute("data-window-bytes"));
+					const rateBytes = Number(await windowLine.getAttribute("data-bitrate"));
+					last = `window ${bytes} B, bitrate ${rateBytes} B/s`;
+					return Math.abs(bytes - 30 * bitrate * rate) <= 30 * bitrate * rate * 0.02 && Math.abs(rateBytes - bitrate * rate) <= bitrate * rate * 0.02;
+				},
+				timeoutMs,
+				"",
+			).then(
+				() => true,
+				() => false,
+			);
+			check(ok, `libmedia speed ${rate}×: ${last}, expected the window ${30 * bitrate * rate} B at ${bitrate * rate} B/s`);
+			windows.push(`${rate}×: ${last}`);
+		};
+		const rate = async () => region.getAttribute("data-rate");
+
+		await windowAt(1, 40_000);
+		check((await rate()) === "1", `libmedia speed: ${await rate()} at first`);
+		await region.hover();
+		await page.getByRole("button", { name: "Settings" }).click();
+		await page.getByRole("menuitem", { name: /^Speed/ }).click();
+		await page.getByRole("radio", { name: "1.5", exact: true }).click();
+		check((await rate()) === "1.5", `libmedia speed after the preset 1.5: ${await rate()}`);
+		await page.keyboard.press("Escape");
+		await page.getByTestId("playback-speed").waitFor({ state: "detached", timeout: 5_000 });
+		await windowAt(1.5);
+		for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+Period");
+		check((await rate()) === "3", `libmedia speed after Shift+> six times: ${await rate()}`);
+		await windowAt(3);
+		await page.locator('button.size-16[aria-label="Play"]').click();
+		await waitUntil(async () => (await position(page)) >= 1, 90_000, "libmedia speed: never played");
+		check((await rate()) === "3", `libmedia speed once playing: ${await rate()}`);
+		return `speed windows ${windows.join(", ")}`;
+	} finally {
+		await context.close();
 	}
 }
 
@@ -195,7 +300,7 @@ async function percent(page: Page): Promise<number> {
 		.first()
 		.innerText({ timeout: 500 })
 		.catch(() => "");
-	const m = /([\d.]+)%/.exec(text);
+	const m = /([\d.]+)\s*%/.exec(text);
 	return m ? Number(m[1]) : 0;
 }
 

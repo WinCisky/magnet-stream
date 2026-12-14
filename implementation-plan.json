@@ -869,7 +869,8 @@
         "1. `npm run e2e` green"
       ],
       "security": [],
-      "status": "todo"
+      "status": "done",
+      "review": "Search button gone from the player top bar ('Other videos' icon + count on mobile); download is a player control (DownloadButton `inPlayer` variant: `.control`, aria-disabled until complete, tooltip 'Available when fully downloaded \u00b7 NN %' (max 99 while pending) portaled into the frame, SW attachment link or streaming save, 4 s double-press guard, Enter/Space on the pending link, tooltip closes with the bar); `PlayerDownload` prop, no engine access from the player. Human decision: the error overlay keeps the Download control (design.md \u00a76 line). Sonnet/high subagent; reviewed by lead + cavecrew-reviewer (4 risks fixed in round 2, 2 rejected). e2e: stream-session (pending, tooltip in frame, keyboard focus, enabled, bytes match), browser-session (overlay control enabled when complete). verify exit 0. Open for U5: 44 px coarse-pointer controls, Subtitles/Audio order."
     },
     {
       "id": "U3-02",
@@ -921,7 +922,8 @@
         "1. `npm run e2e` green"
       ],
       "security": [],
-      "status": "todo"
+      "status": "done",
+      "review": "Progress block (data-testid progress-block) with every line always rendered and '—' placeholders; text from a snapshot throttled to 1/s (immediate on phase, piece count, errors; guarded after unmount); fixed-decimal formatters in files.ts (formatBytesFixed/RateFixed/PercentFixed/EtaFixed, non-finite → '—', '100.0' only at complete) with unit tests; rate out of line 2 (goes to the speed tag); mobile line 2 drops 'pieces' (design sketch); one truncated error line; speed-tag slot left on line 1. Sonnet/high subagent, 3 rounds: lead (screenshots) rejected figure-space padding and a fixed 160 px map slot; cavecrew-reviewer: unmount timer, non-finite, 100.0, error truncation, 'not saved' rule, polled height check fixed. Accepted: one-time shift at the first snapshot (placeholder h-24), 2-line reservation of peers/requests on mobile. e2e: stream-session polls the block height (spread ≤ 0.5 px, 1280×720 and 375×667). verify exit 0."
     },
     {
       "id": "U3-03",
@@ -976,7 +978,8 @@
         "1. `npm run e2e` green"
       ],
       "security": [],
-      "status": "todo"
+      "status": "done",
+      "review": "health.ts streamHealth (needed = bitrate × speed; time-weighted EMA τ 5 s, 2 s warm-up; text = smoothed ratio, colour/level from a held ratio with ±5 % hysteresis that settles after 3 s steady; oklch red ≤0.8 / yellow 1.0 / green ≥1.5; measuring / rate / complete) + 32 unit tests; speed-tag.svelte (Badge status styles on a button, min width, tabular-nums, '· 1.4×' desktop only, tooltip by hover/focus/tap with rates, need at speed, relay status; data-state/level/ratio/escalation; live region announces bands only); alert, 'Keep buffering', escalation line and keep_buffering counter removed; playback-window line shows the video's own bitrate (+ need at speed ≠ 1 on desktop); docs/player.md; operations.md/README wording of PUBLIC_SLOW_NOTICE_SECONDS fixed by lead. Opus/high subagent, 2 rounds; lead (screenshots 375/1920 light/dark, tooltip) + Opus cavecrew-reviewer: hysteresis bias, live-region spam, 'joined · 0 peers', red check proven late in the download, green margin, mobile line fixed. e2e: few-seeders-session (red in the late window, joined, tooltip '1 peer', complete), stream-session (green ≥ 0.6, complete, placement at both viewports). 'joining' not required (milliseconds on loopback). verify exit 0."
     },
     {
       "id": "U3-04",
@@ -1034,7 +1037,8 @@
       "security": [
         "The stored rate is untrusted: parsed and clamped"
       ],
-      "status": "todo"
+      "status": "done",
+      "review": "speed.ts (clamp [1,3], 0.05 rounding, ±0.25 keys, format, strict sessionStorage parse) + tests; MediaPlayer.setRate / PlayerState.rate: native playbackRate + defaultPlaybackRate, preservesPitch, survives reload; libmedia setPlaybackRate with its private 2× clamp lifted at runtime (`unclampRate`, guarded by libmedia-rate.test.ts; accepted by lead over a build patch); wantedRate applied to every player incl. fallback, display/onRate/bitrate follow the rate in force; ⚙ menu (up, inside the frame; desktop sub-menu left, mobile panel replaces the list) with playback-speed.svelte (slider, −/+, presets toggle-group); Shift+>/< incl. AltGr; effective bitrate (capped) to engine.setBitrate; page `playbackRate` state for the speed tag; docs/player.md. Opus/high subagent, 2 rounds; lead (screenshots 1920/375/full screen) + Opus cavecrew-reviewer: placement, focus at ends and on Back, rate in force, AltGr, bitrate cap, e2e flakiness (slow peer, complete before reload, 5 s clock) fixed. e2e: stream-session (keyboard, UI presets, slider, mobile panel, in-frame boxes, window grows 1→1.5→3×), libmedia-session (3×, reload keeps it, clock ≈3 s/s after a seek). verify exit 0. For U5: subtitles/audio into ⚙ on mobile, Subtitles/Audio order, Slider thumb label in the primitive; native→libmedia fallback not covered by e2e (no fixture)."
     },
     {
       "id": "U4-01",

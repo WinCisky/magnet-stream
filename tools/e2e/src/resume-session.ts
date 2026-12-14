@@ -98,7 +98,7 @@ async function main(): Promise<void> {
 		// 2. Reload in the middle: resume without discovery or BEP 9, and complete.
 		await page.reload({ waitUntil: "domcontentloaded" });
 		try {
-			await page.getByText("complete", { exact: false }).waitFor({ timeout: 180_000 });
+			await page.getByText("· complete", { exact: false }).waitFor({ timeout: 180_000 });
 		} catch (e) {
 			console.log("PAGE:\n", (await page.locator("body").innerText()).slice(0, 1500));
 			throw e;
@@ -148,7 +148,7 @@ async function main(): Promise<void> {
 		await tabA.goto(PAGE, { waitUntil: "domcontentloaded" });
 		await paste(tabA, magnet(ih, "show"));
 		await tabA.getByRole("button", { name: /ep1\.mkv/ }).first().click({ timeout: 60_000 });
-		await tabA.getByText("complete", { exact: false }).waitFor({ timeout: 180_000 });
+		await tabA.getByText("· complete", { exact: false }).waitFor({ timeout: 180_000 });
 		const opened = await pieceStore(tabA, ih);
 		check(opened.ephemeral && has(opened.pieces, EP1), `ep1 open: ephemeral ${opened.ephemeral}, pieces ${opened.pieces.length}`);
 		check(!(await memory(tabA, ih)).saved, "a torrent opened with saving off is marked saved");
@@ -188,7 +188,7 @@ async function main(): Promise<void> {
 		// Watched and closed: nothing left in OPFS, nothing in the Saved list.
 		await paste(tabC, magnet(ih, "show"));
 		await tabC.getByRole("button", { name: /ep1\.mkv/ }).first().click({ timeout: 60_000 });
-		await tabC.getByText("complete", { exact: false }).waitFor({ timeout: 180_000 });
+		await tabC.getByText("· complete", { exact: false }).waitFor({ timeout: 180_000 });
 		check(has((await pieceStore(tabC, ih)).pieces, EP1), "ep1's pieces aren't in OPFS while it is open");
 		await tabC.getByRole("button", { name: "Home" }).click();
 		await waitUntil(async () => (await pieceStore(tabC, ih)).names.length === 0, 15_000, "pieces left after closing the video with saving off");
@@ -225,7 +225,7 @@ async function percent(page: Page): Promise<number> {
 		.first()
 		.innerText({ timeout: 500 })
 		.catch(() => "");
-	const m = /([\d.]+)%/.exec(text);
+	const m = /([\d.]+)\s*%/.exec(text);
 	return m ? Number(m[1]) : 0;
 }
 

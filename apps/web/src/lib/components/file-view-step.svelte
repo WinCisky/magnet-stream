@@ -3,11 +3,15 @@
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import HouseIcon from "@lucide/svelte/icons/house";
 	import ListVideoIcon from "@lucide/svelte/icons/list-video";
-	import SearchIcon from "@lucide/svelte/icons/search";
 	import XIcon from "@lucide/svelte/icons/x";
-	import DownloadIcon from "@lucide/svelte/icons/download";
 	import { Button } from "$lib/components/ui/button/index.js";
-	import { formatBytes } from "$lib/magnet/files";
+	import {
+		UNKNOWN,
+		formatBytes,
+		formatBytesFixed,
+		formatEtaFixed,
+		formatPercentFixed,
+	} from "$lib/magnet/files";
 	import type { TorrentFile } from "$lib/magnet/api";
 	import type { Metainfo } from "@magnet-stream/engine/metainfo";
 	import { RecoveryEngine, type EngineSnapshot } from "$lib/torrent/engine";
@@ -19,8 +23,11 @@
 	import VideoPlayer from "$lib/player/video-player.svelte";
 	import { nativeCandidate } from "$lib/player/native";
 	import { averageBitrate } from "$lib/player/buffering";
+	import { effectiveBitrate, formatRate } from "$lib/player/speed";
+	import { streamHealth, type StreamHealth } from "$lib/player/health";
+	import { MAX_BITRATE } from "$lib/torrent/session-protocol";
 	import type { PlayerEvent } from "$lib/player/player";
-	import { downloadStream, serveFile, streamUrl, streamWorkerReady } from "$lib/stream/bridge";
+	import { serveFile, streamUrl, streamWorkerReady } from "$lib/stream/bridge";
 	import { diagnostics } from "$lib/diagnostics/recorder";
 	import { holdTorrent, savedProgress, type SavedProgress } from "$lib/torrent/library";
 	import { sessionMemory } from "$lib/torrent/memory-db";
@@ -30,10 +37,11 @@
 	import { LEGEND, palette } from "$lib/torrent/palette";
 	import FileName from "./file-name.svelte";
 	import FileTree from "./file-tree.svelte";
-	import DownloadButton from "./download-button.svelte";
+	import type { PlayerDownload } from "./download-button.svelte";
 	import PieceMap from "./piece-map.svelte";
 	import PageShell from "./page-shell.svelte";
 	import PieceStrip from "./piece-strip.svelte";
+	import SpeedTag from "./speed-tag.svelte";
 
 	let {
 		file,
@@ -48,7 +56,6 @@
 		seeders,
 		onSelect,
 		onHome,
-		onSearch,
 	}: {
 		file: TorrentFile;
 		fileIndex: number;
@@ -64,8 +71,6 @@
 		seeders: number;
 		onSelect: (index: number) => void;
 		onHome: () => void;
-		/** Go look up another magnet (the home page). */
-		onSearch: () => void;
 	} = $props();
 
 	const folders = $derived(file.path.split("/").slice(0, -1).join(" / "));
@@ -95,15 +100,71 @@
 	}
 
 	let snapshot: EngineSnapshot | null = $state.raw(null);
-	let videoPlayer: ReturnType<typeof VideoPlayer> | undefined = $state();
-	/** The viewer chose to keep buffering after the "slower than the video" notice. */
-	let buffering = $state(false);
-	const health = $derived(snapshot?.phase === "recovering" ? snapshot.health : null);
+	/**
+	 * What the progress text shows (design §5.4, no layout shift): the
+	 * snapshot refreshed at most once a second, at once when the phase, the
+	 * piece count or an error changes. The piece map stays on the live one.
+	 */
+	let textSnapshot: EngineSnapshot | null = $state.raw(null);
+	/**
+	 * The speed tag's health (U3-03, `health.ts`): computed on every
+	 * snapshot (its average follows the clock), shown with the text, at the
+	 * same pace.
+	 */
+	let textHealth: StreamHealth | null = $state.raw(null);
+	let liveHealth: StreamHealth | null = null;
+	const TEXT_REFRESH_MS = 1000;
+	let textShownAt = 0;
+	let textTimer: ReturnType<typeof setTimeout> | undefined;
+	let textPending: { snapshot: EngineSnapshot; health: StreamHealth } | null = null;
+	/** Set when the page leaves or this component is destroyed: the engine may still emit once more. */
+	let unmounted = false;
 
-	function keepBuffering() {
-		buffering = true;
-		videoPlayer?.pause();
-		diagnostics.count("keep_buffering");
+	function refreshText(s: EngineSnapshot, h: StreamHealth) {
+		if (unmounted) return;
+		const shown = textSnapshot;
+		const now = Date.now();
+		const urgent =
+			!shown ||
+			shown.phase !== s.phase ||
+			shown.states.length !== s.states.length ||
+			shown.storageError !== s.storageError ||
+			shown.swarmError !== s.swarmError ||
+			shown.health?.escalation !== s.health?.escalation ||
+			textHealth?.state !== h.state;
+		if (urgent || now - textShownAt >= TEXT_REFRESH_MS) {
+			clearTimeout(textTimer);
+			textTimer = undefined;
+			textPending = null;
+			textSnapshot = s;
+			textHealth = h;
+			textShownAt = now;
+			return;
+		}
+		// Between two refreshes: the latest snapshot is shown when the second is up.
+		textPending = { snapshot: s, health: h };
+		textTimer ??= setTimeout(() => {
+			textTimer = undefined;
+			if (unmounted) return;
+			if (textPending) {
+				textSnapshot = textPending.snapshot;
+				textHealth = textPending.health;
+			}
+			textPending = null;
+			textShownAt = Date.now();
+		}, TEXT_REFRESH_MS - (now - textShownAt));
+	}
+
+	/** The speed tag's health for a new snapshot: the rate needed is the video's bitrate times the speed (UX-03). */
+	function healthOf(s: EngineSnapshot): StreamHealth {
+		liveHealth = streamHealth({
+			rate: s.phase === "recovering" ? s.rate : null,
+			bitrate: videoBitrate,
+			playbackRate,
+			phase: s.phase,
+			previous: liveHealth,
+		});
+		return liveHealth;
 	}
 	/** File byte the player last read (-1: none yet). */
 	let playhead = $state(-1);
@@ -119,12 +180,58 @@
 		snapshot && snapshot.fileSize > 0 ? (100 * snapshot.contiguousBytes) / snapshot.fileSize : 0,
 	);
 
-	function formatEta(seconds: number): string {
-		const s = Math.round(seconds);
-		const h = Math.floor(s / 3600);
-		const m = Math.floor((s % 3600) / 60);
-		const rest = String(s % 60).padStart(2, "0");
-		return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${rest}` : `${m}:${rest}`;
+	/**
+	 * The progress text, from the throttled snapshot. Every field is always
+	 * there, `—` while its value isn't known: the block never changes height
+	 * or width (design §5.4). Sizes, percentages, times and counts are
+	 * fixed-width strings (files.ts).
+	 */
+	const view = $derived.by(() => {
+		const s = textSnapshot;
+		/** The snapshot once the piece count is known. */
+		const k = s && s.states.length > 0 ? s : null;
+		const complete = s?.phase === "complete";
+		const size = s && s.fileSize > 0 ? s.fileSize : file.size;
+		const pieces = k?.states.length ?? 0;
+		const percent = k && size > 0 ? (100 * k.verifiedBytes) / size : 0;
+		const contiguous = k && size > 0 ? (100 * k.contiguousBytes) / size : 0;
+		const peers = s?.peers;
+		const errors = [s?.storageError, s?.swarmError, s?.phase === "error" ? s.message : null].filter((e): e is string => !!e);
+		return {
+			percent: k ? formatPercentFixed(percent, complete) : UNKNOWN,
+			pieces: k ? `${k.verifiedPieces} / ${pieces}` : `${UNKNOWN} / ${UNKNOWN}`,
+			sizes: `${k ? formatBytesFixed(k.verifiedBytes) : UNKNOWN} of ${formatBytesFixed(size)}`,
+			eta: complete ? "complete" : `ETA ${k && k.phase === "recovering" && k.etaSeconds !== null ? formatEtaFixed(k.etaSeconds) : UNKNOWN}`,
+			playable: k ? formatBytesFixed(k.contiguousBytes) : UNKNOWN,
+			playablePercent: k ? formatPercentFixed(contiguous, complete) : UNKNOWN,
+			peerFields: [
+				`Peers: ${peers ? peers.active : UNKNOWN} fetching (${peers ? peers.connections : UNKNOWN} connections)`,
+				`${peers ? peers.reachable : UNKNOWN} reachable`,
+				`${peers ? peers.seeds : UNKNOWN} seeds`,
+				`${peers ? peers.known || seeders : UNKNOWN} known`,
+				`${peers ? peers.backedOff : UNKNOWN} resting`,
+				`${peers ? peers.banned : UNKNOWN} banned`,
+			],
+			windowBytes: s && s.windowBytes > 0 ? formatBytesFixed(s.windowBytes) : UNKNOWN,
+			// The video's own bitrate; the engine's (`data-bitrate`) is the effective one, times the speed.
+			videoRate: videoBitrate !== null ? mbits(videoBitrate) : UNKNOWN,
+			neededRate: videoBitrate !== null && playbackRate !== 1 ? `needed ${mbits(effectiveBitrate(videoBitrate, playbackRate))} Mbit/s at ${formatRate(playbackRate)}×` : null,
+			requestFields: [
+				`${s ? s.activeRequests : UNKNOWN} requests in flight`,
+				`${s ? s.requests : UNKNOWN} worker requests`,
+				`${s ? s.hashFailures : UNKNOWN} failed checks`,
+				// "Not saved" is hidden while a storage error says why.
+				...(s?.storage === "memory" ? (s.storageError ? [] : ["not saved"]) : [s?.storage === "opfs" ? "on disk" : UNKNOWN]),
+			],
+			errors,
+			storageError: s?.storageError ?? null,
+			status: busy ? `${textSnapshot?.message ?? "Starting"}…` : null,
+		};
+	});
+
+	/** Bytes/s as Mbit/s, one decimal. */
+	function mbits(bytesPerSecond: number): string {
+		return ((bytesPerSecond * 8) / 1e6).toFixed(1);
 	}
 
 	/** `localStorage.setItem("mw-debug", "1")` logs every worker request. */
@@ -165,6 +272,7 @@
 			knownMeta: knownMeta ?? undefined,
 			onSnapshot: (s) => {
 				snapshot = s;
+				refreshText(s, healthOf(s));
 				playhead = engine.stream.lastRead;
 				available = recoveredRanges(s);
 				recorder.sample(s);
@@ -210,17 +318,38 @@
 	/** MP4 and WebM the browser plays itself go to the native <video>. */
 	const nativeUrl = $derived(served && nativeCandidate(baseName) ? served : null);
 
+	/** The video's average bitrate (B/s), once the player read the container; null: not known yet. */
+	let videoBitrate: number | null = $state(null);
+	/**
+	 * The playback speed the player is at (1 to 3, kept for the browser
+	 * session). The speed tag (U3-03, UX-03) reads it: the rate needed is
+	 * the video's bitrate times this.
+	 */
+	let playbackRate = $state(1);
+
 	/**
 	 * What the player reports goes to the diagnostics; once it has read
-	 * the container, the video's average bitrate goes to the recovery (the
-	 * picker's window in bytes, the threshold for another socket).
+	 * the container, the bitrate playback consumes (the video's average
+	 * bitrate times the playback speed) goes to the recovery (the picker's
+	 * window in bytes, the threshold for another socket).
 	 */
 	function onPlayerEvent(event: PlayerEvent) {
 		if (event.type === "loaded") {
-			const bitrate = averageBitrate(file.size, event.durationMs);
-			if (bitrate !== null) engine.setBitrate(bitrate);
+			videoBitrate = averageBitrate(file.size, event.durationMs);
+			sendBitrate();
 		}
 		recorder.playback(event);
+	}
+
+	/** A new playback speed: the effective bitrate changes with it. */
+	function onRate(rate: number) {
+		playbackRate = rate;
+		sendBitrate();
+	}
+
+	function sendBitrate() {
+		// The engine ignores a bitrate past its bounds: at 3× a huge one still counts, at the most it takes.
+		if (videoBitrate !== null) engine.setBitrate(Math.min(MAX_BITRATE, effectiveBitrate(videoBitrate, playbackRate)));
 	}
 
 	function downloadBytes(): ReadableStream<Uint8Array> {
@@ -228,6 +357,16 @@
 		if (!bytes) throw new Error("The video isn't fully recovered yet");
 		return bytes;
 	}
+
+	/** The player's download control: enabled once the whole file is recovered (verified). */
+	const download: PlayerDownload = $derived({
+		state: snapshot?.phase === "complete" ? "ready" : "pending",
+		// Never "100 %" before the last piece is verified.
+		percent: Math.min(99, Math.floor(percent)),
+		href: served,
+		size: file.size,
+		open: downloadBytes,
+	});
 
 	onMount(() => {
 		// OQ-13 (revised): "Save partial video chunks" as the video opens decides
@@ -261,21 +400,31 @@
 			savePosition();
 			if (event.persisted) return;
 			gone = true;
+			unmounted = true;
 			engine.stop();
 			hold.release({ unloading: true });
 		};
 		window.addEventListener("pagehide", onHide);
 		return () => {
 			gone = true;
+			unmounted = true;
 			unserve?.();
 			window.removeEventListener("pagehide", onHide);
 			savePosition();
 			engine.stop();
+			clearTimeout(textTimer);
 			hold.release();
 			recorder.end();
 		};
 	});
 </script>
+
+{#snippet fields(items: string[])}
+	<!-- Fields joined by "·": a line only breaks between fields, never inside one. -->
+	{#each items as item, i (i)}
+		{#if i > 0}&nbsp;·{" "}{/if}<span class="whitespace-nowrap">{item}</span>
+	{/each}
+{/snippet}
 
 <PageShell>
 	{#snippet actions()}
@@ -283,76 +432,40 @@
 			<HouseIcon />
 		</Button>
 		{#if files.length > 1}
-			<Button variant="outline" size="sm" onclick={openPicker}>
+			<Button variant="outline" size="sm" onclick={openPicker} aria-label={`Other videos (${files.length})`}>
 				<ListVideoIcon />
-				Other videos
+				<span class="max-sm:sr-only">Other videos</span>
 				<span class="text-muted-foreground tabular-nums">{files.length}</span>
 			</Button>
 		{/if}
 	{/snippet}
-	{#snippet end()}
-		{#if snapshot?.phase === "complete"}
-			{#if served}
-				<!-- The stream URL as an attachment: the browser saves it as it reads. -->
-				<Button
-					variant="outline"
-					size="sm"
-					href={`${served}?download=1`}
-					onclick={(e: MouseEvent) => {
-						// Through the service worker (a plain link click would leave the page).
-						e.preventDefault();
-						if (served) downloadStream(served);
-						diagnostics.count("video_downloaded");
-					}}
-					aria-label={`Download ${baseName}`}
-					title={`Download ${baseName}`}
-					class="max-sm:w-8 max-sm:px-0"
-				>
-					<DownloadIcon />
-					<span class="max-sm:sr-only">Download</span>
-				</Button>
-			{:else}
-				<DownloadButton name={baseName} size={file.size} open={downloadBytes} />
-			{/if}
-		{/if}
-		<Button
-			variant="outline"
-			size="icon-sm"
-			onclick={() => {
-				diagnostics.count("video_search_opened");
-				onSearch();
-			}}
-			aria-label="Search another magnet"
-			title="Search another magnet"
-		>
-			<SearchIcon />
-		</Button>
-	{/snippet}
 
 	<!-- On wider screens the title gets some room from the top bar. -->
 	<div class="text-center md:mt-6">
-		{#if folders}
-			<p class="text-sm text-muted-foreground"><FileName name={folders} /></p>
-		{/if}
+		<!-- Always three lines: the folders line keeps its height when there are none. -->
+		<p class="text-sm text-muted-foreground">{#if folders}<FileName name={folders} />{:else}&nbsp;{/if}</p>
 		<p class="text-lg font-medium"><FileName name={baseName} /></p>
-		<p class="text-sm text-muted-foreground">
-			{formatBytes(file.size)}
+		<p class="text-sm text-muted-foreground tabular-nums">
+			{formatBytes(file.size)} ·
 			{#if snapshot && snapshot.states.length > 0}
-				· {snapshot.states.length} pieces of {formatBytes(snapshot.pieceLength)}
+				{snapshot.states.length} pieces of {formatBytes(snapshot.pieceLength)}
+			{:else}
+				{UNKNOWN} pieces of {UNKNOWN}
 			{/if}
 		</p>
 	</div>
 
 	{#if playerReady}
 		<VideoPlayer
-			bind:this={videoPlayer}
 			source={engine.stream}
 			url={nativeUrl}
 			name={baseName}
 			{available}
 			{subtitles}
 			startMs={resumeMs}
+			{download}
 			{onTime}
+			{onRate}
 			onEvent={onPlayerEvent}
 		/>
 	{:else}
@@ -360,67 +473,38 @@
 	{/if}
 
 	<div class="mx-auto flex w-full max-w-3xl flex-col gap-5">
-		{#if busy}
-			<div class="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-				<LoaderCircleIcon class="size-4 animate-spin" />
-				<span>{snapshot?.message ?? "Starting"}…</span>
-			</div>
-		{:else if snapshot?.phase === "error"}
-			<p class="text-center text-sm text-destructive">{snapshot.message}</p>
-		{/if}
-
-		{#if health?.belowBitrate}
-			<!-- Degrade honestly (M4-06): the swarm is slower than the video; the file still completes. -->
-			<div
-				role="status"
-				data-testid="below-bitrate"
-				class="flex flex-col items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-center text-sm"
-			>
-				<p>
-					Peers are sending {formatBytes(health.rate)}/s, less than this video needs ({formatBytes(health.bitrate)}/s): playback
-					will stop now and then to buffer. The whole video is still being recovered.
-				</p>
-				{#if buffering}
-					<p class="text-muted-foreground" data-testid="buffering">Paused to buffer: press play whenever you like.</p>
-				{:else}
-					<Button variant="outline" size="sm" onclick={keepBuffering}>Keep buffering</Button>
-				{/if}
-			</div>
-		{/if}
-		{#if health && (health.escalation === "joining" || health.escalation === "joined" || health.escalation === "unavailable")}
-			<p class="text-center text-sm text-muted-foreground" data-testid="escalation" data-state={health.escalation} data-rate={health.rate} data-bitrate={health.bitrate}>
-				{#if health.escalation === "joining"}
-					{health.reason === "slow" ? "The swarm is slow" : "Few peers are sending data"}: asking the relay server to join the swarm…
-				{:else if health.escalation === "joined"}
-					The relay server joined the swarm{#if health.inbound > 0}&nbsp;· {health.inbound}
-						{health.inbound === 1 ? "peer" : "peers"} connected through it{:else}: waiting for peers to connect to it{/if}
-				{:else}
-					The relay server couldn't join the swarm.
-				{/if}
-			</p>
-		{/if}
-
-		{#if snapshot && snapshot.states.length > 0}
+		<!--
+			The progress block (design §5.4): fixed height from start to complete,
+			every line always rendered, `—` for what isn't known yet. The text
+			comes from `view` (refreshed about once a second); the piece map is live.
+		-->
+		<div class="flex flex-col gap-5" data-testid="progress-block">
 			<div class="flex flex-col gap-1 text-center">
-				<p class="text-2xl font-semibold tabular-nums">
-					{percent.toFixed(1)}%
-					<span class="text-base font-normal text-muted-foreground">recovered</span>
+				<!-- On the same line, to the right (on mobile always under the percent, centred): the speed tag (U3-03). -->
+				<div class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 max-sm:flex-col" data-testid="progress-headline">
+					<p class="text-2xl font-semibold tabular-nums">
+						{view.percent}&nbsp;%
+						<span class="text-base font-normal text-muted-foreground">recovered</span>
+					</p>
+					<SpeedTag health={textHealth} swarm={textSnapshot?.phase === "recovering" ? textSnapshot.health : null} {playbackRate} />
+				</div>
+				<!-- On mobile the line drops the word "pieces" (design §5.4) and fits on one line. -->
+				<p class="text-sm text-muted-foreground tabular-nums">
+					<span class="whitespace-nowrap">{view.pieces}<span class="max-sm:hidden">&nbsp;pieces</span></span>&nbsp;·{" "}
+					<span class="whitespace-nowrap">{view.sizes}</span>&nbsp;·{" "}
+					<span class="whitespace-nowrap">{view.eta}</span>
 				</p>
 				<p class="text-sm text-muted-foreground tabular-nums">
-					{snapshot.verifiedPieces} / {snapshot.states.length} pieces · {formatBytes(snapshot.verifiedBytes)} of
-					{formatBytes(snapshot.fileSize)}
-					{#if snapshot.phase === "complete"}
-						· complete
-					{:else if snapshot.phase === "recovering"}
-						· {formatBytes(Math.round(snapshot.rate))}/s{#if snapshot.etaSeconds !== null}&nbsp;· ETA {formatEta(snapshot.etaSeconds)}{/if}
-					{/if}
-				</p>
-				<p class="text-sm text-muted-foreground tabular-nums">
-					Playable from the start: {formatBytes(snapshot.contiguousBytes)} ({contiguousPercent.toFixed(1)}%)
+					Playable from the start: {view.playable} ({view.playablePercent}&nbsp;%)
 				</p>
 			</div>
 
-			<PieceMap {snapshot} />
+			<!-- Its natural height once the piece count is known (a min-height until then). -->
+			{#if snapshot && snapshot.states.length > 0}
+				<PieceMap {snapshot} />
+			{:else}
+				<div class="h-24"></div>
+			{/if}
 
 			<ul class="flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
 				{#each LEGEND as item (item.state)}
@@ -445,29 +529,40 @@
 			</ul>
 
 			<div class="flex flex-col gap-1 text-center text-xs text-muted-foreground tabular-nums">
-				<p>
-					Peers: {snapshot.peers.active} fetching ({snapshot.peers.connections} connections) · {snapshot.peers.reachable} reachable · {snapshot.peers.seeds}
-					seeds · {snapshot.peers.known || seeders} known{#if snapshot.peers.backedOff > 0}&nbsp;· {snapshot.peers.backedOff}
-						resting{/if}{#if snapshot.peers.banned > 0}&nbsp;· {snapshot.peers.banned} banned{/if}
+				<p class="max-md:min-h-[2lh]">
+					{@render fields(view.peerFields)}
 				</p>
-				{#if snapshot.windowBytes > 0}
-					<p data-testid="playback-window" data-window-bytes={snapshot.windowBytes} data-bitrate={snapshot.bitrate}>
-						Playback window {formatBytes(snapshot.windowBytes)}{#if snapshot.bitrate > 0}&nbsp;· video
-							{((snapshot.bitrate * 8) / 1e6).toFixed(1)} Mbit/s{:else}&nbsp;· bitrate not known yet{/if}
-					</p>
-				{/if}
-				<p>
-					{snapshot.activeRequests} requests in flight · {snapshot.requests} worker requests{#if snapshot.hashFailures > 0}&nbsp;·
-						{snapshot.hashFailures} failed checks{/if}{#if snapshot.storage === "memory" && !snapshot.storageError}&nbsp;· not saved{/if}
+				<!--
+					`data-bitrate`: what the engine was given (the video's bitrate times the speed).
+					The "needed" field only from `sm` up (on mobile the speed tag's detail has it): the line never wraps.
+				-->
+				<p data-testid="playback-window" data-window-bytes={textSnapshot?.windowBytes ?? 0} data-bitrate={textSnapshot?.bitrate ?? 0}>
+					{@render fields([`Playback window ${view.windowBytes}`, `video ${view.videoRate} Mbit/s`])}{#if view.neededRate}<span class="max-sm:hidden">&nbsp;·{" "}<span class="whitespace-nowrap">{view.neededRate}</span></span>{/if}
 				</p>
-				{#if snapshot.storageError}
-					<p class="text-destructive" data-testid="storage-error">{snapshot.storageError}</p>
-				{/if}
-				{#if snapshot.swarmError}
-					<p class="text-destructive">{snapshot.swarmError}</p>
-				{/if}
+				<p class="max-md:min-h-[2lh]">
+					{@render fields(view.requestFields)}
+				</p>
+				<!-- The last line is reserved: the status while busy, or the errors (they replace no other line). -->
+				<p
+					class="flex min-h-4 min-w-0 items-center justify-center gap-1.5"
+					class:text-destructive={view.errors.length > 0}
+					title={view.errors.length > 0 ? view.errors.join(" · ") : undefined}
+				>
+					{#if view.errors.length > 0}
+						<!-- One line, whatever the message: the full text is in the title. -->
+						{#if view.storageError}<span class="truncate" data-testid="storage-error">{view.storageError}</span>{/if}
+						{#each view.errors.filter((e) => e !== view.storageError) as error (error)}
+							<span class="truncate">{error}</span>
+						{/each}
+					{:else if view.status}
+						<LoaderCircleIcon class="size-3.5 shrink-0 animate-spin" />
+						<span class="truncate">{view.status}</span>
+					{:else}
+						&nbsp;
+					{/if}
+				</p>
 			</div>
-		{/if}
+		</div>
 	</div>
 
 	{#snippet footer()}

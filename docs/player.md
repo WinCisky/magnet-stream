@@ -32,6 +32,8 @@ window already covers it. Reads steer recovery.
 | `player/native.ts` | `NativePlayer`: a plain `<video>` over the streaming URL |
 | `player/cursor.ts` | `ReadCursor`: libmedia's IO position, waiting detection, resume hold hook |
 | `player/buffering.ts` | start (10 s) / resume (5 s) thresholds, seconds ↔ bytes at the average bitrate |
+| `player/speed.ts` | playback speed: clamp to [1, 3], 0.05 grid, Shift+> / Shift+< steps, display, sessionStorage, effective bitrate |
+| `player/health.ts` | the speed tag's state: download rate (EMA) over the rate the video needs at the current speed, colour, hysteresis (below) |
 | `player/probe.ts`, `codecs.ts` | codecs from the MP4 `moov` / WebM `Tracks`; native verdict; libmedia wasm URLs |
 | `player/tracks.ts`, `webvtt.ts`, `quirks.ts` | track labels, subtitle conversion, AVI fourcc and subtitle encoding fixes |
 | `stream/sw.ts`, `serve.ts`, `http.ts` | the service worker: `/stream/<ih>/<file>`, ranges, 200/206/416/404 |
@@ -96,8 +98,9 @@ container header (and the index: MKV cues, AVI `idx1`, MP4 `moov` may be at
 the end; reading there moves the recovery window there, then back). Once
 loaded: duration, streams, tracks, default subtitles (`initialSubtitle`:
 default-flagged, else forced, else off); the `loaded` event gives the
-recovery the average bitrate (`engine.setBitrate`: window size in bytes,
-socket thresholds). A 250 ms `tick` reads the clock.
+recovery the average bitrate, times the playback speed (`engine.setBitrate`:
+window size in bytes, socket thresholds; see Playback speed). A 250 ms
+`tick` reads the clock.
 
 ### IO: `ReadCursor`
 
@@ -195,6 +198,123 @@ subtitles (`subtitlesBlocked`).
 - One audio track only (Chromium offers no choice; files with more go to
   libmedia); subtitle files are converted to WebVTT `<track>`s.
 
+## Playback speed
+
+1× to 3× in steps of 0.05 (UX-04, docs/design.md §6.2). `MediaPlayer.setRate`
+clamps and rounds (`speed.ts normalizeRate`); `PlayerState.rate` is the
+rate the player reports back (`data-rate` on the frame, for tests).
+
+- **Native**: `playbackRate` and `defaultPlaybackRate` both, with
+  `preservesPitch = true` (voices keep their pitch). A reload after a
+  broken response (`load()`) resets `playbackRate` to
+  `defaultPlaybackRate`, so the rate survives it; seeks don't touch it.
+- **libmedia**: `AVPlayer.setPlaybackRate`. libmedia keeps the rate in its
+  `playRate` field and hands it to every pipeline it starts (first play,
+  seeks, track switches), so it holds across seeks. Decoding, the audio is
+  time-stretched (`setPlayTempo`: tempo without a pitch change), the video
+  renderer's clock follows, and the software decoder skips frames at high
+  rates (high frame rates only); in MSE mode its own `<video>` takes the
+  rate, pitch kept by default. libmedia 1.3.1's `setPlaybackRate` clamps
+  to [0.5, 2] though all of these take more: `unclampRate` (player.ts)
+  makes `playRate` read our rate, so up to 3× reaches every pipeline
+  through libmedia's own calls. `libmedia-rate.test.ts` checks this
+  against the installed libmedia (an upgrade that changes it fails the
+  tests); if the field disappears, the rate stays clamped at 2× and
+  `getPlaybackRate` (hence `PlayerState.rate`) says so.
+- **Asked for vs in force** (`video-player.svelte`): `wantedRate` is what
+  the viewer asked for; it is kept in sessionStorage and applied to every
+  player made, the libmedia one replacing a native player that can't
+  decode the file included (fallback). `rate` is the rate in force, the
+  one the player reports back (`PlayerState.rate`, followed in
+  `onChange`): it is what the menu and panel show, what Shift+> / Shift+<
+  step from, and what `onRate` tells the page. If libmedia stayed clamped
+  at 2×, the page would show 2× and the bitrate would be computed at 2×,
+  while 3× stays asked for. A player just made reports 1× for a moment,
+  until its rate is applied (no bitrate is sent before `loaded` anyway).
+- **Kept** for the browser session: `sessionStorage["mw-playback-rate"]`,
+  read once the player mounts. Untrusted: a plain decimal number, clamped
+  and rounded; anything else is 1×.
+- **Controls**: Settings ⚙ › Speed (a sub-menu on desktop; below 640 px the
+  panel replaces the list, with a back row), `components/playback-speed.svelte`:
+  slider (arrow keys), − / +, presets 1, 1.25, 1.5, 2, 3.
+  - Placement: the menu opens upward from ⚙ (`side="top"`, `align="end"`)
+    and the desktop sub-menu to the list's left, both with the frame as
+    collision boundary: they stay inside the player frame, in full screen
+    too (where nothing else shows).
+  - Focus: opening the sub-menu or the mobile panel focuses the slider;
+    keys inside the panel (arrows, Home/End, PageUp/Down, Tab) stay in it
+    (the menu would move between items, close the sub-menu on ←, or close
+    on Tab), and Tab cycles through its controls. − / + reaching an end
+    are disabled, so focus moves to the slider first; Back focuses the
+    Speed row (the sub-menu's trigger on desktop). Focus never falls to
+    the page.
+  - Keyboard: Shift+> and Shift+< anywhere on the page (not while typing,
+    in a dialog or in a menu) step by 0.25. They also count with AltGr
+    (Ctrl+Alt on Windows), which types `>` / `<` on some layouts; the
+    other shortcuts take plain keys only.
+- **Effective bitrate**: the page (`file-view-step.svelte`) gets the rate
+  in force through `onRate` (on mount and on every change) and sends
+  `averageBitrate × rate`, capped at the engine's `MAX_BITRATE`, to
+  `engine.setBitrate` on `loaded` and on every change: the picker's window
+  (30 s of playback) and the socket threshold grow with the rate. Its
+  `playbackRate` state is what the speed tag (UX-03) reads. The start /
+  resume holds stay in video seconds.
+- **Detail line**: "Playback window X · video N Mbit/s" shows the video's
+  own bitrate (`averageBitrate`); at a speed other than 1× it adds
+  "· needed N Mbit/s at 1.5×" from `sm` up (on mobile the speed tag's
+  detail has the needed rate, and the line stays one line). Its
+  `data-bitrate` stays the effective bitrate the engine was given (the
+  e2e compare it).
+
+## Speed tag
+
+The page says whether the download keeps up with the video with one tag
+on the "NN.N % recovered" line (design §5.4, UX-03; `components/speed-tag.svelte`,
+state from `player/health.ts`). It replaced the "slower than the video"
+alert, its "Keep buffering" button (which paused the player) and the
+separate relay-server line: no alert box is left on the page, and the
+engine's `belowBitrate` (after `PUBLIC_SLOW_NOTICE_SECONDS`) is no longer
+shown.
+
+- **`streamHealth({ rate, bitrate, playbackRate, phase, previous, now })`**
+  (pure; the caller passes the last result back): needed = the video's
+  average bitrate × the playback speed; ratio = smoothed rate / needed.
+  - Smoothing: an EMA of the snapshot rate with a time constant of 5 s
+    (`RATE_TAU_MS`), weighted by the time between calls
+    (`1 − e^(−Δt/τ)`), bias-corrected (no pull towards 0 at the start).
+  - The text shows the smoothed ratio (it refreshes ≤ 1/s anyway).
+  - Hysteresis, on the colour only: the ratio the colour is drawn from
+    (`held`) moves only when the smoothed one is more than 5 %
+    (`HYSTERESIS`, relative) away, and then only to the band's edge; once
+    the smoothed ratio has stayed within ±0.5 % (`STEADY`) of where it was
+    for 3 s (`SETTLE_MS`), `held` settles on it (`settleRatio`). A ramp
+    ends on its true colour; a ratio wavering around a threshold keeps
+    the smoothed one moving and leaves the colour alone.
+  - Level 0 at ratio ≤ 0.8 (red), 0.5 at 1.0 (yellow), 1 at ≥ 1.5 (green),
+    linear in between; the colour interpolates the three oklch stops of
+    design §3 (lightness, chroma and hue).
+  - States: `measuring` (neutral) while the recovery hasn't started, for
+    the first 2 s of rate samples (`WARMUP_MS`), or while the bitrate is
+    unknown (the player hasn't read the container); `rate`; `complete`
+    (green) once every piece of the file is verified.
+- **The tag**: a `Badge` `status` pill (tint and dot from
+  `--status-color`), minimum width and `tabular-nums`, text refreshed with
+  the progress text (≤ 1/s, at once on a change of state or relay):
+  "Measuring…", "2.1 MB/s" plus "· 1.4×" from `sm` up, "Complete". It is
+  a button that opens its tooltip (hover or focus; a tap or Enter toggles
+  it): the rate, the rate needed (with the speed when ≠ 1×) and the relay
+  server while it matters: "…: asking the relay server to join…" (slow
+  download or few peers), "Relay joined · 1 peer" / "· N peers" ("·
+  waiting for peers" while none came in), "The relay server couldn't
+  join". The live region (`role="status"`) is only a visually hidden
+  summary of the band (slower than / about as fast as / faster than the
+  video, complete): the button and its changing name sit outside it, so
+  no number is announced. On mobile the tag sits under the percent,
+  centred.
+- For tests: `data-testid="speed-tag"`, `data-state`, `data-level` (two
+  decimals), `data-ratio`, `data-escalation` (joining | joined |
+  unavailable | none); the tooltip is `data-testid="speed-tag-detail"`.
+
 ## Streaming service worker
 
 `/stream/<40-hex>/<index>` only, GET/HEAD. The worker asks the requesting
@@ -211,11 +331,15 @@ the native player reloads (above).
 
 - Centre button: play (`pressed`), "Play again" at the end (seek to 0).
 - Click on the picture: play/pause; while the first play waits for its
-  buffer, a click (or "Keep buffering") takes it back.
+  buffer, a click takes it back.
 - Seek bar / ←→ (10 s): a seek before the first play picks where it
   starts and starts it.
-- `data-player` (native | libmedia) and `data-buffered` (holds let go:
-  `start:10.1`, `resume:5.0`, `…:end`) for tests and diagnostics.
+- Settings ⚙ (speed) and Shift+> / Shift+< (above).
+- `data-player` (native | libmedia), `data-buffered` (holds let go:
+  `start:10.1`, `resume:5.0`, `…:end`), `data-rate` (the playback rate
+  the player reports) and `data-current-ms` (the player's clock in ms,
+  read every 250 ms by libmedia: the e2e measures the speed with it) for
+  tests and diagnostics.
 - Position saved every 5 s and on page hide; reopened, playback resumes
   there unless within 10 s of the start or 30 s / 5 % of the end
   (`resume.ts`).
@@ -257,13 +381,39 @@ Known limitations (not changed):
 ## Tests
 
 - Unit (`npm test`): `buffering`, `cursor`, `codecs`, `probe`, `quirks`,
-  `tracks`, `webvtt`, `resume`; `stream/http`, `serve`; `torrent/stream`.
+  `tracks`, `webvtt`, `resume`, `speed` (clamp, steps, rounding, keys,
+  sessionStorage), `libmedia-rate` (libmedia's rate handling, for
+  `unclampRate`), `health` (thresholds, oklch interpolation, hysteresis
+  at the yellow and red thresholds and ±4 % around 1.0, ramps to 1.0, 1.5
+  and 0.8 that settle on their true colour and text, the EMA against the
+  clock, unknown bitrate or rate, the speed scaling the need); `stream/http`, `serve`;
+  `torrent/stream`.
 - `e2e:libmedia`: MKV through libmedia — start hold ≥ 10 s, a seek past
   what is recovered holds until 5 s, window from the bitrate; its SRT track
   is compressed with zlib (as mkvmerge writes it) and is shown without
   stopping playback; reopened, a
   seek before the first play starts there without going through the start
-  of the file.
+  of the file. Speed: Shift+> to 3× is kept for the session; once the file
+  is complete, the reopened video plays at 3× (`data-current-ms` over 5 s,
+  twice, each after a seek back: 2.7–3.3 s a second); in a fresh recovery
+  from a slower peer (the window is reported throughout), ⚙ › Speed › 1.5
+  then Shift+> to 3×: libmedia's rate and the picker's window follow.
 - `e2e:stream`: MP4 through the worker and the native player — start and
   resume holds, the worker stopped while a seek's range waits (playback
-  carries on), 200/206/416/404, download.
+  carries on), 200/206/416/404, download; speed in a fresh recovery from a
+  slower peer: Shift+> to 1.5×, ⚙ › Speed › 3 (desktop sub-menu), the
+  slider's ←, + back to 3× (focus kept), Back (focus on the Speed row), the
+  mobile panel with its back row (2×), full screen; the menus stay inside
+  the frame; `playbackRate` with the pitch kept, sessionStorage and the
+  picker's window follow, and the rate holds through the first play and a
+  seek (`-- --speed-screenshots <dir>` saves the panel at 1920×1080,
+  375×667 and in full screen). The speed tag: green-ish (level ≥ 0.6,
+  ratio ≥ 1.2; the peak is logged) before the file completes (the fake
+  peer is about twice the video's bitrate), then "Complete", on line 1 of
+  the progress block, to the right of the percent at 1280×720 and under
+  it at 375×667.
+- `e2e:few` (`few-seeders-session.ts`): with only a NATed seed slower than
+  the video, the tag reflects the escalation (`data-escalation` joined;
+  "joining" lasts milliseconds on loopback and is only reported), goes red
+  (ratio < 0.8, judged only from 15 s after its first rate on), its
+  detail reads the rates and "Relay joined · 1 peer", then "Complete".

@@ -104,10 +104,10 @@ async function main(): Promise<void> {
 		// 2. Two lookups: the show (two videos, ep1 picked) and the clip (one video). Both recovered and saved.
 		await paste(page, showMagnet);
 		await page.getByRole("button", { name: /ep1\.mkv/ }).first().click({ timeout: 60_000 });
-		await page.getByText("complete", { exact: false }).waitFor({ timeout: 120_000 });
+		await page.getByText("· complete", { exact: false }).waitFor({ timeout: 120_000 });
 		await page.getByRole("button", { name: "Home" }).click();
 		await paste(page, clipMagnet);
-		await page.getByText("complete", { exact: false }).waitFor({ timeout: 120_000 });
+		await page.getByText("· complete", { exact: false }).waitFor({ timeout: 120_000 });
 		await page.getByRole("button", { name: "Home" }).click();
 		// A partial video: one piece of four.
 		await plantSaved(page, PARTIAL, { name: "partial.mkv", pieceLength: 64 * 1024, pieces: 4, have: [0] });
@@ -193,7 +193,7 @@ async function main(): Promise<void> {
 		await page.evaluate(() => globalThis.localStorage.setItem("mw-incognito", "on"));
 		await page.getByRole("button", { name: "Back" }).click();
 		await paste(page, clipMagnet);
-		await page.getByText("complete", { exact: false }).waitFor({ timeout: 120_000 });
+		await page.getByText("· complete", { exact: false }).waitFor({ timeout: 120_000 });
 		await page.waitForTimeout(1_000);
 		await page.getByRole("button", { name: "Home" }).click();
 		await openLibrary(page);

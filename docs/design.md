@@ -109,7 +109,7 @@ features open, and lists the inconsistencies found so far.
 |---|---|---|
 | `PageShell` (TopBar) | every page | Left: navigation (Home `outline icon-sm`, or Back `outline sm` with label) and page actions. Right: page-level tools, then the theme toggle. Height 32 px. |
 | `ListRow` (new) | Saved, History, file tree, "Other videos" | One clickable area (`hover:bg-accent rounded-md px-2 py-1.5`): line 1 is the name (`text-sm font-medium`, `FileName` truncation) with an optional badge right-aligned; line 2 is the meta (`text-xs text-muted-foreground tabular-nums`). Trailing actions are `ghost icon-sm`, vertically centred, in a fixed-width slot so rows align. The list is `divide-y rounded-md border`. |
-| `ConfirmDelete` (new, out of `saved-step`) | Saved row, "Delete all", History row, "Clear history" | Trash `ghost icon-sm`, then on click a `destructive sm` "Delete" for 4 s, then a spinner while working. Same timings everywhere. |
+| `ConfirmDelete` (new, out of `saved-step`) | Saved row, "Delete all", History row, "Clear history" | Trash `ghost icon-sm` (in toolbars `ghost sm` with its label), then on click a `destructive sm` confirm for 4 s ("Delete" in rows; in toolbars it repeats the action: "Delete all", "Clear history"), then a spinner while working. Same timings everywhere; one confirm armed per page; a click within 400 ms of arming is ignored. |
 | `StatusLine` | lookup progress, errors, player status | One line of `text-xs` or `text-sm`: muted for progress, `text-destructive` for errors, with an optional spinner `size-4` on the left. Inside the player frame: white 80 %. |
 | `EmptyState` | Saved, History, no search match | One muted `text-sm` sentence, left-aligned, plus an action only if one helps. |
 | `SpeedTag` (new) | player page | §5.4. |
@@ -196,6 +196,7 @@ Mobile                                 Desktop
   - on the left, the summary (`text-xs muted`)
   - on the right, the "Complete only" `Switch` with its label, then "Delete all" (`ConfirmDelete`)
   - on mobile the toolbar wraps onto two lines: the summary, then the controls
+  - "Complete only" filters the list only; the summary always counts everything
 - **History toolbar:**
   - a search `Input` (full width on mobile, `max-w-sm` on desktop), then "Clear history" (`ConfirmDelete`)
   - each row: the torrent name; the meta line reads "opened 2 h ago · last: file name" (or the info-hash prefix when there is no name)
@@ -203,8 +204,11 @@ Mobile                                 Desktop
   - a click on the row opens the magnet
 - **Empty states:**
   - Saved: "Nothing saved yet. Turn on 'Save partial video chunks' in Preferences to keep what you watch."
+  - Saved with "Complete only" on and nothing complete: "No complete video yet."
   - History: "Nothing here yet." In incognito it adds: "Incognito is on: nothing is being added."
+    With entries and Incognito on, the same sentence sits above the list as a `text-xs` muted line.
   - No match: "No match for '…'."
+  - A tab's toolbar is hidden while that tab is empty.
 - Switching tab replaces the URL (`replaceState`). It does not add a
   history entry.
 
@@ -310,6 +314,8 @@ ordered left to right:
     keyboard (`aria-disabled`, not `disabled`), so the tooltip can show.
   - While saving, a spinner replaces the icon. A failed save shows the icon
     in red with the error in the tooltip.
+  - When the video can't be played, the error overlay keeps the Download
+    control under its message (same states and tooltip).
 - **Cast:** see §6.3.
 
 ### 6.1 Settings menu (⚙)

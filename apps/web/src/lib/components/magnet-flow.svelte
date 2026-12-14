@@ -34,8 +34,6 @@
 	// Raw state: passed to the view as props; the objects themselves are not made reactive.
 	let session = $state.raw<PageSession | null>(null);
 	let knownMeta = $state.raw<Metainfo | null>(null);
-	/** Home was opened from a video's search button (for diagnostics). */
-	let searchFromVideo = false;
 	/** Diagnostics of the current session (lookup, tunnel, scout). */
 	let sessionRecorder: SessionRecorder | null = null;
 	/** A failed lookup's session closes after this long without a retry. */
@@ -250,7 +248,6 @@
 
 		const library = url.searchParams.get("library");
 		const inLibrary = library !== null || url.searchParams.has("saved");
-		if (magnet || inLibrary) searchFromVideo = false;
 
 		// The Library (UX-05): `?library=saved|history`; the old `?saved`, or a
 		// tab this page doesn't know, opens Saved and is written the new way.
@@ -317,8 +314,7 @@
 			return;
 		}
 		error = null;
-		diagnostics.count(searchFromVideo ? "magnet_submitted_from_video" : "magnet_submitted");
-		searchFromVideo = false;
+		diagnostics.count("magnet_submitted");
 		runVerification(value, failed?.magnet === value ? failed.file : null, { push: true });
 	}
 
@@ -336,7 +332,6 @@
 		}
 		if (verifying) return;
 		diagnostics.count("torrent_file_opened");
-		searchFromVideo = false;
 		runVerification(input.magnet, null, { push: true, torrent: input.bytes });
 	}
 
@@ -412,10 +407,6 @@
 			seeders={seedersCount}
 			onSelect={handleSelect}
 			onHome={() => navigate(null)}
-			onSearch={() => {
-				navigate(null);
-				searchFromVideo = true;
-			}}
 		/>
 	{/key}
 {:else}

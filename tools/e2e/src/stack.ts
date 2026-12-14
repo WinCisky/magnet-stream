@@ -10,7 +10,7 @@
 // the info dict; the VPS gateway (services/seeders) accepts inbound peers.
 // Open the magnet in the dev server started with the printed variables:
 // after a few seconds the page asks the VPS to join the swarm, the seed
-// connects in, and the page says the swarm is slower than the video.
+// connects in, and the speed tag goes red (slower than the video).
 
 import { readFileSync } from "node:fs";
 import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
@@ -44,7 +44,7 @@ if (!nat) {
 	console.log(JSON.stringify({ scenario: "only NATed peers", magnet, peers: stub.url, gateway: dev.url, vpsGateway: vps.url, tracker: tracker.url }, null, 2));
 	console.log(
 		`\nPUBLIC_SEEDERS_URL=${stub.url} PUBLIC_WORKER_URL=${dev.url} PUBLIC_VPS_GATEWAY_URL=${vps.url} ` +
-			"PUBLIC_ESCALATION_AFTER_SECONDS=10 PUBLIC_SLOW_NOTICE_SECONDS=5 npm run dev -w apps/web",
+			"PUBLIC_ESCALATION_AFTER_SECONDS=10 npm run dev -w apps/web",
 	);
 }
 console.log("stack up; Ctrl-C to stop");

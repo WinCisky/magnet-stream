@@ -20,6 +20,7 @@
 import { averageBitrate, bufferReady, byteAt, waitForBuffer, type BufferView } from "./buffering";
 import { extensionOf } from "./codecs";
 import type { MediaPlayer, PlayerEvent, PlayerState } from "./player";
+import { normalizeRate } from "./speed";
 import type { ByteSource, SubtitleSource } from "./source";
 import type { SubtitleTrack } from "./tracks";
 import { nativeSubtitle, toWebVtt } from "./webvtt";
@@ -144,6 +145,7 @@ export class NativePlayer implements MediaPlayer {
 			subtitleLoading: null,
 			subtitleError: null,
 			subtitlesBlocked: false,
+			rate: 1,
 			error: null,
 		};
 		this.metadata = new Promise((resolve) => (this.metadataDone = resolve));
@@ -154,6 +156,8 @@ export class NativePlayer implements MediaPlayer {
 		const video = document.createElement("video");
 		video.playsInline = true;
 		video.preload = "metadata";
+		// Faster playback keeps the voices' pitch (Chromium's default, made explicit).
+		video.preservesPitch = true;
 		this.video = video;
 		this.on("loadedmetadata", () => this.loaded());
 		this.on("playing", () => {
@@ -183,6 +187,7 @@ export class NativePlayer implements MediaPlayer {
 			this.set({ status: "ended", currentMs: this.state.durationMs });
 			this.reportStats();
 		});
+		this.on("ratechange", () => this.set({ rate: video.playbackRate }));
 		this.on("error", () => this.failed());
 		video.src = opts.url;
 		opts.container.append(video);
@@ -274,6 +279,18 @@ export class NativePlayer implements MediaPlayer {
 	setMuted(muted: boolean): void {
 		this.video.muted = muted;
 		this.set({ muted, needsGesture: muted ? this.state.needsGesture : false });
+	}
+
+	/**
+	 * Both rates: `load()` (a reload after a network error) resets
+	 * `playbackRate` to `defaultPlaybackRate`, so the rate survives it.
+	 */
+	setRate(rate: number): void {
+		const r = normalizeRate(rate);
+		this.video.preservesPitch = true;
+		this.video.defaultPlaybackRate = r;
+		this.video.playbackRate = r;
+		this.set({ rate: this.video.playbackRate });
 	}
 
 	/** The browser plays the file's default audio track (Chromium offers no choice). */
@@ -389,6 +406,7 @@ export class NativePlayer implements MediaPlayer {
 			// Loaded again after a network error: back where it stood.
 			this.reloading = null;
 			video.currentTime = again.ms / 1000;
+			video.playbackRate = video.defaultPlaybackRate;
 			if (again.play && this.state.status === "playing") void video.play().catch(() => {});
 			return;
 		}

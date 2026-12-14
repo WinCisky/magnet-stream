@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { onMount } from "svelte";
+	import { onMount, tick } from "svelte";
+	import { MediaQuery } from "svelte/reactivity";
 	import PlayIcon from "@lucide/svelte/icons/play";
 	import PauseIcon from "@lucide/svelte/icons/pause";
 	import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
@@ -12,13 +13,18 @@
 	import AudioLinesIcon from "@lucide/svelte/icons/audio-lines";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import CircleAlertIcon from "@lucide/svelte/icons/circle-alert";
+	import SettingsIcon from "@lucide/svelte/icons/settings";
+	import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
+	import DownloadButton, { type PlayerDownload } from "$lib/components/download-button.svelte";
+	import PlaybackSpeed from "$lib/components/playback-speed.svelte";
 	import { VideoPlayer, type MediaPlayer, type PlayerEvent, type PlayerState } from "./player";
 	import { NativePlayer, nativeCandidate } from "./native";
 	import { extensionOf, nativePlayable, type MediaCodecs } from "./codecs";
 	import { probeCodecs } from "./probe";
 	import type { ByteSource, SubtitleSource } from "./source";
 	import { formatTime } from "./time";
+	import { formatRate, loadRate, normalizeRate, rateForKey, saveRate } from "./speed";
 
 	let {
 		source,
@@ -27,8 +33,10 @@
 		available = [],
 		subtitles = [],
 		startMs = 0,
+		download = null,
 		onEvent,
 		onTime,
+		onRate,
 	}: {
 		source: ByteSource;
 		/**
@@ -46,9 +54,13 @@
 		subtitles?: SubtitleSource[];
 		/** Where the first play starts (a remembered position), 0: the start. */
 		startMs?: number;
+		/** The download control (design §6): always shown, disabled until the file is complete. Null: none. */
+		download?: PlayerDownload | null;
 		onEvent?: (event: PlayerEvent) => void;
 		/** Playback position, while playing, paused or ended. */
 		onTime?: (ms: number, durationMs: number) => void;
+		/** The playback rate (1 to 3): once mounted (the one kept for the session), then on every change. */
+		onRate?: (rate: number) => void;
 	} = $props();
 
 	const SKIP_MS = 10_000;
@@ -74,6 +86,17 @@
 	/** Holds let go so far ("start:10.2", "resume:5.0", "start:end"), for diagnostics and tests. */
 	let holds: string[] = $state([]);
 	let lastPointer = "mouse";
+	/** Playback speed (UX-04) asked for: kept for the browser session, applied to every player made (a fallback too). */
+	let wantedRate = 1;
+	/** The rate in force, as the player reports it (shown, stepped from, and told to the page). */
+	let rate = $state(1);
+	/** Settings menu: the speed sub-menu (desktop), or the speed panel in place of the list (mobile). */
+	let speedOpen = $state(false);
+	let settingsPanel: "speed" | null = $state(null);
+	let settingsContent: HTMLElement | null = $state(null);
+	let speedContent: HTMLElement | null = $state(null);
+	/** Design §6.1: below 640 px the panel replaces the menu's list. */
+	const narrow = new MediaQuery("(max-width: 639.98px)");
 
 	const duration = $derived(s?.durationMs ?? 0);
 	const shown = $derived(dragging ?? (duration > 0 ? (s?.currentMs ?? 0) / duration : 0));
@@ -87,6 +110,8 @@
 		const container = stage;
 		if (!container) return;
 		const probing = new AbortController();
+		wantedRate = loadRate();
+		followRate(wantedRate);
 		void choose(probing.signal).then(
 			({ native, codecs }) => {
 				if (probing.signal.aborted) return;
@@ -128,12 +153,17 @@
 
 	function onChange(next: PlayerState) {
 		s = next;
+		followRate(next.rate);
 		if (next.status === "playing" || next.status === "paused" || next.status === "ended") onTime?.(next.currentMs, next.durationMs);
 	}
 
 	function makePlayer(container: HTMLDivElement, nativeUrl: string | null, codecs: MediaCodecs | null = null): MediaPlayer {
 		chosen = nativeUrl ? "native" : "libmedia";
-		if (!nativeUrl) return new VideoPlayer({ container, source, name, subtitles, onChange, onEvent: report });
+		if (!nativeUrl) {
+			const libmedia = new VideoPlayer({ container, source, name, subtitles, onChange, onEvent: report });
+			libmedia.setRate(wantedRate);
+			return libmedia;
+		}
 		const native: NativePlayer = new NativePlayer({
 			container,
 			url: nativeUrl,
@@ -155,6 +185,7 @@
 				if (pressed) void next.play();
 			},
 		});
+		native.setRate(wantedRate);
 		return native;
 	}
 
@@ -169,11 +200,44 @@
 		void player?.play();
 	}
 
-	/** Pause from outside (the page's "Keep buffering"): the recovery goes on, playback waits for the viewer. */
-	export function pause(): void {
+	/** Takes back a first play still waiting for its buffer: playback waits for the viewer. */
+	function pause(): void {
 		// Also takes back a first play still waiting for its buffer.
 		void player?.pause();
 		pressed = false;
+	}
+
+	/**
+	 * A new playback speed: clamped and rounded, kept for the session and
+	 * applied. What the player then reports (onChange) is the rate in force.
+	 */
+	function setRate(next: number) {
+		const r = normalizeRate(next);
+		wantedRate = r;
+		saveRate(r);
+		if (player) player.setRate(r);
+		else followRate(r);
+	}
+
+	/** The rate in force changed: shown, and told to the page (the recovery's bitrate, the speed tag). */
+	function followRate(next: number) {
+		if (next === rate) return;
+		rate = next;
+		onRate?.(next);
+	}
+
+	async function openSpeedPanel() {
+		settingsPanel = "speed";
+		await tick();
+		settingsContent?.querySelector<HTMLElement>('[role="slider"]')?.focus();
+	}
+
+	/** Back from the speed panel to the settings list: focus goes to its Speed row (not lost to the page). */
+	async function closeSpeedPanel() {
+		settingsPanel = null;
+		speedOpen = false;
+		await tick();
+		settingsContent?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
 	}
 
 	/** A tap on the picture shows hidden controls first (touch screens have no hover). */
@@ -236,10 +300,22 @@
 	}
 
 	function onKey(e: KeyboardEvent) {
-		if (!s || s.status === "error" || e.ctrlKey || e.metaKey || e.altKey) return;
+		// AltGr (Ctrl+Alt on Windows) types ">" and "<" on some layouts.
+		const altGraph = e.getModifierState?.("AltGraph") ?? false;
+		if (!s || s.status === "error" || e.metaKey || ((e.ctrlKey || e.altKey) && !altGraph)) return;
 		const target = e.target as HTMLElement | null;
 		if (target?.closest("input, textarea, select, [contenteditable], dialog, [role=menu]")) return;
 		if (document.querySelector("dialog[open]")) return;
+		// Shift+> / Shift+<: 0.25 faster / slower, like YouTube.
+		const stepped = rateForKey(e.key, rate);
+		if (stepped !== null) {
+			setRate(stepped);
+			e.preventDefault();
+			poke();
+			return;
+		}
+		// The other shortcuts are plain keys.
+		if (e.ctrlKey || e.altKey) return;
 		switch (e.key) {
 			case " ":
 			case "k":
@@ -272,12 +348,14 @@
 
 <div
 	bind:this={frame}
-	class="group relative w-full overflow-hidden bg-black select-none {fullscreen ? 'h-full' : 'aspect-video rounded-lg'}"
+	class="player-frame group relative w-full overflow-hidden bg-black select-none {fullscreen ? 'h-full' : 'aspect-video rounded-lg'}"
 	class:cursor-none={!showControls}
 	role="region"
 	aria-label="Video player"
 	data-player={chosen}
 	data-buffered={holds.join(" ")}
+	data-rate={s?.rate}
+	data-current-ms={s ? Math.round(s.currentMs) : undefined}
 	onpointermove={poke}
 	onpointerdown={(e) => {
 		lastPointer = e.pointerType;
@@ -309,6 +387,17 @@
 			<p class="font-medium">This video can't be played here</p>
 			<p class="max-w-md text-sm text-white/60 wrap-anywhere">{s.error}</p>
 			<p class="text-xs text-white/50">Recovery carries on.</p>
+			{#if download}
+				<!-- The same control as in the bar: the file can still be saved once it is complete. -->
+				<div class="text-white">
+					<DownloadButton
+						{name}
+						size={download.size}
+						open={download.open}
+						inPlayer={{ state: download.state, percent: download.percent, href: download.href, portal: frame }}
+					/>
+				</div>
+			{/if}
 		</div>
 	{:else if busy}
 		<div class="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -431,6 +520,15 @@
 				</span>
 				<span class="flex-1"></span>
 
+				{#if download}
+					<DownloadButton
+						{name}
+						size={download.size}
+						open={download.open}
+						inPlayer={{ state: download.state, percent: download.percent, href: download.href, portal: frame, hidden: !showControls }}
+					/>
+				{/if}
+
 				{#if s.audioTracks.length > 1}
 					<DropdownMenu.Root onOpenChange={(open) => (menuOpen = open)}>
 						<DropdownMenu.Trigger>
@@ -520,6 +618,68 @@
 					</DropdownMenu.Root>
 				{/if}
 
+				<!-- Settings (design §6.1): speed; a sub-menu on desktop, the panel in place of the list on mobile. -->
+				<DropdownMenu.Root
+					onOpenChange={(open) => {
+						menuOpen = open;
+						if (!open) {
+							settingsPanel = null;
+							speedOpen = false;
+						}
+					}}
+				>
+					<DropdownMenu.Trigger>
+						{#snippet child({ props })}
+							<button {...props} type="button" class="control" aria-label="Settings" title="Settings">
+								<SettingsIcon class="size-5" />
+							</button>
+						{/snippet}
+					</DropdownMenu.Trigger>
+					<!-- Opens upward and stays in the frame (also in full screen, where nothing else shows). -->
+					<DropdownMenu.Content
+						bind:ref={settingsContent}
+						side="top"
+						align="end"
+						collisionBoundary={frame}
+						collisionPadding={8}
+						portalProps={{ to: frame }}
+						class="dark [color-scheme:dark] {settingsPanel ? 'w-72' : 'w-56'}"
+					>
+						{#if narrow.current && settingsPanel === "speed"}
+							<PlaybackSpeed {rate} onRate={setRate} onBack={closeSpeedPanel} />
+						{:else if narrow.current}
+							<DropdownMenu.Item closeOnSelect={false} onSelect={openSpeedPanel}>
+								<span class="flex-1">Speed</span>
+								<span class="text-muted-foreground text-xs tabular-nums">{formatRate(rate)}×</span>
+								<ChevronRightIcon />
+							</DropdownMenu.Item>
+						{:else}
+							<DropdownMenu.Sub bind:open={speedOpen}>
+								<DropdownMenu.SubTrigger>
+									<span class="flex-1">Speed</span>
+									<span class="text-muted-foreground text-xs tabular-nums">{formatRate(rate)}×</span>
+								</DropdownMenu.SubTrigger>
+								<!-- Beside the list, on the left: the settings button sits at the frame's right edge. -->
+								<DropdownMenu.SubContent
+									bind:ref={speedContent}
+									side="left"
+									align="end"
+									collisionBoundary={frame}
+									collisionPadding={8}
+									class="dark [color-scheme:dark] w-72"
+									onOpenAutoFocus={(e) => {
+										// Into the panel: the slider takes the arrows.
+										e.preventDefault();
+										speedContent?.querySelector<HTMLElement>('[role="slider"]')?.focus();
+									}}
+								>
+									<PlaybackSpeed {rate} onRate={setRate} onBack={closeSpeedPanel} />
+								</DropdownMenu.SubContent>
+							</DropdownMenu.Sub>
+						{/if}
+					</DropdownMenu.Content>
+				</DropdownMenu.Root>
+
 				<button
 					type="button"
 					class="control"
@@ -538,7 +698,8 @@
 </div>
 
 <style>
-	.control {
+	/* :global, so the download button (its own component) looks like the controls here. */
+	.player-frame :global(.control) {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -547,10 +708,13 @@
 		border-radius: 0.375rem;
 		transition: background-color 150ms;
 	}
-	.control:hover {
+	.player-frame :global(.control:hover) {
 		background-color: rgb(255 255 255 / 0.12);
 	}
-	.control:focus-visible {
+	.player-frame :global(.control[aria-disabled="true"]) {
+		opacity: 0.5;
+	}
+	.player-frame :global(.control:focus-visible) {
 		outline: 2px solid white;
 		outline-offset: -2px;
 	}

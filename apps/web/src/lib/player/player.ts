@@ -19,6 +19,7 @@ import type AVPlayerType from "@libmedia/avplayer";
 import { averageBitrate, byteAt, waitForBuffer, type BufferView, type HoldResult } from "./buffering";
 import { codecName, extensionOf, shippedWasmUrl, wasmBaseUrl, type WasmKind } from "./codecs";
 import { ReadCursor } from "./cursor";
+import { normalizeRate } from "./speed";
 import { AVI_HEADER_BYTES, fixAviFourcc, normalizeSubtitle, webGpuFlickers } from "./quirks";
 import type { ByteSource, SubtitleSource } from "./source";
 import {
@@ -63,6 +64,8 @@ export interface PlayerState {
 	 * them (its workers can't hand them over otherwise).
 	 */
 	subtitlesBlocked: boolean;
+	/** The playback rate in force (1 to 3, speed.ts), as the player reports it. */
+	rate: number;
 	error: string | null;
 }
 
@@ -118,6 +121,12 @@ export interface MediaPlayer {
 	seek(ms: number): Promise<void>;
 	setVolume(volume: number): void;
 	setMuted(muted: boolean): void;
+	/**
+	 * Playback speed, clamped to [1, 3] and rounded to 0.05 (speed.ts), pitch
+	 * kept. It holds across seeks and reloads; set it before the first play
+	 * or at any time after.
+	 */
+	setRate(rate: number): void;
 	selectAudio(id: number): Promise<void>;
 	/** A subtitle track's key, or null for none. */
 	selectSubtitle(key: string | null): void;
@@ -189,6 +198,7 @@ export class VideoPlayer implements MediaPlayer {
 		subtitleLoading: null,
 		subtitleError: null,
 		subtitlesBlocked: globalThis.crossOriginIsolated !== true,
+		rate: 1,
 		error: null,
 	};
 	private readonly loaded: Promise<boolean>;
@@ -249,6 +259,8 @@ export class VideoPlayer implements MediaPlayer {
 	private seekTarget: number | null = null;
 	/** Lets a held read go at once (a seek: the position it waited at no longer matters). */
 	private releaseHold: (() => void) | null = null;
+	/** The playback rate asked for (libmedia reads it through `playRate`, see `unclampRate`). */
+	private rate = 1;
 	private readonly onHidden = () => {
 		if (document.visibilityState === "hidden") this.reportStats();
 	};
@@ -431,6 +443,20 @@ export class VideoPlayer implements MediaPlayer {
 		this.set({ muted });
 	}
 
+	/**
+	 * libmedia keeps the rate and applies it to every pipeline it starts
+	 * (first play, seeks, track switches): set once, it holds. Its audio is
+	 * time-stretched (pitch kept); in MSE mode its <video> keeps the pitch
+	 * by default.
+	 */
+	setRate(rate: number): void {
+		this.rate = normalizeRate(rate);
+		const player = this.player;
+		if (!player) return this.set({ rate: this.rate });
+		player.setPlaybackRate(this.rate);
+		this.set({ rate: player.getPlaybackRate() });
+	}
+
 	async selectAudio(id: number): Promise<void> {
 		if (id === this.state.audioId) return;
 		this.chosenAudio = id;
@@ -509,6 +535,9 @@ export class VideoPlayer implements MediaPlayer {
 				enableWorker: true,
 			});
 			this.player = player;
+			unclampRate(player, () => this.rate);
+			// A rate asked for before libmedia loaded.
+			if (this.rate !== 1) this.setRate(this.rate);
 			this.listen(player);
 			const ext = extensionOf(this.opts.name);
 			await player.load(sourceLoader(AVPlayer.IOLoader.CustomIOLoader, this.cursor, ext), { ext });
@@ -865,6 +894,24 @@ export class VideoPlayer implements MediaPlayer {
 			// Diagnostics must never get in the way of playback.
 		}
 	}
+}
+
+/**
+ * libmedia 1.3.1's `setPlaybackRate` clamps the rate to [0.5, 2], though
+ * what it drives takes more: the audio render's time stretch
+ * (`setPlayTempo`: tempo without changing the pitch), the video render's
+ * clock and the software decoder's frame skipping (up to 8×), and the MSE
+ * <video>'s `playbackRate`. It stores the rate in `playRate`, then every
+ * call it makes reads it back from there (in `setPlaybackRate`, and when a
+ * play, seek or track switch starts a pipeline). Make that field read our
+ * rate: up to 3× then reaches every pipeline through libmedia's own calls.
+ * Checked against the installed libmedia (libmedia-rate.test.ts); if the
+ * field is gone, the rate stays clamped at 2× (`getPlaybackRate` says so).
+ */
+function unclampRate(player: AVPlayerType, rate: () => number): void {
+	const field = Object.getOwnPropertyDescriptor(player, "playRate");
+	if (!field?.configurable || !("value" in field)) return;
+	Object.defineProperty(player, "playRate", { configurable: true, enumerable: true, get: rate, set: () => {} });
 }
 
 /** libmedia's custom IO over our cursor (its reads run on this thread). */

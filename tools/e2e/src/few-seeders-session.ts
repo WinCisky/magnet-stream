@@ -9,7 +9,9 @@
 //    opens the VPS tunnel and asks it to join the swarm; the VPS gateway
 //    announces itself to the tracker, the seed connects in, and the file
 //    comes through the VPS. The seed is slower than the video (a real MP4):
-//    the page says so, offers to keep buffering, and the file completes.
+//    the speed tag (design §5.4, U3-03) goes red, reflects the escalation
+//    (its detail names the relay and the peer it brought), and reads
+//    "Complete" once the file is.
 //
 //   chromium (system or CHROMIUM_PATH) + fake peers + fake tracker + /peers stub
 //   + wrangler dev (primary) + the VPS gateway (escalation, inbound peers)
@@ -31,9 +33,8 @@ import { spreadSamples } from "./mp4-spread.ts";
 import { ROOT, buildSite, findChromium, serveSite, waitFor, type SiteGateway } from "./site.ts";
 
 const FIXTURE = new URL("../fixtures/clip-vp9.mp4", import.meta.url);
-/** Short thresholds for the test (the defaults are 90 s and 30 s). */
+/** A short threshold for the test (the default is 90 s). */
 const ESCALATE_AFTER_S = 6;
-const NOTICE_AFTER_S = 3;
 /** The late seed unchokes after this long (an optimistic rotation is ~30 s). */
 const UNCHOKE_DELAY_MS = 30_000;
 
@@ -95,7 +96,6 @@ async function main(): Promise<void> {
 		buildSite(stub.url, gateway, siteDir, {
 			PUBLIC_VPS_GATEWAY_URL: vps.url,
 			PUBLIC_ESCALATION_AFTER_SECONDS: String(ESCALATE_AFTER_S),
-			PUBLIC_SLOW_NOTICE_SECONDS: String(NOTICE_AFTER_S),
 		});
 		site = await serveSite(siteDir, port);
 		await waitFor(PAGE, 30_000);
@@ -120,36 +120,56 @@ async function main(): Promise<void> {
 		console.log(`late seed: waited ${(lateMs / 1000).toFixed(1)} s, 1 connection, ${lateSeed.stats.served} blocks`);
 		await home(page);
 
-		// 2. Only a NAT seed: escalation to the VPS, the notice, the file completes.
+		// 2. Only a NAT seed: escalation to the VPS, the speed tag red, then complete.
 		const socketsBefore = toVps().length;
 		started = Date.now();
 		await paste(page, magnetOf(clip, tracker.url));
+		// Every change of the tag, from the page (a state the poll could miss, as a short "joining").
+		await page.evaluate(watchTag);
 		// The big play button: the player reads the container and reports the bitrate.
 		const play = page.locator('button.size-16[aria-label="Play"]');
 		await play.waitFor({ timeout: 60_000 });
-		const escalation = page.getByTestId("escalation");
-		await escalation.waitFor({ timeout: 60_000 });
-		const joined = page.locator('[data-testid="escalation"][data-state="joined"]');
-		await joined.waitFor({ timeout: 30_000 });
+		const tag = page.getByTestId("speed-tag");
+		const tagAt = async () => JSON.stringify(await tagLog(page).then((l) => l.at(-1)));
+		try {
+			await page.locator('[data-testid="speed-tag"][data-escalation="joined"]').waitFor({ timeout: 90_000 });
+		} catch (e) {
+			console.log(`tag: ${await tagAt()}\nPAGE:\n`, (await page.locator("body").innerText()).slice(0, 2000));
+			throw e;
+		}
 		const escalatedMs = Date.now() - started;
 		check(toVps().length > socketsBefore, "no WebSocket to the VPS gateway");
 		check(toVps().every((u) => new URL(u).pathname === "/v1/tunnel"), `VPS WebSockets: ${toVps().join(" ")}`);
 		await play.click();
-		const notice = page.getByTestId("below-bitrate");
+		// Slower than the video: red (ratio under 0.8), judged only on what the tag showed from
+		// RED_AFTER_MS after its first rate on (the start of a recovery proves nothing about the seed).
+		const red = (t: TagSample) => t.state === "rate" && t.level <= 0.2 && t.ratio < 0.8;
 		try {
-			await notice.waitFor({ timeout: 90_000 });
+			await waitUntil(async () => lateRates(await tagLog(page)).some(red), 90_000);
 		} catch (e) {
-			const at = await escalation.evaluate((el) => `${el.getAttribute("data-state")} rate ${el.getAttribute("data-rate")} bitrate ${el.getAttribute("data-bitrate")}`).catch(() => "");
-			console.log(`health: ${at}\nPAGE:\n`, (await page.locator("body").innerText()).slice(0, 2000));
+			console.log(`tag: ${await tagAt()}\nPAGE:\n`, (await page.locator("body").innerText()).slice(0, 2000));
 			throw e;
 		}
-		const noticeText = await notice.innerText();
-		check(/slower|less than this video needs/.test(noticeText), `notice: ${noticeText}`);
-		await notice.getByRole("button", { name: "Keep buffering" }).click();
-		await page.getByTestId("buffering").waitFor({ timeout: 5_000 });
-		const shown = await page.getByText(/connected through it/).innerText().catch(() => "");
-		check(/1 peer connected through it/.test(shown), `escalation line: ${shown}`);
+		// The detail (hover on desktop): the rate, the rate needed and the relay with the peer it brought.
+		await tag.getByRole("button").hover();
+		const detail = page.getByTestId("speed-tag-detail");
+		await detail.waitFor({ timeout: 5_000 });
+		const shown = (await detail.innerText()).replace(/\s+/g, " ");
+		check(/Download: \d+\.\d (KB|MB)\/s/.test(shown) && /Needed: \d+\.\d (KB|MB)\/s/.test(shown), `the tag's detail lacks the rates: ${shown}`);
+		check(/Relay joined · 1 peer\b/.test(shown), `the tag's detail lacks the relay: ${shown}`);
+		const name = (await tag.getByRole("button").getAttribute("aria-label")) ?? "";
+		check(/^Download speed: \d+\.\d (KB|MB)\/s/.test(name), `the tag's accessible name: ${name}`);
+		await page.mouse.move(2, 2);
+		check((await page.getByTestId("below-bitrate").count()) === 0 && (await page.getByRole("button", { name: "Keep buffering" }).count()) === 0, "the old slower-than-the-video alert is still there");
 		await complete(page, 180_000);
+		await page.locator('[data-testid="speed-tag"][data-state="complete"]').waitFor({ timeout: 5_000 });
+		const log = await tagLog(page);
+		const lateTags = lateRates(log);
+		const escalations = log.map((t) => t.escalation).filter((e, i, all) => e !== all[i - 1]);
+		check(escalations.includes("joined"), `the tag's escalation: ${escalations.join(" → ")}`);
+		// "joining" may last less than a snapshot (200 ms): reported, not required.
+		const sawJoining = escalations.indexOf("joining") >= 0 && escalations.indexOf("joining") < escalations.indexOf("joined");
+		check(log.at(-1)?.state === "complete" && log.at(-1)?.level === 1, `the tag at the end: ${JSON.stringify(log.at(-1))}`);
 		const clipMs = Date.now() - started;
 		const body = await page.locator("body").innerText();
 		check(!/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/.test(body), "the page shows a peer address");
@@ -161,7 +181,8 @@ async function main(): Promise<void> {
 		check(fromVps.every((a) => a.infoHash === clip.infoHashHex), "the VPS gateway announced another torrent");
 		check(natSeed.stats.handshakes >= 1 && natSeed.stats.served > 0, `the NAT seed: ${natSeed.stats.handshakes} handshakes, ${natSeed.stats.served} blocks`);
 		console.log(
-			`NAT seed: escalated and joined after ${(escalatedMs / 1000).toFixed(1)} s, rate under the bitrate (${Math.round(bitrate)} B/s) shown, ` +
+			`NAT seed: escalated and joined after ${(escalatedMs / 1000).toFixed(1)} s (tag: ${escalations.join(" → ")}${sawJoining ? "" : ", joining not seen"}), ` +
+				`tag red under the bitrate (${Math.round(bitrate)} B/s; from ${RED_AFTER_MS / 1000} s after its first rate: ${lateTags.length} states, ratio ${Math.min(...lateTags.map((t) => t.ratio)).toFixed(2)}–${Math.max(...lateTags.map((t) => t.ratio)).toFixed(2)}), ` +
 				`complete in ${(clipMs / 1000).toFixed(1)} s, ${natSeed.stats.served} blocks through the VPS`,
 		);
 		// The diagnostics say which path carried the bytes (M4-08): the late seed's
@@ -203,6 +224,56 @@ async function main(): Promise<void> {
 	} finally {
 		await stub.close();
 	}
+}
+
+/** A state of the tag and when it began (page clock, ms). */
+type TagSample = { state: string; level: number; ratio: number; escalation: string; at: number };
+
+/** In the page: records each new state of the speed tag (state, level, ratio, escalation) in `__tagLog`. */
+function watchTag(): void {
+	type El = { getAttribute(n: string): string | null };
+	const w = globalThis as unknown as {
+		__tagLog: TagSample[];
+		document: { body: unknown; querySelector(s: string): El | null };
+		MutationObserver: new (cb: () => void) => { observe(node: unknown, opts: object): void };
+	};
+	w.__tagLog = [];
+	const record = () => {
+		const el = w.document.querySelector('[data-testid="speed-tag"]');
+		if (!el) return;
+		const t = { state: el.getAttribute("data-state") ?? "", level: Number(el.getAttribute("data-level")), ratio: Number(el.getAttribute("data-ratio") || Number.NaN), escalation: el.getAttribute("data-escalation") ?? "", at: Date.now() };
+		const last = w.__tagLog.at(-1);
+		if (!last || JSON.stringify({ ...last, at: 0 }) !== JSON.stringify({ ...t, at: 0 })) w.__tagLog.push(t);
+	};
+	new w.MutationObserver(record).observe(w.document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-state", "data-level", "data-ratio", "data-escalation"] });
+	record();
+}
+
+/** The tag is judged red only from this long after its first rate on. */
+const RED_AFTER_MS = 15_000;
+
+/** The rate states in force from RED_AFTER_MS after the first one: the one current then, and every later one. */
+function lateRates(log: TagSample[]): TagSample[] {
+	const rates = log.filter((t) => t.state === "rate");
+	if (rates.length === 0) return [];
+	const from = rates[0].at + RED_AFTER_MS;
+	const lastBefore = rates.filter((t) => t.at <= from).at(-1);
+	const later = rates.filter((t) => t.at > from);
+	// Nothing changed since: the state before is still in force (once the clock has passed the mark).
+	return Date.now() >= from && lastBefore ? [lastBefore, ...later] : later;
+}
+
+async function tagLog(page: Page): Promise<TagSample[]> {
+	return page.evaluate(() => (globalThis as unknown as { __tagLog?: TagSample[] }).__tagLog ?? []);
+}
+
+async function waitUntil(test: () => Promise<boolean>, timeoutMs: number): Promise<void> {
+	const until = Date.now() + timeoutMs;
+	while (Date.now() < until) {
+		if (await test()) return;
+		await new Promise((r) => setTimeout(r, 250));
+	}
+	throw new Error(`timed out after ${timeoutMs} ms`);
 }
 
 function magnetOf(t: FakeTorrent, trackerUrl?: string): string {

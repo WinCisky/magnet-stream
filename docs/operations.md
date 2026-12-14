@@ -805,7 +805,7 @@ BEP 55 over uTP on the same port (M4-05); nothing to configure.
 |---|---|---|
 | `PUBLIC_VPS_GATEWAY_URL` | `PUBLIC_SEEDERS_URL` if set | the escalation target; `off`, or neither variable set: no VPS gateway, escalation off (a build error with `PUBLIC_DEFAULT_GATEWAY=vps`; the built-in seeders address of builds without variables is never taken for a tunnel gateway) |
 | `PUBLIC_ESCALATION_AFTER_SECONDS` | `90` | few peers or a rate under the bitrate this long: escalate (1–3600) |
-| `PUBLIC_SLOW_NOTICE_SECONDS` | `30` | a rate under the bitrate this long: the page says so (1–3600) |
+| `PUBLIC_SLOW_NOTICE_SECONDS` | `30` | a rate under the bitrate this long: the swarm health's `belowBitrate` flag (the page no longer shows a notice: the speed tag's colour says it, UX-03) (1–3600) |
 | `PUBLIC_ESCALATION_MIN_PEERS` | `2` | "few peers" is fewer than this many delivering (1–64) |
 | `PUBLIC_ESCALATION_WITHDRAW_SECONDS` | `600` | escalated, and the session's own peers enough this long: withdraw the announce (1–3600) |
 

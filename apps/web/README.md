@@ -78,8 +78,8 @@ data path).
 
 On a thin swarm the session asks the VPS gateway to join it (fewer than 2
 peers delivering, or a rate under the video's bitrate, for
-`PUBLIC_ESCALATION_AFTER_SECONDS`, default 90) and the page says when the
-rate stays under the bitrate (`PUBLIC_SLOW_NOTICE_SECONDS`, default 30);
+`PUBLIC_ESCALATION_AFTER_SECONDS`, default 90); the speed tag under the
+player shows how the rate compares with what the video needs (UX-03);
 `PUBLIC_VPS_GATEWAY_URL=off` turns escalation off (docs/operations.md ›
 Escalation to the VPS gateway).
 

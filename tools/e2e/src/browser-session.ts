@@ -153,7 +153,7 @@ async function main(): Promise<void> {
 		const started = Date.now();
 		await page.locator('button[aria-label="Search"]').click();
 		try {
-			await page.getByText("complete", { exact: false }).waitFor({ timeout: 180_000 });
+			await page.getByText("· complete", { exact: false }).waitFor({ timeout: 180_000 });
 		} catch (e) {
 			console.log("URL", page.url());
 			console.log("PAGE:\n", (await page.locator("body").innerText()).slice(0, 1500));
@@ -161,6 +161,15 @@ async function main(): Promise<void> {
 		}
 		const recoveryMs = Date.now() - started;
 		await page.waitForTimeout(1_000);
+		// The fixture isn't a playable video: the player shows its error overlay, which keeps the
+		// same download control (design §6), enabled now that the file is complete.
+		const overlay = page.getByRole("region", { name: "Video player" });
+		check((await overlay.getByText("This video can't be played here").count()) === 1, "the player shows no error for the unplayable fixture");
+		const downloadControl = overlay.getByRole("link", { name: "Download clip.mkv" });
+		await downloadControl.waitFor({ timeout: 10_000 });
+		check((await downloadControl.getAttribute("aria-disabled")) === null, "the download control in the error overlay is still aria-disabled with the file complete");
+		check(/^\/stream\/[0-9a-f]{40}\/0\?download=1$/.test((await downloadControl.getAttribute("href")) ?? ""), `the download control's target: ${await downloadControl.getAttribute("href")}`);
+		check((await page.getByRole("button", { name: "Search another magnet" }).count()) === 0, "the player page still has the search button");
 		// The three numbers as the page shows them (the menu is on the home step).
 		await page.getByRole("button", { name: "Home" }).click();
 		await page.getByRole("button", { name: "Diagnostics" }).click();
@@ -263,7 +272,7 @@ async function main(): Promise<void> {
 		await box2.click();
 		await page.keyboard.insertText(peer.magnet);
 		await page.locator('button[aria-label="Search"]').click();
-		await page.getByText("complete", { exact: false }).waitFor({ timeout: 180_000 });
+		await page.getByText("· complete", { exact: false }).waitFor({ timeout: 180_000 });
 		await page.waitForTimeout(2_500);
 		const after = leecher.stats.received;
 		check(leecher.stats.connections > leecherConnections, "the share-off session never connected to the leecher");
