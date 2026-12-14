@@ -84,8 +84,23 @@ export interface WranglerDevOptions {
 
 export const GATEWAY_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../../apps/gateway");
 
-/** Start `wrangler dev` and wait until it answers. */
+/**
+ * Start `wrangler dev` and wait until it answers. A free port can be taken by
+ * someone else between `freePort()` and wrangler's bind (seen in CI): when the
+ * port was ours to pick, such a start is retried on fresh ports.
+ */
 export async function startWranglerDev(opts: WranglerDevOptions = {}): Promise<WranglerDev> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await startWranglerDevOnce(opts);
+		} catch (e) {
+			const taken = e instanceof Error && /address already in use/i.test(e.message);
+			if (!taken || opts.port !== undefined || attempt >= 3) throw e;
+		}
+	}
+}
+
+async function startWranglerDevOnce(opts: WranglerDevOptions): Promise<WranglerDev> {
 	const port = opts.port ?? (await freePort());
 	// Own local state per instance: parallel instances would lock each other's SQLite files.
 	const state = mkdtempSync(join(tmpdir(), "wrangler-dev-"));

@@ -65,9 +65,12 @@ Astro dev server: prefer background mode (`astro dev --background`, then
 `astro dev stop|status|logs`). Astro docs: https://docs.astro.build.
 
 CI (`.github/workflows/ci.yml`): verify + web build (`check:dist`) + gateway
-dry-run bundle, actionlint, e2e (the browser session enforces 40 billed
-requests/GB and uploads `tools/e2e/results/` as the `measurements`
-artifact; `docs/measurements.md`), dependency audit
+dry-run bundle, actionlint, e2e in three parallel jobs (`npm run
+e2e:core`, `e2e:browser-1`, `e2e:browser-2`; `npm run e2e` runs the three
+in a row; the browser session enforces 40 billed requests/GB and each job
+uploads `tools/e2e/results/` as the `measurements-<group>` artifact;
+`docs/measurements.md`; the runner's own Chrome is used when it has one),
+dependency audit
 (`node scripts/audit-npm.mjs`: high/critical npm advisories fail unless
 accepted, with reason and expiry, in `audit-allowlist.json`; `cargo audit`),
 gitleaks (working tree and history). Deploy (`.github/workflows/deploy.yml`,

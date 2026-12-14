@@ -38,7 +38,8 @@ Where the numbers live (decision OQ-19, option C):
   exceed the budget. Its numbers are written to
   `tools/e2e/results/browser-session.json` (with `pathBytes`: bytes by
   gateway path as the page reports them, all on the primary gateway), kept
-  as the `measurements` artifact of the CI run for 90 days.
+  as the `measurements-browser-1` artifact of the CI run for 90 days
+  (the e2e runs in three parallel jobs, each with its own artifact).
 - **Few seeders, every CI run** (M4-08). `npm run e2e:few-seeders -w
   tools/e2e` runs four scenarios on the full local stack (wrangler dev as
   the primary gateway, the VPS gateway with an inbound port, a fake tracker,
