@@ -21,7 +21,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
-import { chromium, type Page } from "playwright-core";
+import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { closedPort, freePort, startPeersStub } from "@magnet-stream/harness";
 import { pieceStore, plantLeftover, sweepResult } from "./opfs-probe.ts";
@@ -173,13 +173,16 @@ async function main(): Promise<void> {
 		check(has((await pieceStore(tabB, ih)).pieces, [...EP1, ...EP2]), "the start sweep deleted the torrent another tab has open");
 		await tabB.close();
 		// The tab is killed (no pagehide): its pieces stay, and the next start sweeps them.
-		const crashed = new Promise((resolve) => tabA.once("crash", resolve));
+		const crashed = new Promise<boolean>((resolve) => tabA.once("crash", () => resolve(true)));
 		const cdp = await context.newCDPSession(tabA);
 		void cdp.send("Page.crash").catch(() => {});
-		await Promise.race([crashed, new Promise((resolve) => setTimeout(resolve, 10_000))]);
-		const tabC = await context.newPage();
+		check(await Promise.race([crashed, new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 30_000))]), "tab A never crashed");
+		// The crashed tab goes before another page of the site opens: Chromium may otherwise
+		// hand the new page to the dying renderer (it also hosted the site's service worker),
+		// and on a slow runner that navigation hangs (seen in CI).
+		await tabA.close().catch(() => {});
 		// A file of the site that isn't the app (no sweep): the killed tab's pieces are there.
-		await tabC.goto(`${PAGE}favicon.svg`, { waitUntil: "domcontentloaded" });
+		const tabC = await openAfterCrash(context, `${PAGE}favicon.svg`);
 		check(has((await pieceStore(tabC, ih)).pieces, EP1), "the killed tab's pieces were gone before the next start");
 		await tabC.goto(PAGE, { waitUntil: "domcontentloaded" });
 		const sweptC = await sweepResult(tabC);
@@ -281,6 +284,26 @@ function mapBits(page: Page, infoHash: string): Promise<number> {
 			return 0;
 		}
 	}, infoHash);
+}
+
+/**
+ * A new page of the site right after a tab crash. Its first navigation can land in the
+ * crashed renderer while Chromium tears it down and never commit: give it a bounded
+ * wait and, failing that, a fresh page (the storage is the context's, so nothing is lost).
+ */
+async function openAfterCrash(context: BrowserContext, url: string): Promise<Page> {
+	for (let attempt = 1; ; attempt++) {
+		const page = await context.newPage();
+		try {
+			await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15_000 });
+			if (attempt > 1) console.log(`after the crash: page opened on attempt ${attempt}`);
+			return page;
+		} catch (e) {
+			await page.close().catch(() => {});
+			if (attempt >= 4) throw e;
+			await new Promise((resolve) => setTimeout(resolve, 2_000));
+		}
+	}
 }
 
 async function waitUntil(test: () => Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
