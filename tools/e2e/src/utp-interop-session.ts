@@ -90,7 +90,14 @@ class Docker {
 	}
 
 	setup(): void {
-		const build = spawnSync("docker", ["build", "-q", "-t", IMAGE, INTEROP_DIR], { stdio: ["ignore", "ignore", "inherit"] });
+		// The image installs packages from the Ubuntu mirrors, which fail now and then on CI
+		// runners: try the build three times (layers that succeeded are cached) before giving up.
+		let build = spawnSync("docker", ["build", "-q", "-t", IMAGE, INTEROP_DIR], { stdio: ["ignore", "ignore", "inherit"] });
+		for (let attempt = 2; build.status !== 0 && attempt <= 3; attempt++) {
+			console.error(`docker build failed (${build.status ?? build.signal}); attempt ${attempt} of 3 in 10 s`);
+			spawnSync("sleep", ["10"]);
+			build = spawnSync("docker", ["build", "-q", "-t", IMAGE, INTEROP_DIR], { stdio: ["ignore", "ignore", "inherit"] });
+		}
 		if (build.status !== 0) throw new Error(`docker build of ${INTEROP_DIR} failed (${build.status ?? build.signal})`);
 		docker(["network", "create", "--internal", this.network]);
 		cleanups.push(() => void spawnSync("docker", ["network", "rm", "-f", this.network], { stdio: "ignore" }));
