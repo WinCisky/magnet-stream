@@ -2,7 +2,10 @@
 # Cross-origin isolation for the player's threads (SharedArrayBuffer):
 # with these the page is isolated on first load (crossOriginIsolated), with
 # no service worker involved. The only service worker is /stream-sw.js
-# (range requests for the native player, M3-05).
+# (range requests for the native player, M3-05; the Cast receiver at
+# /receiver/ registers the same one). The receiver gets these headers too:
+# Google's CAF and sender scripts send CORP cross-origin, so they load under
+# COEP (docs/operations.md › Chromecast).
 /*
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: require-corp

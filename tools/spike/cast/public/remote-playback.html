@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Cast spike A · Remote Playback API</title>
+	<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+	<h1>A · Remote Playback API (<code>video.remote</code>)</h1>
+	<p class="note">Throw-away spike (U4-01). Pick a source, wait for "availability", press Cast. The bytes of sources 1 and 3 come from this page, as in the site. Video longer than 15 s (Chrome hides remote playback below).</p>
+	<dl id="env"></dl>
+	<fieldset>
+		<legend>Source</legend>
+		<div>1 · local file through the service worker (as the site's native player): <input type="file" id="file-sw" accept="video/*,.mkv"></div>
+		<div>2 · server URL a Cast device could fetch: <select id="media"><option value="">—</option></select> <button id="load-media">Load</button></div>
+		<div>3 · local file through MSE (as libmedia's MSE mode; WebM or fragmented MP4): <input type="file" id="file-mse" accept="video/*"> type <input id="mse-type" size="44" value='video/webm; codecs="vp9, opus"'></div>
+		<div class="note">libmedia's decode mode draws on a canvas: there is no media element to cast.</div>
+	</fieldset>
+	<video id="video" controls playsinline></video>
+	<fieldset>
+		<legend>Remote playback</legend>
+		<dl>
+			<dt>source</dt><dd id="source">—</dd>
+			<dt>availability</dt><dd id="availability">—</dd>
+			<dt>remote.state</dt><dd id="state">—</dd>
+			<dt>bytes read by the media element (sources 1, 3)</dt><dd id="read">0</dd>
+		</dl>
+		<button id="prompt">Cast (remote.prompt())</button>
+		<button id="play">Play</button>
+		<button id="pause">Pause</button>
+		<button id="back">−30 s</button>
+		<button id="fwd">+30 s</button>
+		<button id="half">Seek to 50 %</button>
+		<label><input type="checkbox" id="disable"> disableRemotePlayback</label>
+	</fieldset>
+	<button id="copy">Copy results</button>
+	<textarea id="out" readonly placeholder="results JSON"></textarea>
+	<div id="log"></div>
+	<script type="module" src="/remote-playback.js"></script>
+</body>
+</html>

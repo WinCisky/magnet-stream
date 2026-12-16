@@ -52,6 +52,80 @@ export interface VisitRecord {
 	recoveries: RecoveryRecord[];
 	/** Recoveries past the per-visit cap, not kept. */
 	droppedRecoveries: number;
+	/** Casting this visit (U4-05): counters only. Absent in records from before it, and in visits that never cast. */
+	cast?: CastRecord;
+}
+
+/** Why a cast failed: the Cast machine's error codes (cast/machine.ts `CastErrorCode`) but `session_ended`, which is no failure. */
+export const CAST_FAILURES = ["connect_failed", "connect_timeout", "load_failed", "unsupported", "load_timeout", "receiver_lost"] as const;
+
+/**
+ * Casting (U4-05): how casts went, as counts. No device name, file or
+ * torrent: nothing says what was cast or where.
+ */
+export interface CastRecord {
+	/** Casts asked for (the device picker opened). */
+	started: number;
+	/** Casts that failed, by the machine's error code. */
+	failures: Counts;
+	/** …after which the page's player took playback back (one per failure). */
+	fallbacks: number;
+	/** Sessions ended from Chrome's Cast menu, the TV or another sender (the page played on; not a failure). */
+	endedElsewhere: number;
+	/** Stopped by the viewer (or another file opened). */
+	stopped: number;
+	/** The viewer closed the device picker. */
+	cancelled: number;
+	/** Lost receivers asked back, and those that came back. */
+	rejoins: number;
+	rejoined: number;
+}
+
+export function newCastRecord(): CastRecord {
+	return { started: 0, failures: {}, fallbacks: 0, endedElsewhere: 0, stopped: 0, cancelled: 0, rejoins: 0, rejoined: 0 };
+}
+
+/** A cast record read back from IndexedDB, checked field by field (null: not one). */
+export function parseCastRecord(value: unknown): CastRecord | null {
+	if (typeof value !== "object" || value === null) return null;
+	const v = value as Record<string, unknown>;
+	const count = (n: unknown) => (Number.isSafeInteger(n) && (n as number) >= 0 ? (n as number) : 0);
+	const failures: Counts = {};
+	if (typeof v.failures === "object" && v.failures !== null) {
+		for (const code of CAST_FAILURES) {
+			const n = count((v.failures as Record<string, unknown>)[code]);
+			if (n > 0) failures[code] = n;
+		}
+	}
+	return {
+		started: count(v.started),
+		failures,
+		fallbacks: count(v.fallbacks),
+		endedElsewhere: count(v.endedElsewhere),
+		stopped: count(v.stopped),
+		cancelled: count(v.cancelled),
+		rejoins: count(v.rejoins),
+		rejoined: count(v.rejoined),
+	};
+}
+
+/** Every visit's cast counters added up (null: none cast). */
+export function castTotals(visits: readonly VisitRecord[]): CastRecord | null {
+	let total: CastRecord | null = null;
+	for (const visit of visits) {
+		const c = parseCastRecord(visit.cast);
+		if (!c) continue;
+		total ??= newCastRecord();
+		total.started += c.started;
+		total.fallbacks += c.fallbacks;
+		total.endedElsewhere += c.endedElsewhere;
+		total.stopped += c.stopped;
+		total.cancelled += c.cancelled;
+		total.rejoins += c.rejoins;
+		total.rejoined += c.rejoined;
+		for (const [code, n] of Object.entries(c.failures)) total.failures[code] = (total.failures[code] ?? 0) + n;
+	}
+	return total;
 }
 
 export type Milestone =

@@ -1,3 +1,8 @@
+<script lang="ts" module>
+	/** Opaque per opened file, for the Cast machine (never the info-hash or the file name). */
+	let castKeys = 0;
+</script>
+
 <script lang="ts">
 	import { onMount, tick } from "svelte";
 	import { MediaQuery } from "svelte/reactivity";
@@ -18,6 +23,17 @@
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
 	import DownloadButton, { type PlayerDownload } from "$lib/components/download-button.svelte";
 	import PlaybackSpeed from "$lib/components/playback-speed.svelte";
+	import FramePill from "$lib/components/frame-pill.svelte";
+	import CastButton from "$lib/cast/cast-button.svelte";
+	import CastOverlay from "$lib/cast/cast-overlay.svelte";
+	import { createCastAdapter } from "$lib/cast/adapter";
+	import { createCastController, type CastController, type CastDiagEvent } from "$lib/cast/controller";
+	import { canCast, castFormatOf, probeCastCodecs } from "$lib/cast/format";
+	import { initialState, type CastState } from "$lib/cast/machine";
+	import type { CastFormat } from "$lib/cast/protocol";
+	import { normalizeAppId } from "$lib/cast/sdk";
+	import { castTestHook } from "$lib/cast/test-hook";
+	import { castView } from "$lib/cast/view";
 	import { VideoPlayer, type MediaPlayer, type PlayerEvent, type PlayerState } from "./player";
 	import { NativePlayer, nativeCandidate } from "./native";
 	import { extensionOf, nativePlayable, type MediaCodecs } from "./codecs";
@@ -37,6 +53,7 @@
 		onEvent,
 		onTime,
 		onRate,
+		onCast,
 	}: {
 		source: ByteSource;
 		/**
@@ -61,6 +78,8 @@
 		onTime?: (ms: number, durationMs: number) => void;
 		/** The playback rate (1 to 3): once mounted (the one kept for the session), then on every change. */
 		onRate?: (rate: number) => void;
+		/** Cast counters for the diagnostics (no names, no hashes). */
+		onCast?: (event: CastDiagEvent) => void;
 	} = $props();
 
 	const SKIP_MS = 10_000;
@@ -98,13 +117,28 @@
 	/** Design §6.1: below 640 px the panel replaces the menu's list. */
 	const narrow = new MediaQuery("(max-width: 639.98px)");
 
-	const duration = $derived(s?.durationMs ?? 0);
-	const shown = $derived(dragging ?? (duration > 0 ? (s?.currentMs ?? 0) / duration : 0));
-	const playing = $derived(s?.status === "playing");
+	/**
+	 * Casting (U4-05, docs/player.md › Casting › The UI): the machine's host
+	 * for this file, made on mount. Its adapter (and so the Cast SDK) only
+	 * comes once the file is known to be castable.
+	 */
+	let cast: CastController | null = null;
+	let castState: CastState = $state.raw(initialState());
+	const castUi = $derived(castView(castState));
+	/** The receiver has playback: the controls drive it, the page's player waits paused. */
+	const remote = $derived(castUi.remote);
+
+	const duration = $derived(remote && castState.ctx.duration ? castState.ctx.duration : (s?.durationMs ?? 0));
+	/** Where playback is: the receiver's last known position while casting. */
+	const position = $derived(remote ? castState.ctx.position : (s?.currentMs ?? 0));
+	const shown = $derived(dragging ?? (duration > 0 ? Math.min(position / duration, 1) : 0));
+	const playing = $derived(remote ? castState.ctx.playing : s?.status === "playing");
+	/** The rate shown and stepped from: the receiver's while casting. */
+	const shownRate = $derived(remote ? castState.ctx.rate : rate);
 	const busy = $derived(
-		(pressed && !s) || (s?.status === "loading" && pressed) || (playing && s?.waiting) || (pressed && s?.status === "ready"),
+		!remote && ((pressed && !s) || (s?.status === "loading" && pressed) || (playing && s?.waiting) || (pressed && s?.status === "ready")),
 	);
-	const showControls = $derived(!playing || active || overControls || menuOpen || dragging !== null);
+	const showControls = $derived(remote || !playing || active || overControls || menuOpen || dragging !== null);
 
 	onMount(() => {
 		const container = stage;
@@ -112,12 +146,34 @@
 		const probing = new AbortController();
 		wantedRate = loadRate();
 		followRate(wantedRate);
+		const castKey = `file-${++castKeys}`;
+		const hook = castTestHook();
+		// Without a valid App ID there is no receiver to cast to: no codec reading for it, no adapter.
+		const castEnabled = hook !== null || normalizeAppId(import.meta.env.PUBLIC_CAST_APP_ID) !== null;
+		const controller = createCastController({
+			host: { pauseLocal, resumeLocal },
+			createAdapter: hook ? hook.createAdapter : () => createCastAdapter(),
+			config: hook?.config,
+			onDiagnostics: (event) => onCast?.(event),
+		});
+		cast = controller;
+		const unwatch = controller.subscribe((next) => {
+			castState = next;
+			// The position kept for next time follows the receiver while it plays.
+			if (castView(next).remote && next.ctx.duration) onTime?.(next.ctx.position, next.ctx.duration);
+		});
+		controller.setFile({ key: castKey, format: null, source });
 		void choose(probing.signal).then(
 			({ native, codecs }) => {
 				if (probing.signal.aborted) return;
 				player = makePlayer(container, native ? url : null, codecs);
 				if (startMs > 0) player.resumeAt(startMs);
 				if (pressed) void player.play();
+				if (castEnabled) {
+					void castFormat(codecs, probing.signal).then((format) => {
+						if (!probing.signal.aborted && format) controller.setFile({ key: castKey, format, source });
+					});
+				}
 			},
 			() => {},
 		);
@@ -127,10 +183,59 @@
 			probing.abort();
 			clearTimeout(hideTimer);
 			document.removeEventListener("fullscreenchange", onFullscreen);
+			unwatch();
+			// Any session ends with the page's player: the receiver reads this file through it.
+			controller.dispose();
+			cast = null;
 			void player?.destroy();
 			player = null;
 		};
 	});
+
+	/**
+	 * Whether the file can be cast (cast/format.ts): its container and codecs,
+	 * the ones `choose` read when it did, else read now through the same bytes.
+	 * Null: it can't (or they couldn't be read).
+	 */
+	async function castFormat(known: MediaCodecs | null, signal: AbortSignal): Promise<CastFormat | null> {
+		const ext = extensionOf(name);
+		if (!castFormatOf(ext)) return null;
+		const codecs = known ?? (await probeCastCodecs(source, ext, signal).catch(() => null));
+		const verdict = canCast({ ext, codecs });
+		return verdict.cast ? verdict.format : null;
+	}
+
+	/** The receiver takes over (the machine's `pauseLocal`): the page's player pauses; the recovery goes on. */
+	function pauseLocal(): void {
+		// A first play still waiting for its buffer is taken back too.
+		if (pressed && (s?.status === "ready" || s?.status === "loading")) pause();
+		else void player?.pause();
+	}
+
+	/**
+	 * The page's player has playback again (the machine's `resumeLocal`): at
+	 * the receiver's last known position, playing or paused as there. After
+	 * another file was opened (`previous`) the position is that file's: none
+	 * of it applies here.
+	 */
+	function resumeLocal(command: { at: number; play: boolean; file: "current" | "previous" }): void {
+		if (!player || command.file !== "current") return;
+		const status = s?.status;
+		const at = Math.max(0, command.at);
+		// Before the first play (or the header): where it will start.
+		if (!status || status === "loading" || (!pressed && status === "ready")) player.resumeAt(at);
+		if (status && status !== "loading") void player.seek(at);
+		if (command.play) play();
+	}
+
+	/** The Cast button, idle: inside the click (the device picker needs it), from where the page's player stands. */
+	function startCast(): void {
+		const status = s?.status;
+		const started = pressed || status === "playing" || status === "paused";
+		const at = status === "ended" ? 0 : started || startMs <= 0 ? (s?.currentMs ?? 0) : startMs;
+		const wants = status === "playing" || (pressed && (status === "ready" || status === "loading"));
+		cast?.send({ type: "cast", at: Math.max(0, at), playing: wants, rate });
+	}
 
 	/**
 	 * The browser's own player for an MP4 or WebM whose codecs it decodes,
@@ -154,7 +259,8 @@
 	function onChange(next: PlayerState) {
 		s = next;
 		followRate(next.rate);
-		if (next.status === "playing" || next.status === "paused" || next.status === "ended") onTime?.(next.currentMs, next.durationMs);
+		// While casting the position kept is the receiver's (the subscription above), not the paused player's.
+		if (!remote && (next.status === "playing" || next.status === "paused" || next.status === "ended")) onTime?.(next.currentMs, next.durationMs);
 	}
 
 	function makePlayer(container: HTMLDivElement, nativeUrl: string | null, codecs: MediaCodecs | null = null): MediaPlayer {
@@ -217,6 +323,7 @@
 		saveRate(r);
 		if (player) player.setRate(r);
 		else followRate(r);
+		if (remote) cast?.send({ type: "rate", rate: r });
 	}
 
 	/** The rate in force changed: shown, and told to the page (the recovery's bitrate, the speed tag). */
@@ -247,6 +354,10 @@
 	}
 
 	function toggle() {
+		if (remote) {
+			cast?.send({ type: castState.ctx.playing ? "pause" : "play" });
+			return;
+		}
 		if (!player || !s || s.status === "error") return;
 		if (s.status === "playing") void player.pause();
 		// Waiting for the first play's buffer: the viewer takes it back.
@@ -255,6 +366,10 @@
 	}
 
 	function seekTo(ms: number) {
+		if (remote) {
+			cast?.send({ type: "seek", at: Math.max(0, duration > 0 ? Math.min(ms, duration) : ms) });
+			return;
+		}
 		if (!player || !s || duration <= 0) return;
 		const first = s.status === "ready" && !pressed;
 		if (s.status === "ended") pressed = true;
@@ -302,12 +417,13 @@
 	function onKey(e: KeyboardEvent) {
 		// AltGr (Ctrl+Alt on Windows) types ">" and "<" on some layouts.
 		const altGraph = e.getModifierState?.("AltGraph") ?? false;
-		if (!s || s.status === "error" || e.metaKey || ((e.ctrlKey || e.altKey) && !altGraph)) return;
+		// While casting the keys drive the receiver, even if the page's (paused) player failed meanwhile.
+		if (!s || (s.status === "error" && !remote) || e.metaKey || ((e.ctrlKey || e.altKey) && !altGraph)) return;
 		const target = e.target as HTMLElement | null;
 		if (target?.closest("input, textarea, select, [contenteditable], dialog, [role=menu]")) return;
 		if (document.querySelector("dialog[open]")) return;
 		// Shift+> / Shift+<: 0.25 faster / slower, like YouTube.
-		const stepped = rateForKey(e.key, rate);
+		const stepped = rateForKey(e.key, shownRate);
 		if (stepped !== null) {
 			setRate(stepped);
 			e.preventDefault();
@@ -322,10 +438,10 @@
 				toggle();
 				break;
 			case "ArrowLeft":
-				seekTo((s.currentMs ?? 0) - SKIP_MS);
+				seekTo(position - SKIP_MS);
 				break;
 			case "ArrowRight":
-				seekTo((s.currentMs ?? 0) + SKIP_MS);
+				seekTo(position + SKIP_MS);
 				break;
 			case "f":
 				toggleFullscreen();
@@ -356,6 +472,7 @@
 	data-buffered={holds.join(" ")}
 	data-rate={s?.rate}
 	data-current-ms={s ? Math.round(s.currentMs) : undefined}
+	data-cast={castState.name}
 	onpointermove={poke}
 	onpointerdown={(e) => {
 		lastPointer = e.pointerType;
@@ -378,10 +495,15 @@
 		aria-label={playing ? "Pause" : "Play"}
 		onclick={onPicture}
 		ondblclick={toggleFullscreen}
-		disabled={!s || s.status === "error"}
+		disabled={!remote && (!s || s.status === "error")}
 	></button>
 
-	{#if s?.status === "error"}
+	<!-- Casting: the dark frame while the receiver plays, and the one status line (design §6.3). -->
+	<CastOverlay view={castUi} />
+
+	{#if remote}
+		<!-- The receiver has playback: nothing of the page's player shows over the frame. -->
+	{:else if s?.status === "error"}
 		<div class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 p-6 text-center">
 			<CircleAlertIcon class="size-8 text-red-400" />
 			<p class="font-medium">This video can't be played here</p>
@@ -401,10 +523,7 @@
 		</div>
 	{:else if busy}
 		<div class="pointer-events-none absolute inset-0 flex items-center justify-center">
-			<div class="flex items-center gap-2 rounded-full bg-black/60 px-3 py-1.5 text-sm text-white/80">
-				<LoaderCircleIcon class="size-4 animate-spin" />
-				{s?.waiting ? "Waiting for data…" : "Loading…"}
-			</div>
+			<FramePill icon="spinner">{s?.waiting ? "Waiting for data…" : "Loading…"}</FramePill>
 		</div>
 	{:else if !pressed || s?.status === "ended"}
 		<button
@@ -426,7 +545,7 @@
 		{/if}
 	{/if}
 
-	{#if s?.needsGesture && playing}
+	{#if s?.needsGesture && playing && !remote}
 		<button
 			type="button"
 			class="absolute top-3 left-3 flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-sm text-black"
@@ -437,7 +556,8 @@
 		</button>
 	{/if}
 
-	{#if s && s.status !== "error"}
+	<!-- While casting the controls stay: they drive the receiver even if the page's (paused) player failed. -->
+	{#if s && (s.status !== "error" || remote)}
 		<div
 			class="absolute right-0 bottom-0 left-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-3 pt-8 pb-2 transition-opacity duration-200"
 			class:opacity-0={!showControls}
@@ -519,6 +639,16 @@
 					{formatTime(shown * duration)} / {formatTime(duration)}
 				</span>
 				<span class="flex-1"></span>
+
+				<!-- Cast (design §6.3): only while a device is around and the file can be cast. -->
+				<CastButton
+					view={castUi}
+					{frame}
+					onCast={startCast}
+					onStop={() => cast?.send({ type: "stop" })}
+					onOpenChange={(open) => (menuOpen = open)}
+					onFocusLost={() => frame?.querySelector<HTMLElement>("button.control")?.focus()}
+				/>
 
 				{#if download}
 					<DownloadButton
@@ -646,18 +776,18 @@
 						class="dark [color-scheme:dark] {settingsPanel ? 'w-72' : 'w-56'}"
 					>
 						{#if narrow.current && settingsPanel === "speed"}
-							<PlaybackSpeed {rate} onRate={setRate} onBack={closeSpeedPanel} />
+							<PlaybackSpeed rate={shownRate} onRate={setRate} onBack={closeSpeedPanel} />
 						{:else if narrow.current}
 							<DropdownMenu.Item closeOnSelect={false} onSelect={openSpeedPanel}>
 								<span class="flex-1">Speed</span>
-								<span class="text-muted-foreground text-xs tabular-nums">{formatRate(rate)}×</span>
+								<span class="text-muted-foreground text-xs tabular-nums">{formatRate(shownRate)}×</span>
 								<ChevronRightIcon />
 							</DropdownMenu.Item>
 						{:else}
 							<DropdownMenu.Sub bind:open={speedOpen}>
 								<DropdownMenu.SubTrigger>
 									<span class="flex-1">Speed</span>
-									<span class="text-muted-foreground text-xs tabular-nums">{formatRate(rate)}×</span>
+									<span class="text-muted-foreground text-xs tabular-nums">{formatRate(shownRate)}×</span>
 								</DropdownMenu.SubTrigger>
 								<!-- Beside the list, on the left: the settings button sits at the frame's right edge. -->
 								<DropdownMenu.SubContent
@@ -673,7 +803,7 @@
 										speedContent?.querySelector<HTMLElement>('[role="slider"]')?.focus();
 									}}
 								>
-									<PlaybackSpeed {rate} onRate={setRate} onBack={closeSpeedPanel} />
+									<PlaybackSpeed rate={shownRate} onRate={setRate} onBack={closeSpeedPanel} />
 								</DropdownMenu.SubContent>
 							</DropdownMenu.Sub>
 						{/if}

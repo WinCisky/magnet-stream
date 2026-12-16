@@ -1,0 +1,27 @@
+---
+// The Cast Web Receiver (docs/decisions/cast.md, path B): the page a
+// Chromecast loads for our App ID, at https://<site>/receiver/ (the URL
+// registered in the Cast console; Astro writes dist/receiver/index.html and
+// Pages serves it at /receiver/, trailing slash included). Only for the Cast
+// device: no site chrome, a full-screen <video> and one status line in large
+// type for a TV (the player frame's tokens: black, white at 80 %). It shows
+// no file or device names: the receiver never learns any.
+import '../styles/global.css';
+---
+
+<html lang="en" class="dark">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width" />
+		<meta name="robots" content="noindex" />
+		<title>magnet-stream</title>
+	</head>
+	<body class="m-0 h-screen w-screen cursor-none overflow-hidden bg-black text-white">
+		<video data-cast class="absolute inset-0 size-full bg-black object-contain" preload="auto" playsinline></video>
+		<p data-status class="absolute inset-x-0 bottom-[12%] m-0 px-[8%] text-center text-5xl font-medium text-white/80">Starting…</p>
+		<script>
+			import { startReceiver } from '../lib/cast/receiver/main.ts';
+			void startReceiver();
+		</script>
+	</body>
+</html>

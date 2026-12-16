@@ -1,0 +1,127 @@
+// What the player shows for each state of the Cast machine (U4-05,
+// docs/design.md §6.3): pure, so every state's UI is checked by a unit test.
+//
+// - The Cast button: hidden while no device is around, while the file can't
+//   be cast (or the receiver refused it), and while a cast ends (`disconnecting`,
+//   `error`): it never shows as a dead button. Idle in `available`; pulsing
+//   while connecting; "casting" while the receiver has playback, when it
+//   opens the cast menu ("Cancel" / "Stop casting").
+// - One status line in the frame: "Connecting to <device>…" while
+//   connecting, and for 5 s (the machine's `error` state) why the cast
+//   ended, always with "playing here": local playback has taken over.
+// - While the receiver has playback: a dark frame with "Playing on <device>"
+//   centred, and a second line for what the receiver is doing.
+//
+// The device's name comes from the machine's opaque label (`deviceName`),
+// for display only: it is never logged nor put in diagnostics.
+
+import { canStartCast, deviceName, isRemote, type CastErrorCode, type CastState } from "./machine.ts";
+
+export type CastButton = "hidden" | "idle" | "connecting" | "casting";
+
+export interface CastLine {
+	/** What happened; it is cut (…) when it doesn't fit… */
+	text: string;
+	/** …while this always shows after it: ": playing here" (local playback took over), or null. */
+	tail: string | null;
+	/** `progress`: with a spinner; `error`: with the alert icon; `info`: plain (the cast ended elsewhere). */
+	kind: "progress" | "error" | "info";
+}
+
+export interface CastFrame {
+	/** "Playing on Living Room TV". */
+	title: string;
+	/** What the receiver does now ("Paused", "Reconnecting…"); null while it plays. */
+	detail: string | null;
+	/** The detail is work in progress (a spinner next to it). */
+	spinner: boolean;
+}
+
+export interface CastView {
+	button: CastButton;
+	/** The button's accessible name. */
+	label: string;
+	/** The status line in the frame, or none. */
+	line: CastLine | null;
+	/** The dark frame while the receiver has playback, or none. */
+	frame: CastFrame | null;
+	/** The cast menu (the button while connecting or casting): its heading and its one action. */
+	menu: { heading: string; action: "Cancel" | "Stop casting" } | null;
+	/** The page's controls drive the receiver. */
+	remote: boolean;
+}
+
+
+/** Why a cast ended, as the one status line says it (local playback has taken over). */
+export function castErrorText(code: CastErrorCode, device: string | null): string {
+	const subject = device ?? "The Chromecast";
+	const object = device ?? "the Chromecast";
+	switch (code) {
+		case "connect_failed":
+			return `Couldn't connect to ${object}: playing here`;
+		case "connect_timeout":
+			return `${subject} didn't answer: playing here`;
+		case "load_failed":
+			return `${subject} couldn't play this video: playing here`;
+		case "unsupported":
+			return `This video can't play on ${object}: playing here`;
+		case "load_timeout":
+			return `${subject} took too long to start: playing here`;
+		case "receiver_lost":
+			return `Lost the connection to ${object}: playing here`;
+		case "session_ended":
+			return "Casting ended: playing here";
+	}
+}
+
+const HERE = ": playing here";
+
+const DETAIL: Partial<Record<CastState["name"], { detail: string; spinner: boolean }>> = {
+	loading: { detail: "Loading…", spinner: true },
+	paused: { detail: "Paused", spinner: false },
+	buffering: { detail: "Waiting for data…", spinner: true },
+	ended: { detail: "Ended", spinner: false },
+	reconnecting: { detail: "Reconnecting…", spinner: true },
+};
+
+export function castView(state: CastState): CastView {
+	const name = deviceName(state.ctx.device);
+	const hidden: CastView = { button: "hidden", label: "Cast", line: null, frame: null, menu: null, remote: false };
+	switch (state.name) {
+		case "unavailable":
+		case "disconnecting":
+			return hidden;
+		case "available":
+			return canStartCast(state) ? { ...hidden, button: "idle", label: "Cast to a device" } : hidden;
+		case "error": {
+			const code = state.ctx.error;
+			if (!code) return hidden;
+			const text = castErrorText(code, name);
+			return { ...hidden, line: { text: text.slice(0, -HERE.length), tail: HERE, kind: code === "session_ended" ? "info" : "error" } };
+		}
+		case "connecting": {
+			const text = name ? `Connecting to ${name}…` : "Connecting…";
+			return {
+				button: "connecting",
+				label: name ? `Connecting to ${name}: cast menu` : "Connecting: cast menu",
+				line: { text, tail: null, kind: "progress" },
+				frame: null,
+				menu: { heading: text, action: "Cancel" },
+				remote: true,
+			};
+		}
+		default: {
+			// loading, playing, paused, buffering, ended, reconnecting: the receiver has playback.
+			const title = `Playing on ${name ?? "the Chromecast"}`;
+			const detail = DETAIL[state.name] ?? null;
+			return {
+				button: "casting",
+				label: `${title}: cast menu`,
+				line: null,
+				frame: { title, detail: detail?.detail ?? null, spinner: detail?.spinner ?? false },
+				menu: { heading: title, action: "Stop casting" },
+				remote: isRemote(state),
+			};
+		}
+	}
+}

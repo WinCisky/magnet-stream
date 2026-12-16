@@ -7,6 +7,7 @@
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
 	import { diagnostics, type LastEscalation } from "$lib/diagnostics/recorder";
 	import type { PhaseMetrics } from "$lib/diagnostics/phase";
+	import type { CastRecord } from "$lib/diagnostics/records";
 	import type { PathsDiag } from "$lib/torrent/session-protocol";
 
 	let visits: number | null = $state(null);
@@ -15,6 +16,7 @@
 	let upload: { enabled: boolean; bytes: number; unchoked: number; messages: number } | null = $state(null);
 	let paths: PathsDiag | null = $state(null);
 	let escalation: LastEscalation | null = $state(null);
+	let casting: CastRecord | null = $state(null);
 	let copied = $state(false);
 	let busy = $state(false);
 	let error: string | null = $state(null);
@@ -30,6 +32,7 @@
 		upload = await diagnostics.lastUpload().catch(() => null);
 		paths = await diagnostics.lastPaths().catch(() => null);
 		escalation = await diagnostics.lastEscalation().catch(() => null);
+		casting = await diagnostics.castTotals().catch(() => null);
 	}
 
 	const total = (counts: Record<string, number>) => Object.values(counts).reduce((a, b) => a + b, 0);
@@ -156,6 +159,24 @@
 					<span data-metric="vps-refused" data-count={total(escalation.attempts.refused)} class:text-destructive={total(escalation.attempts.refused) > 0}>
 						{total(escalation.attempts.refused) ? causes(escalation.attempts.refused) : "0"}
 					</span>
+				</span>
+			{/if}
+			{#if casting && casting.started > 0}
+				<!-- Counts only: no device names, no files (U4-05). -->
+				<span class="mt-1 font-medium">Casting (all recorded)</span>
+				<span class="grid grid-cols-[1fr_auto] gap-x-3 tabular-nums" data-testid="cast-metrics">
+					<span>Casts started</span>
+					<span data-metric="cast-started">{casting.started}</span>
+					<span>Failed</span>
+					<span data-metric="cast-failures" data-count={total(casting.failures)} class:text-destructive={total(casting.failures) > 0}>
+						{total(casting.failures) ? causes(casting.failures) : "0"}
+					</span>
+					<span>Back to playing here after a failure</span>
+					<span data-metric="cast-fallbacks">{casting.fallbacks}</span>
+					<span>Ended from the TV or Chrome</span>
+					<span data-metric="cast-ended-elsewhere">{casting.endedElsewhere}</span>
+					<span>Lost receivers back / asked</span>
+					<span data-metric="cast-rejoins" data-rejoined={casting.rejoined} data-rejoins={casting.rejoins}>{casting.rejoined} / {casting.rejoins}</span>
 				</span>
 			{/if}
 			{#if error}

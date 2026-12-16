@@ -111,7 +111,9 @@ const voidOf = (total: number) => el(ID.Void, new Uint8Array(total - 1 - 8));
 export const subtitleLine = (n: number) => `Line ${n + 1}`;
 const SUBTITLE_MS = 1_500;
 
-export function mp4ToMkv(mp4: Uint8Array, gap: number, { subtitles }: { subtitles?: "zlib" } = {}): Uint8Array {
+/** `docType: "webm"`: the same file as WebM (VP9 is a WebM codec; WebM has no SRT, so no `subtitles` with it). */
+export function mp4ToMkv(mp4: Uint8Array, gap: number, { subtitles, docType = "matroska" }: { subtitles?: "zlib"; docType?: "matroska" | "webm" } = {}): Uint8Array {
+	if (docType === "webm" && subtitles) throw new Error("mkv: WebM has no SRT track");
 	if (gap < 9) throw new Error("mkv: gap too small for a Void element");
 	const { moov, table, offsets, sizes } = sampleTable(mp4);
 	const trak = find(moov.children!, ["trak"]);
@@ -231,7 +233,7 @@ export function mp4ToMkv(mp4: Uint8Array, gap: number, { subtitles }: { subtitle
 		uint(ID.EBMLReadVersion, 1, 1),
 		uint(ID.EBMLMaxIDLength, 4, 1),
 		uint(ID.EBMLMaxSizeLength, 8, 1),
-		str(ID.DocType, "matroska"),
+		str(ID.DocType, docType),
 		uint(ID.DocTypeVersion, 4, 1),
 		uint(ID.DocTypeReadVersion, 2, 1),
 	);

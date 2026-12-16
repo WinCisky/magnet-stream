@@ -345,13 +345,13 @@ panel replacing the list on mobile, with a back row).
 
 ### 6.3 Cast
 
-The Cast design is final after the U4 gate (UX-Q1), but this much holds
-for either path:
+Settled before U4-05 (UX-Q1 path B, docs/decisions/cast.md: the Cast SDK
+and our own receiver, so the device's name is known):
 
 - The cast icon appears only when a device is available and the format
   can be cast. It never shows as a dead button.
 - **While connecting:**
-  - the icon pulses
+  - the icon pulses (off with `prefers-reduced-motion`)
   - the status line in the frame reads "Connecting to <device>…"
   - "Cancel" is in the cast menu
 - **While casting:**
@@ -362,6 +362,47 @@ for either path:
   - one status line in the frame, for example "Lost the connection to the Chromecast: playing here", for 5 s
   - local playback continues from the same position
   - there is no modal
+
+How U4-05 builds it (`src/lib/cast/view.ts` maps every state of the Cast
+machine to what shows; `cast-button.svelte`, `cast-overlay.svelte`):
+
+- The icon is a `.control` (lucide `cast`). Its accessible name is "Cast
+  to a device", then "Connecting to <device>: cast menu" / "Playing on
+  <device>: cast menu". While connecting or casting it opens the cast
+  menu: a label ("Connecting to <device>…" / "Playing on <device>") and
+  one action, "Cancel" or "Stop casting".
+- The line reads "Connecting…" until a device is picked, with a spinner.
+  While connecting the page's picture stays, paused.
+- The dark still covers the picture; "Playing on <device>" and, under it,
+  what the receiver does ("Loading…", "Waiting for data…", "Reconnecting…"
+  with a spinner; "Paused", "Ended") sit centred in the space above the
+  control bar. Below `sm` the icon is left out and the title is `text-sm`,
+  at most two lines. The controls stay shown while casting.
+- A failure line says what happened, then ": playing here" ("the
+  Chromecast" when the device has no name); a long name is cut, never
+  ": playing here". Local playback continues from the receiver's last
+  known position.
+- When the cast button goes (Stop, Cancel, a failure) while it had focus,
+  focus goes to the play control.
+
+**Proposed in U4-05, pending human confirmation:**
+
+- **Where the status line sits:** the player's in-frame pill (`FramePill`,
+  the same as "Loading…": `rounded-full bg-black/60`, white 80 %, `text-xs`,
+  `text-sm` from `sm`, spinner or alert icon), centred at the top of the
+  frame, in a polite live region.
+- **The button while a cast ends:** hidden during the 5 s error line and
+  while the session closes (`disconnecting`), rather than shown disabled.
+  A file the receiver refused gets no button again.
+- **A session ended elsewhere** (Chrome's Cast menu, the TV, another
+  sender): a plain line without the alert icon, "Casting ended: playing
+  here", rather than no line (docs/decisions/cast.md R5 expects "no error
+  line"). Diagnostics count it apart from failures.
+- **Volume and mute while casting** stay the page's own (the paused
+  player's); the receiver protocol has no volume.
+- **The top-centre line next to "Turn on sound"** (top left): after a
+  failure whose local restart was refused sound, both show at once and may
+  crowd each other at 375 px.
 
 ## 7. States, accessibility, motion
 
@@ -414,3 +455,7 @@ Found while writing this document. Each one breaks a rule above:
    This is fixed in U3-02.
 10. Top-bar buttons are 32 px tall: below the 44 px touch target on mobile
     (§7).
+11. Player controls (`.control`, the Cast button included) are 36 × 36 px
+    on every pointer: §6 asks for 44 × 44 px on touch (`pointer: coarse`).
+    Making them all 44 px overflows the bar at 375 px with today's
+    controls; to fix with the mobile control set (U5-03, U5-05).

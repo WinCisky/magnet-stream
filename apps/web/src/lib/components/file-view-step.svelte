@@ -467,6 +467,7 @@
 			{onTime}
 			{onRate}
 			onEvent={onPlayerEvent}
+			onCast={(event) => diagnostics.cast(event)}
 		/>
 	{:else}
 		<div class="aspect-video w-full rounded-lg bg-black"></div>

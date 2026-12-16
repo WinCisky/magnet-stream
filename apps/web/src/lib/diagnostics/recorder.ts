@@ -28,12 +28,16 @@ import type { PlayerEvent } from "$lib/player/player";
 import { allVisits, clearVisits, countVisits, pruneVisits, putVisit } from "./db";
 import { detectEnvironment } from "./env";
 import { measurementRow, phaseMetrics, type PhaseMetrics } from "./phase";
+import type { CastDiagEvent } from "$lib/cast/controller";
 import {
+	castTotals,
+	newCastRecord,
 	newId,
 	newPlayback,
 	newRecovery,
 	newSession,
 	newVisit,
+	type CastRecord,
 	type Milestone,
 	type RecoveryRecord,
 	type SessionRecord,
@@ -134,6 +138,50 @@ export class Diagnostics {
 		if (!this.visit) return;
 		bump(this.visit.flow, event, 1, 40);
 		this.touch();
+	}
+
+	/** A Cast counter (U4-05): counter names and the machine's error codes only. */
+	cast(event: CastDiagEvent): void {
+		if (!this.visit) return;
+		const c = (this.visit.cast ??= newCastRecord());
+		switch (event.type) {
+			case "started":
+				c.started++;
+				break;
+			case "failed":
+				bump(c.failures, event.code);
+				break;
+			case "fallback":
+				c.fallbacks++;
+				break;
+			case "endedElsewhere":
+				c.endedElsewhere++;
+				break;
+			case "stopped":
+				c.stopped++;
+				break;
+			case "cancelled":
+				c.cancelled++;
+				break;
+			case "rejoin":
+				c.rejoins++;
+				break;
+			case "rejoined":
+				c.rejoined++;
+				break;
+			default:
+				return;
+		}
+		this.touch();
+	}
+
+	/** The cast counters over everything recorded, for the Diagnostics menu (null: never cast). */
+	async castTotals(): Promise<CastRecord | null> {
+		await this.flush();
+		let visits = await allVisits().catch(() => [] as VisitRecord[]);
+		const current = this.visit;
+		if (current && this.active) visits = [...visits.filter((v) => v.id !== current.id), current];
+		return castTotals(visits);
 	}
 
 	error(where: string, message: string): void {

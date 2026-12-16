@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Cast spike (U4-01)</title>
+	<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+	<h1>Cast spike (U4-01) · throw-away, not shipped</h1>
+	<p class="note">Checklist and results: <code>docs/decisions/cast.md</code>. Add <code>?isolation=off</code> to a page for a copy without COOP/COEP.</p>
+	<dl id="env"></dl>
+	<h2>A · Remote Playback API</h2>
+	<ul>
+		<li><a href="/remote-playback.html">remote-playback.html</a> (as the site: cross-origin isolated)</li>
+		<li><a href="/remote-playback.html?isolation=off">remote-playback.html?isolation=off</a></li>
+	</ul>
+	<h2>B · Cast Web Sender SDK + custom receiver over WebRTC</h2>
+	<ul>
+		<li><a href="/sender.html">sender.html</a> (add <code>?appId=XXXXXXXX</code> once; it is remembered) · <a href="/sender.html?isolation=off">?isolation=off</a></li>
+		<li><a href="/receiver.html">receiver.html</a> (the page the Cast device loads; register its URL with the App ID)</li>
+		<li>On one machine, no Cast device: <a href="/receiver.html?loopback=1" target="_blank">receiver.html?loopback=1</a> in one tab, then <a href="/sender.html?loopback=1">sender.html?loopback=1</a> in another</li>
+	</ul>
+	<script type="module">
+		import { environment } from "/common.js";
+		const env = document.getElementById("env");
+		for (const [k, v] of Object.entries(environment())) {
+			const dt = document.createElement("dt");
+			dt.textContent = k;
+			const dd = document.createElement("dd");
+			dd.textContent = String(v);
+			env.append(dt, dd);
+		}
+	</script>
+</body>
+</html>

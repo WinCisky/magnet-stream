@@ -1,0 +1,6 @@
+{
+	"//": "Cast spike (U4-01): run by tools/spike's typecheck (npm run typecheck -w tools/spike). check.ts evaluates code in the page, hence the DOM types.",
+	"extends": "../../../tsconfig.base.json",
+	"compilerOptions": { "lib": ["es2023", "dom"], "types": ["node"] },
+	"include": ["*.ts"]
+}

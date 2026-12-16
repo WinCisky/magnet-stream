@@ -5,7 +5,8 @@ chosen, how its reads reach the verified pieces and steer the recovery,
 when playback starts, waits and resumes, and how failures are handled.
 Design context: docs/architecture.md › Playback. Code:
 `apps/web/src/lib/player/`, `apps/web/src/lib/stream/`,
-`apps/web/src/lib/torrent/stream.ts`, `engine.ts`.
+`apps/web/src/lib/torrent/stream.ts`, `engine.ts`, and for casting
+`apps/web/src/lib/cast/` (below, Casting).
 
 ## Data path
 
@@ -343,6 +344,276 @@ the native player reloads (above).
 - Position saved every 5 s and on page hide; reopened, playback resumes
   there unless within 10 s of the start or 30 s / 5 % of the end
   (`resume.ts`).
+- **Casting** (U4-05, design §6.3): the player runs one Cast machine per
+  opened file through `cast/controller.ts` (below, The UI wiring).
+  `data-cast` on the frame is the machine's state, for tests.
+
+### The UI wiring (U4-05)
+
+- **`cast/controller.ts`** is the machine's host, made when the player
+  mounts and disposed when it unmounts (the adapter with it: a session
+  ends with the player, whose bytes the receiver reads). It owns the clock
+  (`startTimer` / `cancelTimer` become `setTimeout`, firing a `timeout`
+  with the timer's id), runs the commands in order and processes events
+  one at a time (an answer given inside a command waits for the commands
+  after it). Adapter commands map one to one onto `CastAdapter`; `load`
+  adds the player's `ByteSource` and the format from `canCast`.
+  `pauseLocal` / `resumeLocal` go to the player; `showError` only counts
+  (the line is drawn from the state).
+- **The file.** On mount the player sends `format { key, canCast: false }`;
+  `key` is `file-<n>`, a counter per opened file (never the info-hash or
+  the name). Once the codecs are known (those `choose` read, else
+  `probeCastCodecs` over the same bytes), `canCast` decides; a castable
+  file sends `format` again with `canCast: true`. Only then is the adapter
+  made (`createCastAdapter`) and told `setCastable(true)`: a file that
+  can't be cast never brings the device watching or the sender SDK in.
+  Without a valid `PUBLIC_CAST_APP_ID` (and no test hook) the codecs aren't
+  read for casting and no adapter is made at all.
+- **Cast** (the idle button) sends `cast { at, playing, rate }` from the
+  click itself, so the machine's `connect` reaches `adapter.connect` within
+  the user gesture (the device picker needs it). `at` is the player's
+  position (the remembered start position before the first play, 0 from
+  the end); `playing` is true while it plays or its first play waits for
+  its buffer.
+- **`pauseLocal`** pauses the page's player (a first play still waiting is
+  taken back). Nothing else stops: the engine, the speed tag and the
+  progress block go on, and the receiver's reads steer the recovery.
+- **While `isRemote`** (connecting … reconnecting), play/pause, the seek
+  bar, ←/→, the speed (menu, panel, Shift+> / Shift+<) and a click on the
+  picture send `play`, `pause`, `seek { at }`, `rate { rate }` to the
+  machine instead of the player. The seek bar, the time and the play
+  button show the machine's position, duration and play state; the speed
+  shown is its rate (the page's player gets the rate too, so it is in
+  force when playback comes back, and kept for the session). The
+  position kept for next time follows the receiver; the paused player's
+  own position reports are not passed on meanwhile. If the page's player
+  fails while casting, its error screen waits: the controls stay and keep
+  driving the receiver; the error shows once playback comes back.
+- **Focus.** When the cast button goes (Stop, Cancel, a failure) while it
+  or its menu had focus, and focus would fall to the page, it goes to the
+  play control.
+- **`resumeLocal { at, play, file }`**: with `file: "current"`, the player
+  seeks to `at` (before its first play, `resumeAt`: where it will start)
+  and plays if `play`. With `"previous"` nothing is applied: `at` and
+  `play` are another file's.
+- **Diagnostics** (`onCast` → `diagnostics.cast`): casts started, failed
+  by error code, fallbacks (local playback back after a failure), ended
+  elsewhere (`session_ended`: not a failure, counted apart), stopped,
+  picker cancelled, rejoins asked and rejoined, in the visit
+  record's `cast`; the Diagnostics menu's *Casting* adds them up over the
+  recorded visits, and the export has them as `cast`. No device name, file
+  or info-hash.
+- **Test hook.** A build with `PUBLIC_CAST_TEST_HOOK=1` (only `e2e:cast`)
+  takes the adapter and the machine's timeouts from the page
+  (`cast/test-hook.ts`); without it the code is not in the bundle
+  (`check:dist`).
+
+## Casting
+
+Path B of UX-Q1 (docs/decisions/cast.md): the Cast Web Sender SDK starts
+our own receiver page on the device, and the page serves it the file's
+bytes over a WebRTC data channel. Three parts:
+
+- the state machine, `cast/machine.ts` (U4-03, below);
+- the adapter (U4-04), which turns the machine's commands into SDK and
+  receiver calls and the SDK's and the receiver's news into events;
+- the UI (U4-05, design §6.3), which sends the viewer's actions as events
+  and runs the page's side of the commands.
+
+### The state machine (`cast/machine.ts`)
+
+`step(state, event)` returns `{ state, commands }`. It is pure and sans-IO:
+
+- the state passed in is never changed;
+- it reads no clock: timers are commands, and they come back as events;
+- it does no IO and never logs.
+
+The host runs the commands in order.
+
+```
+                 devices                    cast (canStartCast): pauseLocal, connect(cast)
+ unavailable ◄────────────► available ──────────────────────────────────┐
+      ▲                       ▲    ▲                                    ▼
+      │                       │    └── sessionFailed (cancelled) ── connecting ◄──┐ sessionStarting:
+      │                       │        resumeLocal                      │  │      │ the connect timer
+      │                       │                                         │  └──────┘ restarts (connectMs)
+      │                       │                                         │ sessionStarted: load(at)
+      │                       │                                         ▼
+      │                       │    reconnecting ── sessionStarted ──► loading ◄──┐ status `loading`, or
+      │                       │     ▲  ▲   │       (load(at)), or       │  │     │ one older than the
+      │                       │     │  │   │       status `loading`     │  ├─────┘ load: nothing changes
+      │                       │     │  └───┼──── lost (receiverGone) ───┘  │
+      │                       │     │      │                               │ first playback status
+      │                       │     │      │ playback status               ▼ of the loaded media
+      │                       │     │      │ (media intact)
+      │                       │     │      └─────────────────────► playing ◄──► paused
+      │                       │     │                                ▲    ╲  ╱    ▲
+      │                       │     │ lost: rejoin(cast),            ▼     ╳      ▼
+      │                       │     │ once per cast               buffering ◄──► ended
+      │                       │     └──────────────────────────── (any of the four)
+      │                       │
+      │                       │ sessionEnded, sessionFailed,        stop, or another file:
+      │                       │ receiverGone, timeout               disconnect, resumeLocal
+      ├───────────────────────┼──────────────── disconnecting ◄──── (connecting … reconnecting)
+      │                       │ timeout (errorMs)
+      └───────────────────────┴──────────────── error ◄──────────── fatal error or timeout:
+                                                                    disconnect, resumeLocal,
+                                                                    showError (connecting … reconnecting)
+```
+
+How to read the diagram:
+
+- `playing`, `paused`, `buffering` and `ended` follow the receiver's
+  playback statuses: any of them can follow any other.
+- **Lost** means `receiverGone` (in `loading` and in those four states),
+  or the `status` timer firing (in those four states only). In `loading`
+  the timer is the `load` timer, and it ends in `error` (`load_timeout`).
+- A cast ends in `available`, or in `unavailable` if `devices` said
+  meanwhile that no device is left.
+
+**Every pair is decided.** `TABLE` (frozen) has an entry for every
+(state, event type) pair: either a handler or `IGNORE`. An ignored pair
+gives back the same state and no command. Before the table, an adapter
+event of another cast is dropped the same way (below, Casts). The unit
+test spells out the whole matrix (below, Tests).
+
+**Every state but `unavailable` and `available` arms exactly one timer.**
+So nothing waits forever for an event that may never come.
+
+| state | meaning | page's player | timer (default) | on timeout |
+|---|---|---|---|---|
+| `unavailable` | no Cast device | plays | none | |
+| `available` | a device; the button works if `canStartCast` (the file can be cast and the receiver didn't refuse it) | plays | none | |
+| `connecting` | a session was asked for: the picker is open, then the picked device starts our receiver and opens the data channel | paused where the cast started | `connect`: `pickMs` 60 s, then from the pick `connectMs` 30 s | `error` (`connect_timeout`) |
+| `loading` | `load(at)` was sent (or a rejoined receiver reported `loading`); no playback status of the loaded media yet | paused | `load`: `loadMs` 30 s, not restarted by a `loading` status or one older than the load | `error` (`load_timeout`) |
+| `playing`, `paused`, `buffering`, `ended` | the receiver plays the file | paused | `status`: `statusMs` 10 s, restarted by each playback status (not by `loading`) | lost: `reconnecting`, or `error` (`receiver_lost`) once the rejoins are used |
+| `reconnecting` | the one rejoin attempt | paused | `rejoin`: `rejoinMs` 15 s | `error` (`receiver_lost`) |
+| `disconnecting` | after `stop` or another file: the page plays again; the session is ending | plays | `disconnect`: `disconnectMs` 5 s | `available` / `unavailable` |
+| `error` | the cast ended on its own; one status line shows | plays | `error`: `errorMs` 5 s (design §6.3) | `available` / `unavailable` |
+
+**Configuration.** The timeouts are exported constants (`*_TIMEOUT_MS`,
+`CAST_DEFAULTS`). They can be changed per machine:
+`initialState({ config })`, clamped by `castConfig` to between 1 ms and
+1 h. `maxRejoins` defaults to 1 and is counted per cast.
+
+**Events.** Positions are in ms. The adapter's events of a session carry
+`cast` (below, Casts).
+
+| from | event | |
+|---|---|---|
+| UI | `cast { at, playing, rate }` | the viewer presses Cast. The fields are the page player's position, play state and rate; an invalid `at` drops the event. Ignored unless `canStartCast` |
+| UI | `stop` | stop casting; also "Cancel" while connecting |
+| UI | `play`, `pause`, `seek { at }`, `rate { rate }` | the controls while `isRemote(state)`. Sent at once while the media plays on the receiver. While `connecting`, `loading` or `reconnecting`, they only change what was asked for, which is sent with the load or with the first playback status. Ignored elsewhere: the page's player has playback |
+| UI | `format { key, canCast }` | the current file and whether it can be cast; sent when the page opens a file. `key` is an opaque identity (a counter, never the info-hash or the file name: the state may be logged), at most 256 characters; a longer one drops the event (and `initialState({ key })` keeps no key). During a cast it is only recorded, except that another `key` ends the cast like `stop`, with `resumeLocal { file: "previous" }`. The receiver's refusal (`unsupported`) holds while `key` stays the same |
+| adapter | `devices { available }` | whether any Cast device is available (no names, no `cast`) |
+| adapter | `sessionStarting { cast, device }` | optional: a device was picked. The connect timer restarts with `connectMs` |
+| adapter | `sessionStarted { cast, device }` | the session is ready to load: the receiver is up and the data channel is open. In `reconnecting`: rejoined, but the media must be loaded again |
+| adapter | `sessionFailed { cast, reason: "cancelled" \| "error" }` | the session couldn't start, or the rejoin failed. `cancelled` means the viewer closed the picker: no error is shown |
+| adapter | `sessionEnded { cast }` | the session ended, after `disconnect` or from elsewhere (Chrome's Cast menu, another sender, the TV) |
+| adapter | `mediaStatus { cast, state, at, duration?, rate?, ack? }` | the receiver's status, about once a second and on every change. `state`: `loading` (not loaded yet: moves no position, feeds no watchdog), `playing`, `paused`, `buffering` (wants to play, waits for data) or `ended`. `at` is kept within `duration` (or about 115 days). `rate`: the rate in force. In `loading` and `reconnecting`, a status whose `ack` is older than the last `load` counts as `loading` |
+| adapter | `loadFailed { cast, reason: "unsupported" \| "error" }` | the receiver can't play the file, at load or later. `unsupported`: this file can't be cast again (until `format` names another) |
+| adapter | `receiverGone { cast }` | the receiver or the connection to it is lost: the data channel closed, or the SDK dropped the session |
+| host | `timeout { timer, id }` | a timer started by `startTimer` fired. Only the timer that is armed counts; a stale id is ignored |
+
+**Commands.**
+
+| to | command | |
+|---|---|---|
+| adapter | `connect { cast }` | ask for a session (opens the device picker), for the cast numbered `cast` |
+| adapter | `load { at, play, rate, seq }` | load the file on the receiver |
+| adapter | `play { seq }`, `pause { seq }`, `seek { at, seq }`, `setRate { rate, seq }` | the controls, on the receiver |
+| adapter | `rejoin { cast }` | try once to get the lost session back. Then `sessionStarted` (the media is gone), `mediaStatus` (the media is intact) or `sessionFailed` |
+| adapter | `disconnect` | end the session, or give up the pending request (and end its session if it starts later). Idempotent; `sessionEnded` follows, at once if there is no session |
+| UI | `pauseLocal` | the receiver takes over: pause the page's player and show "Connecting to / Playing on <device>" |
+| UI | `resumeLocal { at, play, file }` | the page's player takes playback back at `at`, playing or paused. `file: "current"`: `at` is a position in the file the page has open. `file: "previous"`: the cast ended because the page opened another file (`format` with a new key); `at` and `play` are the old file's, so the page must not seek the new file to them |
+| UI | `showError { code }` | one status line while in `error`. Codes: `connect_failed`, `connect_timeout`, `load_failed`, `unsupported`, `load_timeout`, `receiver_lost`, `session_ended` |
+| host | `startTimer { timer, ms, id }`, `cancelTimer { timer }` | a start replaces a timer of the same name. A timer that fires is not cancelled afterwards |
+
+**Casts.** Each `cast` event starts a new cast: `ctx.castId` goes up by
+one, and `connect` and `rejoin` carry it. The adapter puts the `cast` of
+the `connect` or `rejoin` that made a session on every event of that
+session. An adapter event whose `cast` isn't the current one is dropped
+(`fromOtherCast`), whatever the state:
+
+- a late `sessionEnded` of the previous cast can't fail the next one;
+- a picker given up by the previous cast can't start or cancel the next
+  one;
+- a late status or loss of the previous cast can't act on the next one's
+  load or playback.
+
+An adapter event without a valid `cast` (an integer ≥ 0) is malformed.
+`devices`, the UI's events and timeouts have none.
+
+**Position and play state carried back to the page.** Every way out of a
+cast emits `resumeLocal` once. The stops (`stop`, another file, the picker
+closed) emit it at once; after another file it says `file: "previous"`,
+and `"current"` everywhere else. The failures emit it with the error, whatever the
+state and the cause. Its `at` is the last known position:
+
+1. where the cast started;
+2. then each `seek` asked for (kept within the duration, once known);
+3. then each playback status (`loading` doesn't count).
+
+With no status yet (a connect failure, a load timeout), that is where the
+cast started. Its `play` is the play state:
+
+- as asked for;
+- or as the receiver reports it, once the receiver has applied what was
+  asked (a pause on the TV is followed).
+
+**The playback state shown follows what was asked.** In `playing`,
+`paused`, `buffering` and `ended`, `ctx.playing` is always true exactly in
+`playing` and `buffering`:
+
+- `play` moves `paused` or `ended` to `playing` at once, and `pause` moves
+  `playing` or `buffering` to `paused`;
+- a seek from `ended` leaves it at once, for `paused` (or `buffering` if
+  play was asked); so does the first status after a rejoin that finds the
+  media at the end while a seek was asked;
+- a status the receiver sent before it applied them doesn't move them
+  back (an `ended` sent before a seek doesn't bring `ended` back);
+- a `loading` status shows as `buffering` (play asked) or `paused`.
+
+**`seq` and `ack`.** Commands to the receiver carry a `seq` that rises with
+each command. The receiver echoes the last `seq` it applied as `ack` in its
+statuses. A status with an older `ack` doesn't undo a seek, a pause or a
+rate that is still on its way. While loading, a status older than the
+`load` (`ack` < `loadSeq`) isn't of the loaded media yet: it counts as
+`loading`. Without an `ack`, every status counts as current.
+
+**Rate.** The adapter or the receiver may clamp the rate it is asked for.
+When a status carries `rate` (and is current), `ctx.rate` follows it. At
+the first playback status after a load or a rejoin, the rate asked for is
+sent again instead if it was asked meanwhile, or if the receiver hadn't
+applied it (`ack` older than the `setRate`) when the session was lost.
+
+**Device names.** `deviceLabel(friendlyName)` makes an opaque label:
+
+- its text is cleaned, at most 64 code points. Taken out: C0 and C1
+  controls; zero-width, invisible and blank-looking characters (soft
+  hyphen, combining grapheme joiner, the Hangul fillers, the Mongolian
+  vowel separator, the interlinear annotation marks, the tag characters
+  U+E0000–E007F, the BOM); bidi marks, overrides and isolates;
+- `String()` and JSON show it as "[device]", so the state and the
+  commands can be logged or put in diagnostics without the name;
+- `deviceName(label)` gives the name back, for display only;
+- an object that only looks like a label is dropped.
+
+**What the adapter must do (U4-04):**
+
+- put the `cast` of the `connect` or `rejoin` on every event of the
+  session it made;
+- send `sessionStarted` only when a load can start;
+- send nothing from a session after its `receiverGone`;
+- make `disconnect` idempotent;
+- not auto-join sessions the page didn't ask for (the SDK's
+  `PAGE_SCOPED` auto-join policy). A session of the current cast that
+  starts while the machine is in `unavailable`, `available`,
+  `disconnecting` or `error` gets a `disconnect`;
+- map `chrome.cast.ErrorCode.CANCEL` to `cancelled`, and every other code
+  to `error`;
+- send positions and durations in ms, and the receiver's `loading` state
+  as `loading`.
 
 ## Review (2026-12)
 
@@ -388,6 +659,54 @@ Known limitations (not changed):
   and 0.8 that settle on their true colour and text, the EMA against the
   clock, unknown bitrate or rate, the speed scaling the need); `stream/http`, `serve`;
   `torrent/stream`.
+- Unit, `cast/machine`:
+  - the matrix of every state and every event, with representative
+    variants (32 columns, among them the `loading` status, a status older
+    than the load, another file, and each adapter event from another cast). Each cell gives the next
+    state, "handled, stays" or "ignored", and the test checks it against
+    the machine's `TABLE`;
+  - each state's timer and where its timeout leads;
+  - stale and cancelled timers;
+  - the `loading` status: it keeps the cast's position and the load timer
+    (a receiver stuck loading ends in `load_timeout`), moves no position
+    and feeds no watchdog while playing, and brings a rejoin back to
+    `loading`;
+  - adapter events of another cast:
+    - a late `sessionEnded` doesn't fail the next cast;
+    - a given-up picker neither starts nor cancels it;
+    - late statuses, losses and load failures don't act on its load or
+      playback;
+  - statuses older than the load (`ack` < `loadSeq`): ignored while
+    loading, after a reload on a rejoin too; while reconnecting they mean
+    the media isn't back yet;
+  - one rejoin then the fallback, `maxRejoins` 0 and 2; a rate not applied
+    before the loss is sent again;
+  - the position carried to the page: from statuses, from where the cast
+    started, a seek not yet acknowledged, kept within the duration;
+  - the file: the same key is only recorded, another key ends the cast
+    (`resumeLocal` with `file: "previous"`), the receiver's refusal lasts
+    until another key, an over-long key is no key;
+  - what was asked while loading or reconnecting is sent with the first
+    status;
+  - the playback state follows what was asked, a seek from `ended` leaves
+    it at once; the rate in force follows the receiver;
+  - acks, validation, immutability, device labels;
+  - a seeded random walk: 300 runs of 250 events, malformed ones and
+    events of other casts included. It must reach every (state, event
+    type) pair, and see another cast's events and a `loading` status in
+    every state. After every step:
+    - the host's timers match the machine's;
+    - another cast's event changes nothing;
+    - the page's player has playback exactly outside the remote states;
+    - each `resumeLocal` carries the last known position and play state,
+      and says `file: "previous"` exactly after another file;
+    - `connect` and `rejoin` carry the current cast;
+    - `seq` rises;
+    - the playback state matches the play state asked for;
+    - the position stays within the duration;
+    - no device name shows;
+    - firing only the armed timers brings the machine back to rest within
+      3 timeouts.
 - `e2e:libmedia`: MKV through libmedia — start hold ≥ 10 s, a seek past
   what is recovered holds until 5 s, window from the bitrate; its SRT track
   is compressed with zlib (as mkvmerge writes it) and is shown without

@@ -8,6 +8,7 @@ rolled back, and what to look at when something fails.
 | Site (`apps/web`) | Cloudflare Pages (static files) | automatic, after a green CI on `main` | *Automatic deploy of the gateway and the site* |
 | Tunnel gateway (`apps/gateway`) | Cloudflare Worker + Durable Object | automatic, same workflow | same |
 | VPS service (`services/seeders`): `GET /peers`, `GET /metadata`, the fallback tunnel gateway `GET /v1/tunnel` | a VPS: systemd unit behind nginx, behind Cloudflare's proxy | by hand (decision OQ-20) | *VPS service: manual deploy* |
+| Cast receiver (`/receiver/` of the site) | Cloudflare Pages, with the site; loaded by the Chromecast | with the site | *Chromecast* |
 
 No component stores anything persistently and there is no database
 (decision OQ-22): no deploy needs a data migration, and a restart only
@@ -91,6 +92,7 @@ and rotate it before then. Note the **Account ID** (dashboard sidebar).
   | `PUBLIC_DEFAULT_GATEWAY` | `cloudflare` | optional: the primary tunnel gateway, `cloudflare` (unset) or `vps` (see *Default data path*) |
   | `PUBLIC_VPS_GATEWAY_URL` | `https://magnet-stream.example.org` | optional: the VPS tunnel gateway (`/v1/tunnel`) when it is not at `PUBLIC_SEEDERS_URL` |
   | `PUBLIC_WEBRTC_ICE_SERVERS` | `stun:stun.example.org:3478` | optional: the WebRTC peers' STUN servers (see *Web seeds and WebRTC peers*) |
+  | `PUBLIC_CAST_APP_ID` | `1A2B3C4D` | optional: the Cast App ID whose receiver is `<SITE_URL>/receiver/` (see *Chromecast*); unset, no Cast button. Checked by the workflow: 8 hex digits |
   | `PUBLIC_ESCALATION_*`, `PUBLIC_SLOW_NOTICE_SECONDS`, `PUBLIC_LOOKUP_CAP_SECONDS` | `90` | optional tuning, unset in normal use (*Environment variables › Site build*) |
 
 #### 4. The VPS answers the site
@@ -128,6 +130,8 @@ check of `/v1/tunnel`; decision OQ-09): *VPS service: manual deploy ›
 - `curl -sI https://<site>/ | grep -i cross-origin` → COOP `same-origin`,
   COEP `require-corp`.
 - `curl -sI https://<site>/stream-sw.js` → `200`, a JavaScript type.
+- `curl -sI https://<site>/receiver/` → `200`, `text/html`, COOP/COEP as
+  above (the Cast receiver; `/receiver` without the slash → 308 to it).
 - Open the site, paste a magnet: the file list appears; DevTools › Network
   shows one `/peers` request and 1–3 WebSockets to the primary gateway
   (`PUBLIC_DEFAULT_GATEWAY`).
@@ -867,6 +871,61 @@ is set up (only for magnets with a `wss:` tracker). An invalid value fails
 menu's *Data path* shows the bytes received from WebRTC peers, and the
 report's `health.tunnel.details.paths.webrtc` sums them.
 
+## Chromecast
+
+Casting is path B of UX-Q1 (docs/decisions/cast.md, docs/player.md ›
+Casting): the page starts our own Cast receiver with the Cast Web Sender
+SDK and serves it the file's bytes over a LAN WebRTC data channel.
+
+| What | Where |
+|---|---|
+| App ID | the Google Cast SDK Developer Console (cast.google.com/publish), a *Custom Receiver*; the build variable `PUBLIC_CAST_APP_ID` (a GitHub variable; not secret) |
+| Receiver URL registered for it | `https://magnet-stream.pages.dev/receiver/`, exactly (trailing slash included). It is `src/pages/receiver.astro`, built to `dist/receiver/index.html` and deployed with every site deploy: a site rollback rolls the receiver back too |
+| Staging | **one Cast app serves staging and production for now**. OPEN POINT: once there are users, register a second (unpublished) app whose receiver URL is the staging deployment's `/receiver/`, and build staging with its App ID |
+| Devices | while the app is unpublished, only the test devices registered by serial number in the console can run it (about 15 minutes, then reboot the device). Publishing makes it available to every Cast device |
+
+How it fits the site:
+
+- **No third-party script unless casting is possible.** The sender SDK
+  (`www.gstatic.com/cv/js/sender/v1/cast_sender.js`) is loaded only when
+  all of these hold:
+  - the player says the current file can be cast (the adapter's
+    `setCastable`, from `canCast`);
+  - the browser is Chromium with the Presentation API (not iOS, not
+    Firefox or Safari);
+  - `PUBLIC_CAST_APP_ID` is valid;
+  - the browser says a receiver for that App ID is around
+    (`PresentationRequest` availability).
+
+  A file that can't be cast loads nothing, not even the availability
+  check. `check-dist` fails a build whose pages carry a static
+  third-party script. The receiver page loads Google's CAF receiver script;
+  both answer with `Cross-Origin-Resource-Policy: cross-origin`, so they
+  load under the site's COOP/COEP (`public/_headers`, unchanged). The site
+  sends no CSP; one added later needs `script-src https://www.gstatic.com`.
+- **One service worker.** The receiver registers the site's own
+  `/stream-sw.js` (scope `/`): it serves the cast file at
+  `/stream/<random token>/<n>`, a URL never reused (a reused URL plays the
+  previous file's bytes from Chromium's media cache), and passes every
+  other request through.
+- **Data path.** Host ICE candidates only (no STUN, no TURN): the sender
+  and the Chromecast must be on the same LAN, without guest Wi-Fi or AP
+  isolation between them. The Chromecast with Google TV took about
+  23 Mbit/s over the data channel: files above about 15 Mbit/s may stall
+  on the TV.
+- **What can be cast.** MP4 H.264/AAC, WebM VP9/Opus, MKV H.264/AAC
+  (`cast/format.ts`); HEVC and the rest are not offered until tested on a
+  device.
+- **Privacy.** No file name, info-hash, magnet or device name is sent to
+  the receiver or logged; the receiver shows status words only.
+
+Checking it after a deploy (once the Cast button is in the player, U4-05):
+on Chrome desktop on the TV's LAN, open the site, play an MP4, press Cast,
+pick the device. The TV shows "Connecting…",
+then the video. If the device never appears in the picker, check that its
+serial number is registered (unpublished app) and that it was rebooted
+since.
+
 ## Troubleshooting
 
 ### Escalation `unavailable`
@@ -1151,6 +1210,8 @@ gateway configuration: …`).
 | `PUBLIC_ESCALATION_WITHDRAW_SECONDS` | escalated and the session's own peers enough this long: withdraw (1–3600) | `600` | no |
 | `PUBLIC_LOOKUP_CAP_SECONDS` | hard cap on one file-list lookup (a non-positive or non-numeric value: the default) | `120` | no |
 | `PUBLIC_WEBRTC_ICE_SERVERS` | WebRTC ICE servers: `stun:`/`stuns:` URLs (at most 4), `none`, or `off` (no WebRTC) | `stun:stun.l.google.com:19302` | no |
+| `PUBLIC_CAST_APP_ID` | the Cast App ID (8 hex digits) of the custom receiver at `<SITE_URL>/receiver/` (*Chromecast*); unset or malformed: no Cast, nothing loaded (the build does not fail; the deploy workflow rejects a malformed one) | unset | no (the App ID is public by design) |
+| `PUBLIC_CAST_TEST_HOOK` | **tests only** (`e2e:cast`): `1` makes the player take its Cast adapter and timeouts from the page (`window.__mwCastTestAdapter`, `cast/test-hook.ts`) instead of the Cast SDK. Never set for a deploy: `check:dist` fails a build that contains the hook | unset (no hook in the bundle) | no |
 
 ### Deploy workflow (GitHub environment `production`)
 
@@ -1184,6 +1245,7 @@ Read by the e2e suites, the harness and the spike CLI; never deployed.
 | `INTEROP_TRANSMISSION_LOG` | `e2e:interop`: Transmission's `message-level` | `4` | no |
 | `OPFS_E2E_QUOTA_MIB` | `e2e:opfs`: storage quota of the test browser profile | `2048` | no |
 | `MEASUREMENTS_OUT` | where the browser e2e writes its measurements | `tools/e2e/results/browser-session[-vps].json` | no |
+| `CAST_SCREENSHOTS` | `e2e:cast`: a directory where it also saves screenshots of the player in each cast state (available, connecting, loading, playing, reconnecting, the error line) at 375×667 and 1920×1080 | unset (none) | no |
 | `LIBRARY_SCREENSHOTS` | `e2e:library`: a directory where it also saves screenshots of the Library (both tabs, with data and empty, 375×667 and 1920×1080, light and dark) | unset (none) | no |
 | `FEW_SEEDERS_BUDGET_S` | `e2e:few-seeders`: declared time of the four scenarios | `120` | no |
 | `SPIKE_GATEWAY` | spike CLI: default `--gateway` | unset | no |

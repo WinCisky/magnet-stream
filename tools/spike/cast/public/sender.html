@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Cast spike B · sender</title>
+	<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+	<h1>B · Cast Web Sender SDK + custom receiver, bytes over WebRTC</h1>
+	<p class="note">Throw-away spike (U4-01). The App ID is not secret but is never in the code: <code>?appId=XXXXXXXX</code> once (remembered in this browser). <code>?loopback=1</code>: no Cast, the receiver is <a href="/receiver.html?loopback=1" target="_blank">receiver.html?loopback=1</a> in another tab.</p>
+	<dl>
+		<dt>environment</dt><dd id="env">—</dd>
+		<dt>Cast SDK</dt><dd id="sdk">loading…</dd>
+		<dt>App ID</dt><dd id="app-id">—</dd>
+		<dt>cast state</dt><dd id="cast-state">—</dd>
+		<dt>session</dt><dd id="session">—</dd>
+		<dt>peer connection</dt><dd id="pc">—</dd>
+		<dt>receiver</dt><dd id="stats">—</dd>
+	</dl>
+	<fieldset>
+		<legend>File and mode</legend>
+		<input type="file" id="file" accept="video/*,.mkv">
+		<label>receiver plays through <select id="mode"><option value="sw">service worker (any MP4/WebM, seeks)</option><option value="mse">MSE (WebM or fragmented MP4)</option></select></label>
+		<label>ICE <select id="ice"><option value="host">host candidates only (LAN)</option><option value="stun">+ STUN (stun.l.google.com)</option></select></label>
+		<label>type <input id="type" size="44" value='video/mp4; codecs="avc1.64001f, mp4a.40.2"'></label>
+	</fieldset>
+	<fieldset>
+		<legend>Session</legend>
+		<button id="cast">1 · Cast (pick the device)</button>
+		<button id="start">2 · Start (WebRTC + play)</button>
+		<button id="play">Play</button>
+		<button id="pause">Pause</button>
+		<button id="back">−30 s</button>
+		<button id="fwd">+30 s</button>
+		<button id="q1">Seek 25 %</button>
+		<button id="q2">Seek 50 %</button>
+		<button id="q3">Seek 75 %</button>
+		<button id="throughput">Throughput test (64 MiB)</button>
+		<button id="break">Close the data channel</button>
+		<button id="stop">Stop casting</button>
+	</fieldset>
+	<button id="copy">Copy results</button>
+	<textarea id="out" readonly placeholder="results JSON"></textarea>
+	<div id="log"></div>
+	<script type="module" src="/sender.js"></script>
+</body>
+</html>

@@ -10,7 +10,7 @@
 	"scripts": {
 		"start": "node src/cli.ts",
 		"test": "vitest run",
-		"typecheck": "tsc -p tsconfig.json"
+		"typecheck": "tsc -p tsconfig.json && tsc -p cast/tsconfig.json"
 	},
 	"dependencies": {
 		"@magnet-stream/engine": "0.1.0",
@@ -20,6 +20,7 @@
 	"devDependencies": {
 		"@magnet-stream/harness": "0.1.0",
 		"@types/node": "^24.19.2",
+		"playwright-core": "^1.58.2",
 		"typescript": "^6.0.3",
 		"vitest": "^5.0.2"
 	}

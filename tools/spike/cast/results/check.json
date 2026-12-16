@@ -1,0 +1,818 @@
+{
+  "date": "2026-12-15",
+  "chromium": "159.0.8154.58",
+  "headersMatch": true,
+  "media": [
+    {
+      "file": "h264-aac.mp4",
+      "made": true
+    },
+    {
+      "file": "h264-aac-frag.mp4",
+      "made": true
+    },
+    {
+      "file": "vp9-opus.webm",
+      "made": true
+    },
+    {
+      "file": "h264-aac.mkv",
+      "made": true
+    }
+  ],
+  "siteHeaders": {
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "require-corp",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer"
+  },
+  "sdkHeaders": [
+    {
+      "path": "/cv/js/sender/v1/cast_sender.js",
+      "status": 200,
+      "corp": "cross-origin",
+      "contentType": "text/javascript"
+    },
+    {
+      "path": "/cast/sdk/libs/sender/1.0/cast_framework.js",
+      "status": 200,
+      "corp": "cross-origin",
+      "contentType": "text/javascript"
+    },
+    {
+      "path": "/eureka/clank/159/cast_sender.js",
+      "status": 200,
+      "corp": "cross-origin",
+      "contentType": "text/javascript"
+    },
+    {
+      "path": "/eureka/clank/cast_sender.js",
+      "status": 200,
+      "corp": "cross-origin",
+      "contentType": "text/javascript"
+    },
+    {
+      "path": "/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js",
+      "status": 200,
+      "corp": "cross-origin",
+      "contentType": "text/javascript"
+    }
+  ],
+  "isolation": {
+    "default": true,
+    "?isolation=off": false
+  },
+  "senderSdk": {
+    "isolated": {
+      "crossOriginIsolated": true,
+      "isAvailable": true,
+      "reason": null,
+      "ms": 1019,
+      "framework": true,
+      "chromeCast": true,
+      "castContext": "NO_DEVICES_AVAILABLE",
+      "requests": {
+        "gstatic": [
+          {
+            "path": "/cv/js/sender/v1/cast_sender.js",
+            "status": 200,
+            "corp": "cross-origin"
+          },
+          {
+            "path": "/eureka/clank/159/cast_sender.js",
+            "status": 200,
+            "corp": "cross-origin"
+          },
+          {
+            "path": "/cast/sdk/libs/sender/1.0/cast_framework.js",
+            "status": 200,
+            "corp": "cross-origin"
+          }
+        ],
+        "failed": [],
+        "console": []
+      }
+    },
+    "?isolation=off": {
+      "crossOriginIsolated": false,
+      "isAvailable": true,
+      "reason": null,
+      "ms": 37,
+      "framework": true,
+      "chromeCast": true,
+      "castContext": "NO_DEVICES_AVAILABLE",
+      "requests": {
+        "gstatic": [
+          {
+            "path": "/cv/js/sender/v1/cast_sender.js",
+            "status": 200,
+            "corp": "cross-origin"
+          },
+          {
+            "path": "/eureka/clank/159/cast_sender.js",
+            "status": 200,
+            "corp": "cross-origin"
+          },
+          {
+            "path": "/cast/sdk/libs/sender/1.0/cast_framework.js",
+            "status": 200,
+            "corp": "cross-origin"
+          }
+        ],
+        "failed": [],
+        "console": []
+      }
+    }
+  },
+  "receiverOffDevice": {
+    "crossOriginIsolated": true,
+    "status": "Cast spike receiver: waiting for a sender",
+    "caf": true,
+    "requests": {
+      "gstatic": [
+        {
+          "path": "/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js",
+          "status": 200,
+          "corp": "cross-origin"
+        }
+      ],
+      "failed": [],
+      "console": [
+        "Permissions policy violation: unload is not allowed in this document.",
+        "WebSocket connection to 'ws://localhost:8008/v2/ipc' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED",
+        " [  0.015s] [goog.net.WebSocket] An error occurred: undefined ",
+        " [  0.015s] [goog.net.WebSocket] The WebSocket disconnected unexpectedly: undefined "
+      ]
+    }
+  },
+  "remotePlayback": {
+    "serviceWorkerUrl": {
+      "availability": false,
+      "prompt": {
+        "result": "NotAllowedError: The prompt was dismissed.",
+        "ms": 13
+      },
+      "playback": {
+        "time": 1.411234,
+        "readyState": 4,
+        "error": null,
+        "remote": "disconnected"
+      }
+    },
+    "plainUrl": {
+      "availability": false,
+      "prompt": {
+        "result": "NotAllowedError: The prompt was dismissed.",
+        "ms": 15
+      },
+      "playback": {
+        "time": 0.192566,
+        "readyState": 4,
+        "error": null,
+        "remote": "disconnected"
+      }
+    },
+    "mse": {
+      "availability": false,
+      "prompt": {
+        "result": "NotAllowedError: The prompt was dismissed.",
+        "ms": 16
+      },
+      "playback": {
+        "time": 1.383878,
+        "readyState": 4,
+        "error": null,
+        "remote": "disconnected"
+      }
+    },
+    "environment": {
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "crossOriginIsolated": true,
+      "secureContext": true,
+      "isolationParam": "on",
+      "remotePlaybackApi": true,
+      "presentationApi": true,
+      "serviceWorker": true,
+      "mediaSource": true,
+      "webrtc": true,
+      "sharedArrayBuffer": true
+    },
+    "codecs": [
+      {
+        "label": "H.264 High 3.1 + AAC (MP4)",
+        "type": "video/mp4; codecs=\"avc1.64001f, mp4a.40.2\"",
+        "canPlayType": "probably",
+        "mse": true
+      },
+      {
+        "label": "H.264 High 4.1 (MP4)",
+        "type": "video/mp4; codecs=\"avc1.640029\"",
+        "canPlayType": "probably",
+        "mse": true
+      },
+      {
+        "label": "H.264 High 5.1 (MP4)",
+        "type": "video/mp4; codecs=\"avc1.640033\"",
+        "canPlayType": "probably",
+        "mse": true
+      },
+      {
+        "label": "VP8 + Vorbis (WebM)",
+        "type": "video/webm; codecs=\"vp8, vorbis\"",
+        "canPlayType": "probably",
+        "mse": true
+      },
+      {
+        "label": "VP9 + Opus (WebM)",
+        "type": "video/webm; codecs=\"vp9, opus\"",
+        "canPlayType": "probably",
+        "mse": true
+      },
+      {
+        "label": "VP9 profile 2 10-bit (WebM)",
+        "type": "video/webm; codecs=\"vp09.02.40.10\"",
+        "canPlayType": "probably",
+        "mse": true
+      },
+      {
+        "label": "HEVC Main 3.1 (MP4, hvc1)",
+        "type": "video/mp4; codecs=\"hvc1.1.6.L93.B0\"",
+        "canPlayType": "no",
+        "mse": false
+      },
+      {
+        "label": "HEVC Main10 5.1 (MP4, hvc1)",
+        "type": "video/mp4; codecs=\"hvc1.2.4.L153.B0\"",
+        "canPlayType": "no",
+        "mse": false
+      },
+      {
+        "label": "HEVC Main 4.0 (MP4, hev1)",
+        "type": "video/mp4; codecs=\"hev1.1.6.L120.90\"",
+        "canPlayType": "no",
+        "mse": false
+      },
+      {
+        "label": "AV1 Main 8-bit (MP4)",
+        "type": "video/mp4; codecs=\"av01.0.08M.08\"",
+        "canPlayType": "probably",
+        "mse": true
+      },
+      {
+        "label": "Matroska, H.264 + AAC",
+        "type": "video/x-matroska; codecs=\"avc1.64001f, mp4a.40.2\"",
+        "canPlayType": "probably",
+        "mse": false
+      },
+      {
+        "label": "Matroska (no codecs)",
+        "type": "video/x-matroska",
+        "canPlayType": "maybe",
+        "mse": false
+      },
+      {
+        "label": "AAC-LC (MP4 audio)",
+        "type": "audio/mp4; codecs=\"mp4a.40.2\"",
+        "canPlayType": "probably",
+        "mse": true
+      },
+      {
+        "label": "AC-3 (MP4 audio)",
+        "type": "audio/mp4; codecs=\"ac-3\"",
+        "canPlayType": "no",
+        "mse": false
+      },
+      {
+        "label": "E-AC-3 (MP4 audio)",
+        "type": "audio/mp4; codecs=\"ec-3\"",
+        "canPlayType": "no",
+        "mse": false
+      },
+      {
+        "label": "MP3",
+        "type": "audio/mpeg",
+        "canPlayType": "probably",
+        "mse": true
+      },
+      {
+        "label": "Opus (WebM audio)",
+        "type": "audio/webm; codecs=\"opus\"",
+        "canPlayType": "probably",
+        "mse": true
+      },
+      {
+        "label": "FLAC",
+        "type": "audio/flac",
+        "canPlayType": "probably",
+        "mse": false
+      }
+    ]
+  },
+  "remotePlaybackForcedFlags": {
+    "flags": "--enable-features=MediaRouter,DialMediaRouteProvider,CastMediaRouteProvider,MediaRemotingWithoutFullscreen",
+    "serviceWorkerUrl": {
+      "availability": false,
+      "prompt": {
+        "result": "NotAllowedError: The prompt was dismissed.",
+        "ms": 15
+      },
+      "playback": {
+        "time": 1.396797,
+        "readyState": 4,
+        "error": null,
+        "remote": "disconnected"
+      }
+    },
+    "plainUrl": {
+      "availability": false,
+      "prompt": {
+        "result": "NotAllowedError: The prompt was dismissed.",
+        "ms": 16
+      },
+      "playback": {
+        "time": 0.191922,
+        "readyState": 4,
+        "error": null,
+        "remote": "disconnected"
+      }
+    },
+    "mse": {
+      "availability": false,
+      "prompt": {
+        "result": "NotAllowedError: The prompt was dismissed.",
+        "ms": 16
+      },
+      "playback": {
+        "time": 1.379097,
+        "readyState": 4,
+        "error": null,
+        "remote": "disconnected"
+      }
+    }
+  },
+  "mse": {
+    "vp9-opus.webm": {
+      "type": "video/webm; codecs=\"vp9, opus\"",
+      "isTypeSupported": true,
+      "appended": false,
+      "error": "PipelineStatus::CHUNK_DEMUXER_ERROR_APPEND_FAILED: Got a block with a timecode before the previous block."
+    },
+    "vp9-opus-zero.webm": {
+      "type": "video/webm; codecs=\"vp9, opus\"",
+      "isTypeSupported": true,
+      "appended": false,
+      "error": "PipelineStatus::CHUNK_DEMUXER_ERROR_APPEND_FAILED: Got a block with a timecode before the previous block."
+    },
+    "vp9-only.webm": {
+      "type": "video/webm; codecs=\"vp9\"",
+      "isTypeSupported": true,
+      "appended": true,
+      "buffered": [
+        0,
+        40
+      ]
+    },
+    "opus-only.webm": {
+      "type": "audio/webm; codecs=\"opus\"",
+      "isTypeSupported": true,
+      "appended": true,
+      "buffered": [
+        0,
+        40.021
+      ]
+    },
+    "h264-aac-frag.mp4": {
+      "type": "video/mp4; codecs=\"avc1.64001f, mp4a.40.2\"",
+      "isTypeSupported": true,
+      "appended": true,
+      "buffered": [
+        0,
+        40.066666
+      ]
+    },
+    "h264-aac.mp4": {
+      "type": "video/mp4; codecs=\"avc1.64001f, mp4a.40.2\"",
+      "isTypeSupported": true,
+      "appended": false,
+      "error": "PipelineStatus::CHUNK_DEMUXER_ERROR_APPEND_FAILED: Failure parsing MP4: Detected unfragmented MP4. Media Source Extensions require ISO BMFF moov to contain mvex to indicate that Movie Fragments are to be expected."
+    },
+    "h264-aac.mkv": {
+      "type": "video/x-matroska; codecs=\"avc1.64001f, mp4a.40.2\"",
+      "isTypeSupported": false,
+      "addSourceBuffer": "NotSupportedError: Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided ('video/x-matroska; codecs=\"avc1.64001f, mp4a.40.2\"') is unsupported."
+    }
+  },
+  "loopback": {
+    "serviceWorker-mp4": {
+      "connectMs": 20,
+      "pair": {
+        "local": {
+          "type": "host",
+          "protocol": "udp",
+          "mdns": false
+        },
+        "remote": {
+          "type": "host",
+          "protocol": "udp",
+          "mdns": false
+        },
+        "rttMs": 0
+      },
+      "events": [
+        {
+          "t": "event",
+          "name": "connected",
+          "ms": 5,
+          "pair": {
+            "local": {
+              "type": "host",
+              "protocol": "udp",
+              "mdns": false
+            },
+            "remote": {
+              "type": "host",
+              "protocol": "udp",
+              "mdns": false
+            },
+            "rttMs": 0
+          },
+          "at": 797
+        },
+        {
+          "t": "event",
+          "name": "playing",
+          "startupMs": 8,
+          "mode": "sw",
+          "type": "video/mp4; codecs=\"avc1.64001f, mp4a.40.2\"",
+          "at": 808
+        },
+        {
+          "t": "event",
+          "name": "seek",
+          "from": 0.14,
+          "to": 36,
+          "wasBuffered": false,
+          "seekedMs": 7,
+          "resumeMs": 107,
+          "mode": "sw",
+          "at": 1090
+        },
+        {
+          "t": "event",
+          "name": "throughput",
+          "bytes": 67976818,
+          "ms": 5704,
+          "MiBps": 11.37,
+          "Mbitps": 95.34,
+          "paused": true,
+          "at": 6896
+        }
+      ]
+    },
+    "serviceWorker-webm": {
+      "connectMs": 19,
+      "pair": {
+        "local": {
+          "type": "host",
+          "protocol": "udp",
+          "mdns": false
+        },
+        "remote": {
+          "type": "host",
+          "protocol": "udp",
+          "mdns": false
+        },
+        "rttMs": 0
+      },
+      "events": [
+        {
+          "t": "event",
+          "name": "connected",
+          "ms": 3,
+          "pair": {
+            "local": {
+              "type": "host",
+              "protocol": "udp",
+              "mdns": false
+            },
+            "remote": {
+              "type": "host",
+              "protocol": "udp",
+              "mdns": false
+            },
+            "rttMs": 0
+          },
+          "at": 7628
+        },
+        {
+          "t": "event",
+          "name": "playing",
+          "startupMs": 6,
+          "mode": "sw",
+          "type": "video/webm; codecs=\"vp9, opus\"",
+          "at": 7636
+        },
+        {
+          "t": "event",
+          "name": "seek",
+          "from": 0.14,
+          "to": 36.01,
+          "wasBuffered": false,
+          "seekedMs": 28,
+          "resumeMs": 128,
+          "mode": "sw",
+          "at": 7943
+        },
+        {
+          "t": "event",
+          "name": "throughput",
+          "bytes": 67950528,
+          "ms": 3266,
+          "MiBps": 19.84,
+          "Mbitps": 166.46,
+          "paused": false,
+          "at": 11291
+        }
+      ]
+    },
+    "serviceWorker-mkv": {
+      "connectMs": 19,
+      "pair": {
+        "local": {
+          "type": "host",
+          "protocol": "udp",
+          "mdns": false
+        },
+        "remote": {
+          "type": "host",
+          "protocol": "udp",
+          "mdns": false
+        },
+        "rttMs": 0
+      },
+      "events": [
+        {
+          "t": "event",
+          "name": "connected",
+          "ms": 3,
+          "pair": {
+            "local": {
+              "type": "host",
+              "protocol": "udp",
+              "mdns": false
+            },
+            "remote": {
+              "type": "host",
+              "protocol": "udp",
+              "mdns": false
+            },
+            "rttMs": 0
+          },
+          "at": 12228
+        },
+        {
+          "t": "event",
+          "name": "playing",
+          "startupMs": 10,
+          "mode": "sw",
+          "type": "video/x-matroska; codecs=\"avc1.64001f, mp4a.40.2\"",
+          "at": 12240
+        },
+        {
+          "t": "event",
+          "name": "seek",
+          "from": 0.13,
+          "to": 36.02,
+          "wasBuffered": false,
+          "seekedMs": 8,
+          "resumeMs": 108,
+          "mode": "sw",
+          "at": 12522
+        },
+        {
+          "t": "event",
+          "name": "throughput",
+          "bytes": 67846588,
+          "ms": 3698,
+          "MiBps": 17.5,
+          "Mbitps": 146.76,
+          "paused": false,
+          "at": 16323
+        }
+      ]
+    },
+    "mse-webm": {
+      "connectMs": 20,
+      "pair": {
+        "local": {
+          "type": "host",
+          "protocol": "udp",
+          "mdns": false
+        },
+        "remote": {
+          "type": "host",
+          "protocol": "udp",
+          "mdns": false
+        },
+        "rttMs": 0
+      },
+      "events": [
+        {
+          "t": "event",
+          "name": "connected",
+          "ms": 3,
+          "pair": {
+            "local": {
+              "type": "host",
+              "protocol": "udp",
+              "mdns": false
+            },
+            "remote": {
+              "type": "host",
+              "protocol": "udp",
+              "mdns": false
+            },
+            "rttMs": 0
+          },
+          "at": 17045
+        },
+        {
+          "t": "event",
+          "name": "media error",
+          "code": 3,
+          "message": "PipelineStatus::CHUNK_DEMUXER_ERROR_APPEND_FAILED: Got a block with a timecode before the previous block.",
+          "mode": "mse",
+          "at": 17055
+        },
+        {
+          "t": "event",
+          "name": "MSE jump",
+          "to": 36.01,
+          "estimate": 6574980,
+          "boundary": 6765245,
+          "at": 17240
+        },
+        {
+          "t": "event",
+          "name": "throughput",
+          "bytes": 67950528,
+          "ms": 2058,
+          "MiBps": 31.49,
+          "Mbitps": 264.12,
+          "paused": true,
+          "at": 49382
+        }
+      ]
+    },
+    "mse-webm-zero": {
+      "connectMs": 20,
+      "pair": {
+        "local": {
+          "type": "host",
+          "protocol": "udp",
+          "mdns": false
+        },
+        "remote": {
+          "type": "host",
+          "protocol": "udp",
+          "mdns": false
+        },
+        "rttMs": 0
+      },
+      "events": [
+        {
+          "t": "event",
+          "name": "connected",
+          "ms": 3,
+          "pair": {
+            "local": {
+              "type": "host",
+              "protocol": "udp",
+              "mdns": false
+            },
+            "remote": {
+              "type": "host",
+              "protocol": "udp",
+              "mdns": false
+            },
+            "rttMs": 0
+          },
+          "at": 50160
+        },
+        {
+          "t": "event",
+          "name": "media error",
+          "code": 3,
+          "message": "PipelineStatus::CHUNK_DEMUXER_ERROR_APPEND_FAILED: Got a block with a timecode before the previous block.",
+          "mode": "mse",
+          "at": 50173
+        },
+        {
+          "t": "event",
+          "name": "MSE jump",
+          "to": 36.01,
+          "estimate": 6574973,
+          "boundary": 6765237,
+          "at": 50359
+        },
+        {
+          "t": "event",
+          "name": "throughput",
+          "bytes": 67950464,
+          "ms": 1264,
+          "MiBps": 51.25,
+          "Mbitps": 429.9,
+          "paused": true,
+          "at": 81737
+        }
+      ]
+    },
+    "mse-fmp4": {
+      "connectMs": 19,
+      "pair": {
+        "local": {
+          "type": "host",
+          "protocol": "udp",
+          "mdns": false
+        },
+        "remote": {
+          "type": "host",
+          "protocol": "udp",
+          "mdns": false
+        },
+        "rttMs": 0
+      },
+      "events": [
+        {
+          "t": "event",
+          "name": "connected",
+          "ms": 3,
+          "pair": {
+            "local": {
+              "type": "host",
+              "protocol": "udp",
+              "mdns": false
+            },
+            "remote": {
+              "type": "host",
+              "protocol": "udp",
+              "mdns": false
+            },
+            "rttMs": 0
+          },
+          "at": 82676
+        },
+        {
+          "t": "event",
+          "name": "playing",
+          "startupMs": 13,
+          "mode": "mse",
+          "type": "video/mp4; codecs=\"avc1.64001f, mp4a.40.2\"",
+          "at": 82697
+        },
+        {
+          "t": "event",
+          "name": "MSE jump",
+          "to": 36.06,
+          "estimate": 8753739,
+          "boundary": 8980252,
+          "at": 82874
+        },
+        {
+          "t": "event",
+          "name": "seek",
+          "from": 0.12,
+          "to": 36.06,
+          "wasBuffered": false,
+          "seekedMs": 59,
+          "resumeMs": 159,
+          "mode": "mse",
+          "at": 83023
+        },
+        {
+          "t": "event",
+          "name": "throughput",
+          "bytes": 67848238,
+          "ms": 1654,
+          "MiBps": 39.12,
+          "Mbitps": 328.17,
+          "paused": false,
+          "at": 84760
+        }
+      ]
+    },
+    "receiverEnvironment": {
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "crossOriginIsolated": true,
+      "secureContext": true,
+      "isolationParam": "on",
+      "remotePlaybackApi": true,
+      "presentationApi": true,
+      "serviceWorker": true,
+      "mediaSource": true,
+      "webrtc": true,
+      "sharedArrayBuffer": true
+    }
+  }
+}

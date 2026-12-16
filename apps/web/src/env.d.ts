@@ -18,6 +18,10 @@ interface ImportMetaEnv {
 	readonly PUBLIC_LOOKUP_CAP_SECONDS?: string;
 	/** WebRTC peers' ICE servers: unset, one public STUN server; `none`; `off` (no WebRTC); or stun:/stuns: URLs, comma-separated. */
 	readonly PUBLIC_WEBRTC_ICE_SERVERS?: string;
+	/** The Cast App ID of our receiver (8 hex digits, not secret); unset or malformed: no Cast. */
+	readonly PUBLIC_CAST_APP_ID?: string;
+	/** Tests only (`e2e:cast`): `1` takes the Cast adapter from the page (cast/test-hook.ts). Never set for a deploy. */
+	readonly PUBLIC_CAST_TEST_HOOK?: string;
 }
 
 /** When this build was made (set in astro.config.mjs); diagnostics report it. */

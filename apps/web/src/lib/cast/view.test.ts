@@ -1,0 +1,113 @@
+// What the player shows in each state of the Cast machine (docs/design.md
+// §6.3): every state has a visible, minimal UI, or none when casting can't
+// start; the device's name only where it is displayed.
+
+import { describe, expect, it } from "vitest";
+import { deviceLabel, initialState, step, type CastErrorCode, type CastEvent, type CastState, type StateName } from "./machine";
+import { castErrorText, castView } from "./view";
+
+const NAME = "Living Room TV";
+
+function run(events: CastEvent[], init = initialState({ key: "k", canCast: true, devices: true })): CastState {
+	return events.reduce((s, e) => step(s, e).state, init);
+}
+
+const device = deviceLabel(NAME);
+const start: CastEvent[] = [{ type: "cast", at: 1_000, playing: true, rate: 1 }];
+const picked: CastEvent[] = [...start, { type: "sessionStarting", cast: 1, device }];
+const loading: CastEvent[] = [...picked, { type: "sessionStarted", cast: 1, device }];
+const status = (state: "playing" | "paused" | "buffering" | "ended"): CastEvent => ({ type: "mediaStatus", cast: 1, state, at: 5_000, duration: 60_000, ack: 1 });
+
+describe("castView", () => {
+	it("no device, or a file that can't be cast: no button, nothing in the frame", () => {
+		for (const s of [initialState({ key: "k", canCast: true }), initialState({ key: "k", canCast: false, devices: true })]) {
+			expect(castView(s)).toEqual({ button: "hidden", label: "Cast", line: null, frame: null, menu: null, remote: false });
+		}
+	});
+
+	it("available: the idle button", () => {
+		expect(castView(run([]))).toMatchObject({ button: "idle", label: "Cast to a device", line: null, frame: null, remote: false });
+	});
+
+	it("connecting: pulsing, one progress line, Cancel in the menu; the device once picked", () => {
+		expect(castView(run(start))).toEqual({
+			button: "connecting",
+			label: "Connecting: cast menu",
+			line: { text: "Connecting…", tail: null, kind: "progress" },
+			frame: null,
+			menu: { heading: "Connecting…", action: "Cancel" },
+			remote: true,
+		});
+		expect(castView(run(picked))).toMatchObject({ line: { text: `Connecting to ${NAME}…` }, menu: { heading: `Connecting to ${NAME}…`, action: "Cancel" } });
+	});
+
+	const frames: [string, CastEvent[], StateName, string | null, boolean][] = [
+		["loading", loading, "loading", "Loading…", true],
+		["playing", [...loading, status("playing")], "playing", null, false],
+		["paused", [...loading, status("playing"), { type: "pause" }], "paused", "Paused", false],
+		["buffering", [...loading, status("buffering")], "buffering", "Waiting for data…", true],
+		["ended", [...loading, status("ended")], "ended", "Ended", false],
+		["reconnecting", [...loading, status("playing"), { type: "receiverGone", cast: 1 }], "reconnecting", "Reconnecting…", true],
+	];
+	for (const [label, events, name, detail, spinner] of frames) {
+		it(`${label}: the dark frame, "Playing on <device>", Stop casting`, () => {
+			const s = run(events);
+			expect(s.name).toBe(name);
+			expect(castView(s)).toEqual({
+				button: "casting",
+				label: `Playing on ${NAME}: cast menu`,
+				line: null,
+				frame: { title: `Playing on ${NAME}`, detail, spinner },
+				menu: { heading: `Playing on ${NAME}`, action: "Stop casting" },
+				remote: true,
+			});
+		});
+	}
+
+	it("a device without a name", () => {
+		const s = run([...start, { type: "sessionStarted", cast: 1, device: null }]);
+		expect(castView(s).frame?.title).toBe("Playing on the Chromecast");
+	});
+
+	it("disconnecting: playback is back here, no button until the session ended", () => {
+		const s = run([...loading, status("playing"), { type: "stop" }]);
+		expect(s.name).toBe("disconnecting");
+		expect(castView(s)).toMatchObject({ button: "hidden", line: null, frame: null, remote: false });
+	});
+
+	it("error: one line saying why, ending in 'playing here'; no button meanwhile", () => {
+		const s = run([...loading, status("playing"), { type: "loadFailed", cast: 1, reason: "error" }]);
+		expect(castView(s)).toEqual({
+			button: "hidden",
+			label: "Cast",
+			line: { text: `${NAME} couldn't play this video`, tail: ": playing here", kind: "error" },
+			frame: null,
+			menu: null,
+			remote: false,
+		});
+		const ended = run([...loading, status("playing"), { type: "sessionEnded", cast: 1 }]);
+		expect(castView(ended).line).toEqual({ text: "Casting ended", tail: ": playing here", kind: "info" });
+	});
+
+	it("words every error code, with and without a device name", () => {
+		const codes: CastErrorCode[] = ["connect_failed", "connect_timeout", "load_failed", "unsupported", "load_timeout", "receiver_lost", "session_ended"];
+		const texts = codes.map((c) => castErrorText(c, null));
+		expect(texts).toEqual([
+			"Couldn't connect to the Chromecast: playing here",
+			"The Chromecast didn't answer: playing here",
+			"The Chromecast couldn't play this video: playing here",
+			"This video can't play on the Chromecast: playing here",
+			"The Chromecast took too long to start: playing here",
+			"Lost the connection to the Chromecast: playing here",
+			"Casting ended: playing here",
+		]);
+		expect(castErrorText("receiver_lost", NAME)).toBe(`Lost the connection to ${NAME}: playing here`);
+	});
+
+	it("a file the receiver refused: no button for it any more", () => {
+		const s = run([...loading, { type: "loadFailed", cast: 1, reason: "unsupported" }, { type: "timeout", timer: "error", id: 4 }]);
+		expect(s.name).toBe("available");
+		expect(castView(s).button).toBe("hidden");
+		expect(castView(step(s, { type: "format", key: "other", canCast: true }).state).button).toBe("idle");
+	});
+});

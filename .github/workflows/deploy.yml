@@ -56,12 +56,17 @@ jobs:
           PUBLIC_WORKER_URL: ${{ vars.PUBLIC_WORKER_URL }}
           PUBLIC_DEFAULT_GATEWAY: ${{ vars.PUBLIC_DEFAULT_GATEWAY }}
           PUBLIC_VPS_GATEWAY_URL: ${{ vars.PUBLIC_VPS_GATEWAY_URL }}
+          PUBLIC_CAST_APP_ID: ${{ vars.PUBLIC_CAST_APP_ID }}
         run: |
           fail=0
           # Optional: which gateway is primary (unset = cloudflare); the build rejects anything else too.
           case "$PUBLIC_DEFAULT_GATEWAY" in ""|cloudflare|vps) ;; *) echo "::error::PUBLIC_DEFAULT_GATEWAY must be cloudflare or vps"; fail=1 ;; esac
           # Optional: the VPS tunnel gateway, when it is not at PUBLIC_SEEDERS_URL.
           case "$PUBLIC_VPS_GATEWAY_URL" in ""|https://*) ;; *) echo "::error::PUBLIC_VPS_GATEWAY_URL must be an https:// URL"; fail=1 ;; esac
+          # Optional: the Cast App ID (unset: no Cast). The site would silently drop a malformed one.
+          if [[ -n "$PUBLIC_CAST_APP_ID" && ! "$PUBLIC_CAST_APP_ID" =~ ^[0-9A-Fa-f]{8}$ ]]; then
+            echo "::error::PUBLIC_CAST_APP_ID must be 8 hex digits (the App ID from the Cast console)"; fail=1
+          fi
           for name in SITE_URL PAGES_PROJECT PUBLIC_SEEDERS_URL PUBLIC_WORKER_URL; do
             if [ -z "${!name}" ]; then echo "::error::environment variable $name is not set"; fail=1; fi
           done
@@ -82,6 +87,8 @@ jobs:
           PUBLIC_VPS_GATEWAY_URL: ${{ vars.PUBLIC_VPS_GATEWAY_URL }}
           # Optional: the WebRTC peers' STUN servers (unset: the default; the build rejects anything but stun:/stuns:, none, off).
           PUBLIC_WEBRTC_ICE_SERVERS: ${{ vars.PUBLIC_WEBRTC_ICE_SERVERS }}
+          # Optional: the Cast App ID whose receiver is <SITE_URL>/receiver/ (unset: no Cast button; not secret).
+          PUBLIC_CAST_APP_ID: ${{ vars.PUBLIC_CAST_APP_ID }}
           # Optional tuning (unset: the defaults; docs/operations.md › Environment variables › Site build).
           # The build rejects an out-of-range escalation value.
           PUBLIC_ESCALATION_AFTER_SECONDS: ${{ vars.PUBLIC_ESCALATION_AFTER_SECONDS }}

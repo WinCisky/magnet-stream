@@ -4,6 +4,7 @@
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { receiverProblems, sitePageCastProblems } from "./cast-pages.mjs";
 
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const problems = [];
@@ -42,6 +43,17 @@ if (problems.length === 0) {
 	// The streaming service worker at the root (its scope is its folder), and no other.
 	check(existsSync(`${dist}stream-sw.js`), "dist/stream-sw.js (streaming service worker) is missing");
 	check(!existsSync(`${dist}coi-sw.js`), "dist/coi-sw.js is back: isolation comes from _headers");
+	// The Cast receiver (docs/operations.md › Chromecast): the URL registered in the Cast
+	// console is <site>/receiver/, so the page must be receiver/index.html. No site chrome,
+	// and no static third-party script (CAF is loaded by its module): cast-pages.mjs.
+	const receiverPath = `${dist}receiver/index.html`;
+	check(existsSync(receiverPath), "dist/receiver/index.html (the Cast receiver at /receiver/) is missing");
+	if (existsSync(receiverPath)) problems.push(...receiverProblems(readFileSync(receiverPath, "utf8")));
+	// No Cast script on the site's page: the sender SDK is loaded by code, only when casting is possible.
+	if (existsSync(indexPath)) problems.push(...sitePageCastProblems(readFileSync(indexPath, "utf8")));
+	// The e2e's Cast hook (cast/test-hook.ts) exists only in builds made with PUBLIC_CAST_TEST_HOOK=1, never deployed.
+	const hooked = existsSync(`${dist}_astro`) && readdirSync(`${dist}_astro`).filter((f) => f.endsWith(".js") && readFileSync(`${dist}_astro/${f}`, "utf8").includes("__mwCastTestAdapter"));
+	check(!hooked || hooked.length === 0, `the Cast test hook is in the build (${hooked && hooked.join(", ")}): PUBLIC_CAST_TEST_HOOK must not be set for a deploy`);
 }
 
 if (problems.length > 0) {

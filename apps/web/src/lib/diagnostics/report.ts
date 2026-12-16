@@ -4,7 +4,7 @@
 
 import type { Environment } from "./env";
 import { measurementRow, phaseMetrics } from "./phase";
-import type { Milestone, PlaybackRecord, RecoveryRecord, SessionRecord, Timed, VisitRecord } from "./records";
+import { castTotals, type Milestone, type PlaybackRecord, type RecoveryRecord, type SessionRecord, type Timed, type VisitRecord } from "./records";
 import { MS_BOUNDS, RATE_BOUNDS, add, bump, hist, merge, mergeCounts, quantile, type Counts, type Hist } from "./stats";
 import {
 	DATA_PATHS,
@@ -110,6 +110,8 @@ export function buildReport(input: ReportInput) {
 		},
 		/** The three numbers each phase is measured on (docs/measurements.md). */
 		phaseMetrics: phaseMetrics(recoveries),
+		/** Casting (U4-05), added up over every visit: counts and error codes only (null: never cast). */
+		cast: castTotals(visits),
 		/** Rows for the real-world table of docs/measurements.md, newest last. */
 		measurementRows: recoveries.filter((r) => r.outcome !== "running").map((r) => measurementRow(r, input.build)),
 		weakSpots: parts

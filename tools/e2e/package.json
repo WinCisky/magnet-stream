@@ -26,7 +26,8 @@
 		"e2e:library": "node src/library-session.ts",
 		"e2e:stream": "node src/stream-session.ts",
 		"e2e:libmedia": "node src/libmedia-session.ts",
-		"e2e:webrtc": "node src/webrtc-session.ts"
+		"e2e:webrtc": "node src/webrtc-session.ts",
+		"e2e:cast": "node src/cast-session.ts"
 	},
 	"dependencies": {
 		"@magnet-stream/engine": "0.1.0",
