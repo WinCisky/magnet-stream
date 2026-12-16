@@ -20,7 +20,7 @@
 // schema like any input.
 
 import { serveFile, streamUrl, streamWorkerReady } from "../../stream/bridge.ts";
-import { NAMESPACE } from "../protocol.ts";
+import { castFileName, NAMESPACE, type CastFormat } from "../protocol.ts";
 import { browserPeerConnection } from "../rtc.ts";
 import { createReceiverSession, type MediaElementLike, type ScreenState } from "./session.ts";
 import { streamNames } from "./stream-names.ts";
@@ -93,10 +93,10 @@ export async function startReceiver(): Promise<void> {
 	}
 	// A URL never used before for each load (stream-names.ts).
 	const nextName = streamNames();
-	const serve = async (source: Parameters<typeof serveFile>[2], format: string) => {
+	const serve = async (source: Parameters<typeof serveFile>[2], format: CastFormat) => {
 		if (!(await streamWorkerReady(8_000))) throw new Error("no streaming worker");
 		const { token, n } = nextName();
-		const stop = serveFile(token, n, source, `video.${format}`);
+		const stop = serveFile(token, n, source, castFileName(format));
 		return { url: streamUrl(token, n), stop };
 	};
 

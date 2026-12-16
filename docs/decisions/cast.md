@@ -114,8 +114,9 @@ UX-Q1 (`implementation-plan.json`) offers two paths.
 
 Design rules that hold either way (docs/design.md §6.3):
 
-- the icon appears only when a device is available and the format can be
-  cast;
+- the icon appears only when a device is available (every file is tried,
+  see the 2026-12-16 decision in section 3; a file the TV rejects loses
+  the icon for that file);
 - it never shows as a dead button;
 - on failure, one status line, and local playback goes on from the same
   position.
@@ -884,22 +885,50 @@ docs/operations.md › Chromecast.
 
 ### 3. Formats (`canCast`, `cast/format.ts`)
 
-Only what played on the Chromecast with Google TV through the receiver's
-service worker:
+**Decision 2026-12-16: try every file; formats outside the tested matrix
+may fail on the TV and fall back.** The original rule (U4-04, below) only
+offered what had played on the device. The human decided that, by default,
+every file type is tried whenever a Chromecast is available: `canCast`
+now accepts any file (only an empty or nonsensical size is refused), and
+the page no longer reads the file's codecs to decide. What changed:
+
+- `canCast({ ext, size? })` returns `{ cast: true, format }`. `format` is
+  only the name the receiver serves the bytes under, so the `<video>` gets
+  a Content-Type from the extension: `mp4`, `webm`, `mkv`, `mov`, `avi`,
+  `ts`, `ogv`, `mpg`, `wmv`, `flv`, and `other` (served as plain bytes,
+  the browser sniffs the container) for any other extension.
+  `probeCastCodecs` is gone.
+- The sender SDK rules are unchanged: nothing loads without a Cast
+  platform, a valid App ID and a device (see "When the sender SDK may
+  load").
+- A file the TV can't play comes back as the `<video>`'s `error` event, at
+  once, so there is no 30 s wait: `MEDIA_ERR_SRC_NOT_SUPPORTED` (4), and a
+  `MEDIA_ERR_DECODE` (3) before the first frame, are `unsupported` (the
+  codecs the TV lacks usually show up this way); a decode error after
+  playback started is `decode` and network errors `network`, both an
+  ordinary `load_failed`. A hang ends at the machine's load timeout (30 s).
+  `unsupported` returns to local playback at the kept position, shows
+  "This video can't play on <device>: playing here" and hides the button
+  for that file only (`ctx.rejected`, until another file is opened).
+- Known gap: a file whose video the TV plays but whose audio codec it
+  lacks (AC-3 is the usual one) may play without sound rather than fail;
+  Chromium drops a stream it can't decode. Nothing detects it.
+- The list below stays as the formats **known to play on the Chromecast
+  with Google TV** (R4's baseline), not as a gate.
+
+Known to play (the original U4-04 list; everything else is untested):
 
 - MP4 (`mp4`, `m4v`) with H.264 and AAC;
 - WebM with VP9 and Opus;
 - MKV with H.264 and AAC (B5 played it in `sw` mode).
 
-The rules:
+The original rules, kept for reference (no longer enforced):
 
 - One video track and at most one audio track; no audio track is
   allowed.
-- **HEVC is refused until tested**, and so are AV1, VP8, AC-3, E-AC-3,
-  DTS, MP3, Vorbis and unknown codecs (codecs null: not probed).
-- Matroska codecs are read with probe.ts's WebM reader (same EBML layout;
-  `probeCastCodecs`).
-- A device that still refuses a file (a Chromecast without VP9) reports
+- HEVC, AV1, VP8, AC-3, E-AC-3, DTS, MP3, Vorbis and unknown codecs were
+  refused until tested.
+- A device that refuses a file (a Chromecast without VP9) reports
   `loadFailed { reason: "unsupported" }`, and local playback goes on.
 
 ### 4. The receiver's service worker
@@ -945,8 +974,9 @@ logs nothing. It stops its app:
 
 ### When the sender SDK may load (the loading rule)
 
-The adapter loads nothing until the host says the current file can be
-cast: `setCastable(canCast(file).cast)`, or the `castable` option.
+The adapter loads nothing until the host says the current file may be
+cast (`setCastable(canCast(file).cast)`, or the `castable` option; every
+file but an empty one, see section 3).
 U4-05 must call it whenever the file changes. Only then:
 
 1. On a Cast platform (Chromium with the Presentation API, a secure
@@ -958,7 +988,8 @@ U4-05 must call it whenever the file changes. Only then:
 
 `setCastable(false)` stops the device watching. An SDK already loaded
 stays (a script can't be unloaded). Tested in `sdk.test.ts`: a file that
-can't be cast gets no availability request and no script.
+may not be cast gets no availability request and no script; the
+unsupported browser, no App ID and no device cases load nothing either.
 
 The adapter's own timers sit inside the machine's:
 
@@ -1042,9 +1073,12 @@ the device registered for the App ID. On Chrome desktop on the same LAN:
 - **R3. Throughput with the new sizes.** Cast the ~20 Mbit/s 1080p file
   for 5 minutes and record rebuffers. Seek ±30 s and to 50 %, and record
   the time to the picture.
-- **R4. Formats.** `vp9-opus.webm`, `h264-aac.mkv`, and `hevc-aac.mp4`
-  (not offered today: to decide whether HEVC can be allowed, test it with
-  the spike's `sender.html` in `sw` mode).
+- **R4. Formats.** `vp9-opus.webm`, `h264-aac.mkv` (the known-good list),
+  and now the files that are only tried: `hevc-aac.mp4`, an AC-3 MKV, an
+  AVI. Record for each whether the TV plays it, fails fast (the line "This
+  video can't play on <device>: playing here" within a few seconds, the
+  button gone for that file) or hangs until the 30 s timeout, and whether
+  a file with an audio codec the TV lacks plays silent.
 - **R5. Losses.**
   - Close the sender tab: the TV says "Lost the connection…" and stops
     within about 30 s.

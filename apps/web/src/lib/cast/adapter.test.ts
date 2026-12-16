@@ -317,7 +317,11 @@ describe("CastAdapter: loads that fail, and what the receiver says", () => {
 		await loaded(s);
 		expect(of(s.events, "loadFailed")).toEqual([{ type: "loadFailed", reason: "unsupported", cast: 1 }]);
 		expect(s.tv.screen.at(-1)).toBe("unsupported");
+		// A decode error before the first frame is the TV not handling the file's codecs: also unsupported.
 		s.tv.media.failWith = 3;
+		await loaded(s);
+		expect(of(s.events, "loadFailed").at(-1)).toEqual({ type: "loadFailed", reason: "unsupported", cast: 1 });
+		s.tv.media.failWith = 2;
 		await loaded(s);
 		expect(of(s.events, "loadFailed").at(-1)).toEqual({ type: "loadFailed", reason: "error", cast: 1 });
 		s.adapter.dispose();
@@ -330,7 +334,7 @@ describe("CastAdapter: loads that fail, and what the receiver says", () => {
 		expect(of(s.events, "loadFailed")).toMatchObject([{ reason: "error" }]);
 		s.adapter.dispose();
 		const t = await started();
-		t.adapter.load({ at: 0, play: true, rate: 1, seq: 1, source: memorySource(FILE), format: "avi" as never });
+		t.adapter.load({ at: 0, play: true, rate: 1, seq: 1, source: memorySource(FILE), format: "exe" as never });
 		await t.run(1);
 		expect(of(t.events, "loadFailed")).toEqual([{ type: "loadFailed", reason: "unsupported", cast: 1 }]);
 		t.adapter.dispose();

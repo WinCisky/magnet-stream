@@ -348,8 +348,11 @@ panel replacing the list on mobile, with a back row).
 Settled before U4-05 (UX-Q1 path B, docs/decisions/cast.md: the Cast SDK
 and our own receiver, so the device's name is known):
 
-- The cast icon appears only when a device is available and the format
-  can be cast. It never shows as a dead button.
+- The cast icon appears whenever a device is available, whatever the
+  file's container or codecs (every file is tried: docs/decisions/cast.md,
+  2026-12-16). A file the TV rejects ends the cast with the line "This
+  video can't play on <device>: playing here" and hides the icon for that
+  file only. It never shows as a dead button.
 - **While connecting:**
   - the icon pulses (off with `prefers-reduced-motion`)
   - the status line in the frame reads "Connecting to <device>…"

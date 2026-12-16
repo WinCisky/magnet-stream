@@ -132,6 +132,28 @@ async function connected(serve?: Parameters<typeof createReceiverSession>[0]["se
 const load = (id: number, at = 0, seq = id) => ({ t: "load", id, size: 1_000_000, format: "mp4", at, rate: 1, play: true, seq });
 
 describe("receiver session: loads and commands", () => {
+	it("reports a media error at once: no support or a decode error before the first frame is `unsupported`, later a decode error is `decode`", async () => {
+		const failures = async (code: number, firstFrame: boolean) => {
+			const r = await connected();
+			r.send(load(1));
+			await r.run(10);
+			if (firstFrame) {
+				r.media.readyState = 4;
+				r.media.dispatch("loadeddata");
+			}
+			r.media.error = { code };
+			r.media.dispatch("error");
+			await r.run(10);
+			const failed = r.texts.filter((m) => m.t === "failed");
+			r.session.dispose();
+			return failed;
+		};
+		expect(await failures(4, false)).toEqual([{ t: "failed", id: 1, code: "unsupported" }]);
+		expect(await failures(3, false)).toEqual([{ t: "failed", id: 1, code: "unsupported" }]);
+		expect(await failures(3, true)).toEqual([{ t: "failed", id: 1, code: "decode" }]);
+		expect(await failures(2, false)).toEqual([{ t: "failed", id: 1, code: "network" }]);
+	});
+
 	it("ignores commands for another load", async () => {
 		const r = await connected();
 		r.send(load(1));

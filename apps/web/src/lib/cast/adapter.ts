@@ -8,11 +8,12 @@
 // translation (docs/player.md › Casting).
 //
 // Contract (docs/player.md › Casting › What the adapter must do):
-// - Nothing is watched or loaded until the host says the current file can
-//   be cast (`setCastable(true)`, from `canCast`): only then does the
-//   adapter ask the browser for devices and, once one is around, load the
-//   sender SDK. A file that can't be cast never brings a third-party script
-//   into the page (`setCastable(false)` stops the watching; an SDK already
+// - Nothing is watched or loaded until the host says the current file may
+//   be cast (`setCastable(true)`, from `canCast`: every file but an empty
+//   one): only then does the adapter ask the browser for devices and, once
+//   one is around, load the sender SDK (never on an unsupported browser,
+//   without a valid App ID, or with no device). A file that may not be cast
+//   never brings a third-party script into the page (`setCastable(false)` stops the watching; an SDK already
 //   loaded stays, as scripts can't be unloaded).
 // - Commands are fire-and-forget; every outcome comes back as an event.
 //   Outcomes known at once (load while not connected, disconnect with no
@@ -89,7 +90,7 @@ export interface CastLoad {
 	seq: number;
 	/** The page's ByteSource for the file (the player's). */
 	source: ByteSource;
-	/** From `canCast(file).format`. */
+	/** From `canCast(file).format`: only the name the receiver serves the file under (its Content-Type); the TV decides what plays. */
 	format: CastFormat;
 }
 
@@ -97,7 +98,7 @@ export interface CastAdapter {
 	/** Whether a device may be picked now (the last `devices` event). */
 	readonly available: boolean;
 	/**
-	 * Whether the current file passes `canCast` (default false). Device
+	 * Whether the current file may be cast, `canCast` (default false). Device
 	 * monitoring, and the SDK once a device is around, start only while it
 	 * is true; call it whenever the file changes.
 	 */

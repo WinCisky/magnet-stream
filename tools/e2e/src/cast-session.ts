@@ -30,7 +30,10 @@
 //      complete before the first Stop), so no step waits on the peer's pace;
 //   6. no device any more: no button; the receiver refuses the format: no
 //      button for this file;
-//   7. a file that can't be cast (VP9 in MP4): no button, and no adapter made;
+//   7. every file is tried: an MP4 with VP9 (not in the tested list) gets the
+//      button and a new adapter; the receiver answers `loadFailed
+//      unsupported`: playing here from where the cast started, a line, and
+//      no button for that file;
 //   8. the Diagnostics menu counts the casts, failures, fallbacks and
 //      rejoins, and nothing anywhere names the device.
 //
@@ -477,7 +480,8 @@ async function main(): Promise<void> {
 		await region.hover();
 		check((await castButton.count()) === 0, "the Cast button shows for a file the receiver refused");
 
-		// 7. A file that can't be cast (VP9 in MP4): no button, and no adapter made for it.
+		// 7. Every file is tried: an MP4 with VP9 (outside the tested formats) gets the button and its own adapter;
+		// the TV can't play it (`loadFailed` unsupported): back here at the kept position, no button for this file.
 		const made = (await fake.view()).created;
 		await page.getByRole("button", { name: "Home" }).click();
 		check((await fake.calls("dispose")).length === 1, "leaving the video didn't dispose of its adapter");
@@ -485,10 +489,28 @@ async function main(): Promise<void> {
 		await page.locator('video[src^="/stream/"]').waitFor({ state: "attached", timeout: 60_000 });
 		await page.locator('button.size-16[aria-label="Play"]').click({ timeout: 60_000 });
 		await waitUntil(async () => (await localMs()) > 1_000, 60_000, "the MP4 never played");
+		await waitUntil(async () => (await fake.view()).created === made + 1, 30_000, async () => `no adapter was made for the MP4 (made ${(await fake.view()).created}, expected ${made + 1})`);
+		await waitUntil(async () => (await fake.calls("setCastable")).filter((c) => c.value === true).length === 2, 10_000, "the MP4's adapter never heard the file may be cast");
+		check((await castState()) === "unavailable" && (await control.getAttribute("data-cast-button")) === "hidden", "a Cast button without a device for the MP4");
 		await fake.emit({ type: "devices", available: true });
 		await region.hover();
-		check((await control.getAttribute("data-cast-button")) === "hidden" && (await castButton.count()) === 0, "a Cast button for a file that can't be cast");
-		check((await fake.view()).created === made, "an adapter was made for a file that can't be cast");
+		await castButton.waitFor({ timeout: 5_000 });
+		at = await localMs();
+		await clickCast();
+		await waitState("connecting");
+		await fake.session("sessionStarting", { device: DEVICE });
+		await fake.session("sessionStarted", { device: DEVICE });
+		await waitState("loading");
+		const mp4Load = await lastLoad();
+		check(mp4Load?.format === "mp4", `the MP4 was loaded as ${mp4Load?.format}`);
+		await fake.session("loadFailed", { reason: "unsupported" });
+		const refusedMp4 = await errorLine(`This video can't play on ${DEVICE}: playing here`);
+		check(Math.abs((await localMs()) - at) <= 2_500, `after the TV refused the MP4 the page's player is at ${await localMs()} ms, the cast started at ${at} ms`);
+		check(await localPlays(), "the page's player isn't playing after the TV refused the MP4");
+		await refusedMp4(false);
+		await waitState("available");
+		await region.hover();
+		check((await control.getAttribute("data-cast-button")) === "hidden" && (await castButton.count()) === 0, "the Cast button shows for an MP4 the receiver refused");
 
 		// 8. Diagnostics: counts only, and nothing names the device.
 		await page.getByRole("button", { name: "Home" }).click();
@@ -503,11 +525,11 @@ async function main(): Promise<void> {
 		const causes = (await metric("cast-failures").innerText()).trim();
 		const elsewhere = (await metric("cast-ended-elsewhere").innerText()).trim();
 		check(
-			started === "9" && failures === "4" && fallbacks === "4" && elsewhere === "1" && rejoins === "1/1",
+			started === "10" && failures === "5" && fallbacks === "5" && elsewhere === "1" && rejoins === "1/1",
 			`cast diagnostics: started ${started}, failures ${failures} (${causes}), fallbacks ${fallbacks}, ended elsewhere ${elsewhere}, rejoins ${rejoins}`,
 		);
 		check(!causes.includes("session ended"), `a session ended elsewhere counted as a failure: ${causes}`);
-		for (const cause of ["connect timeout ×1", "load failed ×1", "receiver lost ×1", "unsupported ×1"]) check(causes.includes(cause), `cast failures read "${causes}", missing "${cause}"`);
+		for (const cause of ["connect timeout ×1", "load failed ×1", "receiver lost ×1", "unsupported ×2"]) check(causes.includes(cause), `cast failures read "${causes}", missing "${cause}"`);
 		const menuText = await page.getByRole("menu").innerText();
 		check(!menuText.includes(DEVICE), "the Diagnostics menu names the device");
 		await page.keyboard.press("Escape");
@@ -519,7 +541,7 @@ async function main(): Promise<void> {
 		await browser.close();
 		if (failed) console.log("LOGS\n" + logs.slice(-40).join("\n"));
 		console.log(
-			`cast: 9 casts through a fake adapter (success with the controls driving it and the recovery at ${percentAtCast.toFixed(1)} → ${percentNow.toFixed(1)} %, connect timeout, load failure, lost + rejoined + lost for good, Cancel, picker closed, ended elsewhere, a 64-character device name, refused format), no button without a device or for VP9 in MP4; diagnostics ${started} started, ${causes}` +
+			`cast: 10 casts through a fake adapter (success with the controls driving it and the recovery at ${percentAtCast.toFixed(1)} → ${percentNow.toFixed(1)} %, connect timeout, load failure, lost + rejoined + lost for good, Cancel, picker closed, ended elsewhere, a 64-character device name, refused format, then VP9 in MP4 tried and refused: no button for it afterwards), no button without a device; diagnostics ${started} started, ${causes}` +
 				(SHOTS ? `; screenshots in ${SHOTS}` : ""),
 		);
 	} finally {

@@ -21,8 +21,8 @@
 // - A lost session gets `maxRejoins` (1) rejoin attempts per cast
 //   (`reconnecting`); after that, or on any fatal error or timeout, the
 //   cast ends (`error`: one status line) and the page plays on.
-// - A format that can't be cast (`canCast` false, or a file the receiver
-//   refused) never leaves `available`: `cast` is ignored there.
+// - A file that can't be cast (`canCast` false, or one the receiver
+//   refused: every file is tried first) never leaves `available`: `cast` is ignored there.
 // - Device names are opaque (`DeviceLabel`): they stringify and serialise
 //   as "[device]", so neither the state nor a command can log one. Only
 //   `deviceName` reads it, for the "Playing on <device>" line.
@@ -201,7 +201,7 @@ export type PlaybackState = Exclude<RemoteMediaState, "loading">;
  * - `connect_failed`: the session couldn't start (SDK error, receiver gone before it was up)
  * - `connect_timeout`: no session within `pickMs` / `connectMs`
  * - `load_failed`: the receiver couldn't play the file (load or later)
- * - `unsupported`: the receiver can't play this format (this file can't be cast again)
+ * - `unsupported`: the receiver can't play this file (every file is tried first: this file isn't offered again)
  * - `load_timeout`: no playback status within `loadMs` of `load`
  * - `receiver_lost`: the session was lost and the rejoin didn't bring it back
  * - `session_ended`: the session was ended elsewhere (Chrome's Cast menu, another sender, the TV)

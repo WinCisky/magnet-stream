@@ -88,6 +88,7 @@ describe("data-channel messages", () => {
 
 	it("takes the valid sender messages", () => {
 		expect(parseSenderControl(json(load))).toEqual(load);
+		for (const format of ["mov", "avi", "ts", "other"]) expect(parseSenderControl(json({ ...load, format }))).toEqual({ ...load, format });
 		expect(parseSenderControl(json({ t: "play", id: 1, seq: 4 }))).toEqual({ t: "play", id: 1, seq: 4 });
 		expect(parseSenderControl(json({ t: "pause", id: 1, seq: 5 }))).toEqual({ t: "pause", id: 1, seq: 5 });
 		expect(parseSenderControl(json({ t: "seek", id: 1, at: 0, seq: 6 }))).toEqual({ t: "seek", id: 1, at: 0, seq: 6 });
@@ -113,7 +114,7 @@ describe("data-channel messages", () => {
 			{ ...load, size: 0 },
 			{ ...load, size: 2 ** 53 },
 			{ ...load, size: 1.5 },
-			{ ...load, format: "avi" },
+			{ ...load, format: "exe" },
 			{ ...load, at: -1 },
 			{ ...load, at: 1.5 },
 			{ ...load, at: 1e11 },

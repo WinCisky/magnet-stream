@@ -6,10 +6,11 @@
 // `resumeLocal` to the page's player, and feeds the adapter's events and
 // the viewer's actions back to `step()`.
 //
-// - The adapter is made only once the file can be cast (`setFile` with a
-//   format): a file that can't be cast never brings in the sender SDK, not
-//   even the device watching (docs/decisions/cast.md › When the sender SDK
-//   may load). Its `setCastable` follows every `setFile`.
+// - The adapter is made once the file may be cast (`setFile` with a format:
+//   every file is tried, format.ts): a file that may not (no format) never
+//   brings in the sender SDK, not even the device watching; the SDK itself
+//   loads only when a device may exist (docs/decisions/cast.md › When the
+//   sender SDK may load). Its `setCastable` follows every `setFile`.
 // - Events are processed one at a time, in order: an event sent while the
 //   commands of another run (a fake adapter answering at once, a host
 //   callback sending a control) waits for them to finish.
@@ -62,7 +63,7 @@ export type CastDiagEvent =
 export interface CastFile {
 	/** Opaque per opened file (a counter: never the info-hash or the file name). */
 	key: string;
-	/** From `canCast(file)`: the container to load, or null when the file can't be cast. */
+	/** From `canCast(file)`: the container to load, or null when the file may not be cast (an empty one). */
 	format: CastFormat | null;
 	/** The page player's bytes: the receiver reads the file through them. */
 	source: ByteSource;

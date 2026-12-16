@@ -889,16 +889,15 @@ How it fits the site:
 - **No third-party script unless casting is possible.** The sender SDK
   (`www.gstatic.com/cv/js/sender/v1/cast_sender.js`) is loaded only when
   all of these hold:
-  - the player says the current file can be cast (the adapter's
-    `setCastable`, from `canCast`);
+  - the player says the current file may be cast (the adapter's
+    `setCastable`, from `canCast`: every file but an empty one);
   - the browser is Chromium with the Presentation API (not iOS, not
     Firefox or Safari);
   - `PUBLIC_CAST_APP_ID` is valid;
   - the browser says a receiver for that App ID is around
     (`PresentationRequest` availability).
 
-  A file that can't be cast loads nothing, not even the availability
-  check. `check-dist` fails a build whose pages carry a static
+  Without all of these nothing loads, not even the availability check. `check-dist` fails a build whose pages carry a static
   third-party script. The receiver page loads Google's CAF receiver script;
   both answer with `Cross-Origin-Resource-Policy: cross-origin`, so they
   load under the site's COOP/COEP (`public/_headers`, unchanged). The site
@@ -913,9 +912,12 @@ How it fits the site:
   isolation between them. The Chromecast with Google TV took about
   23 Mbit/s over the data channel: files above about 15 Mbit/s may stall
   on the TV.
-- **What can be cast.** MP4 H.264/AAC, WebM VP9/Opus, MKV H.264/AAC
-  (`cast/format.ts`); HEVC and the rest are not offered until tested on a
-  device.
+- **What can be cast.** Every file is tried (decision 2026-12-16,
+  docs/decisions/cast.md; `cast/format.ts`). Known to play on the
+  Chromecast with Google TV: MP4 H.264/AAC, WebM VP9/Opus, MKV H.264/AAC.
+  Anything else (HEVC, AV1, AC-3, AVI…) may fail on the TV: the receiver
+  reports it, playback returns to the page and the button hides for that
+  file; a file whose audio codec the TV lacks may play without sound.
 - **Privacy.** No file name, info-hash, magnet or device name is sent to
   the receiver or logged; the receiver shows status words only.
 

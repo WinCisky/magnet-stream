@@ -401,7 +401,12 @@ export function createReceiverSession(deps: ReceiverDeps): ReceiverSession {
 	media.addEventListener("error", () => {
 		const l = current;
 		if (!l || !media.error) return;
-		fail(l, MEDIA_ERRORS[media.error.code] ?? "network");
+		const code = MEDIA_ERRORS[media.error.code] ?? "network";
+		// A decode error before the first frame is the TV not handling the file's codecs (every file is
+		// tried, so this is the usual way a codec it lacks shows up): the sender hides the button for it.
+		// After the first frame it is a fault in the stream, not a verdict on the format.
+		const early = code === "decode" && !l.loaded && media.readyState < 2;
+		fail(l, early ? "unsupported" : code);
 	});
 
 	function dispose(): void {

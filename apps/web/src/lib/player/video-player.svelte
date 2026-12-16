@@ -28,9 +28,8 @@
 	import CastOverlay from "$lib/cast/cast-overlay.svelte";
 	import { createCastAdapter } from "$lib/cast/adapter";
 	import { createCastController, type CastController, type CastDiagEvent } from "$lib/cast/controller";
-	import { canCast, castFormatOf, probeCastCodecs } from "$lib/cast/format";
+	import { canCast } from "$lib/cast/format";
 	import { initialState, type CastState } from "$lib/cast/machine";
-	import type { CastFormat } from "$lib/cast/protocol";
 	import { normalizeAppId } from "$lib/cast/sdk";
 	import { castTestHook } from "$lib/cast/test-hook";
 	import { castView } from "$lib/cast/view";
@@ -119,8 +118,9 @@
 
 	/**
 	 * Casting (U4-05, docs/player.md › Casting › The UI): the machine's host
-	 * for this file, made on mount. Its adapter (and so the Cast SDK) only
-	 * comes once the file is known to be castable.
+	 * for this file, made on mount. Its adapter comes once the player is
+	 * ready (every file is tried); the Cast SDK only loads when a device may
+	 * exist (cast/sdk.ts).
 	 */
 	let cast: CastController | null = null;
 	let castState: CastState = $state.raw(initialState());
@@ -148,7 +148,7 @@
 		followRate(wantedRate);
 		const castKey = `file-${++castKeys}`;
 		const hook = castTestHook();
-		// Without a valid App ID there is no receiver to cast to: no codec reading for it, no adapter.
+		// Without a valid App ID there is no receiver to cast to: no adapter.
 		const castEnabled = hook !== null || normalizeAppId(import.meta.env.PUBLIC_CAST_APP_ID) !== null;
 		const controller = createCastController({
 			host: { pauseLocal, resumeLocal },
@@ -169,10 +169,10 @@
 				player = makePlayer(container, native ? url : null, codecs);
 				if (startMs > 0) player.resumeAt(startMs);
 				if (pressed) void player.play();
+				// Every file is tried (cast/format.ts): the TV says if it can't play it.
 				if (castEnabled) {
-					void castFormat(codecs, probing.signal).then((format) => {
-						if (!probing.signal.aborted && format) controller.setFile({ key: castKey, format, source });
-					});
+					const verdict = canCast({ ext: extensionOf(name) });
+					if (verdict.cast) controller.setFile({ key: castKey, format: verdict.format, source });
 				}
 			},
 			() => {},
@@ -191,19 +191,6 @@
 			player = null;
 		};
 	});
-
-	/**
-	 * Whether the file can be cast (cast/format.ts): its container and codecs,
-	 * the ones `choose` read when it did, else read now through the same bytes.
-	 * Null: it can't (or they couldn't be read).
-	 */
-	async function castFormat(known: MediaCodecs | null, signal: AbortSignal): Promise<CastFormat | null> {
-		const ext = extensionOf(name);
-		if (!castFormatOf(ext)) return null;
-		const codecs = known ?? (await probeCastCodecs(source, ext, signal).catch(() => null));
-		const verdict = canCast({ ext, codecs });
-		return verdict.cast ? verdict.format : null;
-	}
 
 	/** The receiver takes over (the machine's `pauseLocal`): the page's player pauses; the recovery goes on. */
 	function pauseLocal(): void {

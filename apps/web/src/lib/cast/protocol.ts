@@ -45,9 +45,18 @@ export const MAX_MS = 10_000_000_000;
 /** Command numbers (the machine's `seq`, echoed back as `ack`). */
 export const MAX_SEQ = Number.MAX_SAFE_INTEGER;
 
-/** Containers the receiver may play (format.ts `canCast` decides which files). */
-export const CAST_FORMATS = ["mp4", "webm", "mkv"] as const;
+/**
+ * What the sender says the file is (from its extension, format.ts): only the
+ * name the receiver serves it under, so the TV's <video> gets a sensible
+ * Content-Type. Every file is tried; the TV decides what it can play (an
+ * error comes back as `failed`). "other": no known extension, served as plain
+ * bytes (the browser sniffs the container).
+ */
+export const CAST_FORMATS = ["mp4", "webm", "mkv", "mov", "avi", "ts", "ogv", "mpg", "wmv", "flv", "other"] as const;
 export type CastFormat = (typeof CAST_FORMATS)[number];
+
+/** The file name the receiver serves a load under (the streaming worker takes its Content-Type from the extension). */
+export const castFileName = (format: CastFormat): string => (format === "other" ? "video" : `video.${format}`);
 
 /** What the receiver's media element is doing. */
 export const MEDIA_STATES = ["loading", "playing", "paused", "buffering", "ended"] as const;

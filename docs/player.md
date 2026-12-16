@@ -362,13 +362,18 @@ the native player reloads (above).
   (the line is drawn from the state).
 - **The file.** On mount the player sends `format { key, canCast: false }`;
   `key` is `file-<n>`, a counter per opened file (never the info-hash or
-  the name). Once the codecs are known (those `choose` read, else
-  `probeCastCodecs` over the same bytes), `canCast` decides; a castable
-  file sends `format` again with `canCast: true`. Only then is the adapter
-  made (`createCastAdapter`) and told `setCastable(true)`: a file that
-  can't be cast never brings the device watching or the sender SDK in.
-  Without a valid `PUBLIC_CAST_APP_ID` (and no test hook) the codecs aren't
-  read for casting and no adapter is made at all.
+  the name). Every file is tried (decision 2026-12-16, docs/decisions/
+  cast.md): once the player is ready, `canCast({ ext })` (the file's
+  extension; nothing is read from the file) gives the format name the
+  receiver serves it under, and the page sends `format` again with
+  `canCast: true`. Only then is the adapter made (`createCastAdapter`) and
+  told `setCastable(true)`. The sender SDK script still loads only when a
+  device may exist (a Cast platform, a valid App ID, a device around).
+  Without a valid `PUBLIC_CAST_APP_ID` (and no test hook) no adapter is
+  made at all. A file the TV can't play comes back as `loadFailed`
+  `unsupported` (the receiver's `<video>` `error`: source not supported,
+  or a decode error before the first frame), and the machine hides the
+  button for that file (`ctx.rejected`) while playback returns here.
 - **Cast** (the idle button) sends `cast { at, playing, rate }` from the
   click itself, so the machine's `connect` reaches `adapter.connect` within
   the user gesture (the device picker needs it). `at` is the player's
