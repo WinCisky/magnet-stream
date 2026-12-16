@@ -1081,6 +1081,7 @@ function expectedMs(ctx: CastState["ctx"], timer: TimerName): number {
 }
 
 describe("random event sequences (seeded)", () => {
+	// Exhaustive random walk: ~2 s here, over 5 s on a loaded CI runner, so it gets a long timeout.
 	it("never get stuck, keep the timers in step with the host and always give playback back at the known position", () => {
 		const rand = mulberry32(0x5eed_ca57);
 		const visited = new Set<string>();
@@ -1188,5 +1189,5 @@ describe("random event sequences (seeded)", () => {
 		expect([...otherCastSeen].sort()).toEqual([...STATE_NAMES].sort());
 		expect([...loadingStatusSeen].sort()).toEqual([...STATE_NAMES].sort());
 		expect(maxDrain).toBe(3);
-	});
+	}, 60_000);
 });
