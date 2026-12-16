@@ -20,12 +20,16 @@ const json = (m: unknown) => JSON.stringify(m);
 
 describe("signalling messages", () => {
 	it("takes the valid ones, both ways", () => {
-		expect(parseSenderSignal(json({ t: "hello", v: PROTOCOL_VERSION }))).toEqual({ t: "hello", v: 1 });
+		expect(parseSenderSignal(json({ t: "hello", v: PROTOCOL_VERSION }))).toEqual({ t: "hello", v: PROTOCOL_VERSION });
 		expect(parseSenderSignal(json({ t: "offer", rtc: 3, sdp: SDP }))).toEqual({ t: "offer", rtc: 3, sdp: SDP });
 		expect(parseSenderSignal(json({ t: "cand", rtc: 3, c: CAND }))).toEqual({ t: "cand", rtc: 3, c: CAND });
 		expect(parseSenderSignal(json({ t: "cand", rtc: 3, c: { candidate: "", sdpMid: null, sdpMLineIndex: null } }))).not.toBeNull();
 		expect(parseSenderSignal(json({ t: "bye" }))).toEqual({ t: "bye" });
-		expect(parseReceiverSignal(json({ t: "hello", v: 1 }))).toEqual({ t: "hello", v: 1 });
+		expect(parseReceiverSignal(json({ t: "hello", v: 2, audioTracks: true }))).toEqual({ t: "hello", v: 2, audioTracks: true });
+		// A receiver of protocol 1 said only its version: it can't pick a track (and the version check turns it down).
+		expect(parseReceiverSignal(json({ t: "hello", v: 1 }))).toEqual({ t: "hello", v: 1, audioTracks: false });
+		expect(parseReceiverSignal(json({ t: "hello", v: 2, audioTracks: "yes" }))).toBeNull();
+		expect(parseReceiverSignal(json({ t: "hello", v: 2, audioTracks: true, x: 1 }))).toBeNull();
 		expect(parseReceiverSignal(json({ t: "answer", rtc: 9, sdp: SDP }))).toEqual({ t: "answer", rtc: 9, sdp: SDP });
 		expect(parseReceiverSignal(json({ t: "cand", rtc: 9, c: CAND }))).toEqual({ t: "cand", rtc: 9, c: CAND });
 	});
@@ -84,7 +88,7 @@ describe("signalling messages", () => {
 });
 
 describe("data-channel messages", () => {
-	const load = { t: "load", id: 1, size: 1000, format: "mp4", at: 5000, rate: 1.5, play: true, seq: 3 };
+	const load = { t: "load", id: 1, size: 1000, format: "mp4", at: 5000, rate: 1.5, play: true, audio: null, seq: 3 };
 
 	it("takes the valid sender messages", () => {
 		expect(parseSenderControl(json(load))).toEqual(load);
@@ -97,6 +101,34 @@ describe("data-channel messages", () => {
 		expect(parseSenderControl(json({ t: "fail", r: 7 }))).toEqual({ t: "fail", r: 7 });
 		expect(parseSenderControl(json({ t: "ping" }))).toEqual({ t: "ping" });
 		expect(parseSenderControl(json({ t: "bye" }))).toEqual({ t: "bye" });
+	});
+
+	it("carries the audio track with a load and on its own, every field checked", () => {
+		const audio = { index: 1, lang: "ita", codec: "ac3" };
+		expect(parseSenderControl(json({ ...load, audio }))).toEqual({ ...load, audio });
+		expect(parseSenderControl(json({ ...load, audio: { index: 0, lang: null, codec: null } }))).toEqual({ ...load, audio: { index: 0, lang: null, codec: null } });
+		expect(parseSenderControl(json({ t: "audio", id: 1, audio, seq: 8 }))).toEqual({ t: "audio", id: 1, audio, seq: 8 });
+		expect(parseSenderControl(json({ t: "audio", id: 1, audio: null, seq: 8 }))).toEqual({ t: "audio", id: 1, audio: null, seq: 8 });
+		const { audio: _omitted, ...withoutAudio } = load;
+		const bad = [
+			withoutAudio,
+			{ ...load, audio: { ...audio, index: -1 } },
+			{ ...load, audio: { ...audio, index: 1.5 } },
+			{ ...load, audio: { ...audio, index: 500 } },
+			{ ...load, audio: { ...audio, lang: "Italian" } },
+			{ ...load, audio: { ...audio, lang: "ITA" } },
+			{ ...load, audio: { ...audio, lang: "it<script>" } },
+			{ ...load, audio: { ...audio, codec: "AC 3" } },
+			{ ...load, audio: { ...audio, title: "Director's commentary" } },
+			{ ...load, audio: { index: 1, lang: "ita" } },
+			{ ...load, audio: [1, "ita", "ac3"] },
+			{ ...load, audio: "ita" },
+			{ t: "audio", id: 1, audio, seq: -1 },
+			{ t: "audio", id: 0, audio, seq: 1 },
+			{ t: "audio", id: 1, seq: 1 },
+			{ t: "audio", id: 1, audio: { ...audio, lang: 7 }, seq: 1 },
+		];
+		for (const m of bad) expect(parseSenderControl(json(m)), json(m)).toBeNull();
 	});
 
 	it("takes the valid receiver messages", () => {

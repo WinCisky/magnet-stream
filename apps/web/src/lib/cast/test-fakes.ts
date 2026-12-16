@@ -273,6 +273,10 @@ export class FakeMedia extends Emitter {
 	playbackRate = 1;
 	defaultPlaybackRate = 1;
 	error: { code: number } | null = null;
+	/** `audioTracks`, where the "browser" has it (FakeTv `audioTracks`): set per load, the first enabled. */
+	audioTracks: { enabled: boolean; language: string }[] | undefined = undefined;
+	/** The languages of the file's audio tracks (with `audioTracks`). */
+	fileAudio: string[] = ["ita", "eng"];
 	/** The next load fails with this MediaError code. */
 	failWith: number | null = null;
 	/** What each load read: head and tail bytes. */
@@ -331,6 +335,7 @@ export class FakeMedia extends Emitter {
 		}
 		this.duration = 120;
 		this.readyState = 4;
+		if (this.audioTracks) this.audioTracks = this.fileAudio.map((language, i) => ({ language, enabled: i === 0 }));
 		this.dispatch("loadedmetadata");
 		this.dispatch("loadeddata");
 		this.dispatch("canplay");
@@ -384,6 +389,12 @@ export interface TvOptions {
 	deviceName?: string;
 	/** The data channel connects. */
 	connect?: boolean;
+	/** The receiver's browser has `HTMLMediaElement.audioTracks`. Default false (as Chromium without its flag). */
+	audioTracks?: boolean;
+	/** The SDK's cast state when it is set up. Default NOT_CONNECTED. */
+	castState?: string;
+	/** Rewrites each receiver → sender message (a receiver speaking another protocol). */
+	toSender?: (message: string) => string;
 }
 
 export class FakeSession extends Emitter {
@@ -426,6 +437,7 @@ export class FakeSession extends Emitter {
 	}
 	/** A message from the receiver to the sender page. */
 	deliver(message: string) {
+		message = this.tv.options.toSender?.(message) ?? message;
 		setTimeout(() => {
 			for (const l of [...this.messageListeners]) l("ns", message);
 		}, 1);
@@ -501,6 +513,8 @@ export class FakeTv {
 		this.context = new FakeContext(this);
 		this.net = fakeNetwork(options.connect ?? true);
 		this.media = new FakeMedia(this.sources);
+		if (options.audioTracks) this.media.audioTracks = [];
+		if (options.castState) this.context.castState = options.castState;
 		this.framework = { ...FRAMEWORK_CONSTANTS, CastContext: { getInstance: () => this.context } };
 	}
 
@@ -532,6 +546,7 @@ export class FakeTv {
 				return { url, stop: () => this.sources.delete(url) };
 			},
 			show: (state) => this.screen.push(state),
+			audioTracks: this.options.audioTracks === true,
 			stop: () => {
 				this.stopped++;
 				if (session.state === FRAMEWORK_CONSTANTS.SessionState.SESSION_STARTED) session.endSession(true);
@@ -567,6 +582,8 @@ export class FakeAvailability extends Emitter implements PresentationAvailabilit
 
 export interface FakePage {
 	env: CastEnvironment;
+	/** Hide or show the page (fires `visibilitychange`). */
+	setVisible(visible: boolean): void;
 	scripts: { src: string; async: boolean; onerror: ((e: unknown) => void) | null }[];
 	availability: FakeAvailability;
 	urls: string[];
@@ -578,7 +595,22 @@ export const CHROME_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KH
  * A page whose script loads run `onScript` (the SDK appearing: `tv` set →
  * its globals, then `__onGCastApiAvailable(true)`).
  */
-export function fakePage(options: { tv?: FakeTv; available?: boolean; userAgent?: string; chrome?: boolean; presentation?: boolean; secure?: boolean; availabilityError?: string } = {}): FakePage {
+export function fakePage(
+	options: {
+		tv?: FakeTv;
+		available?: boolean;
+		userAgent?: string;
+		chrome?: boolean;
+		presentation?: boolean;
+		secure?: boolean;
+		availabilityError?: string;
+		/** The first this many script loads fail (network). */
+		failScripts?: number;
+		/** Each getAvailability() resolves a new object (as Chrome does for a new request) that starts with the page's value. */
+		freshAvailability?: boolean;
+	} = {},
+): FakePage {
+	let failures = options.failScripts ?? 0;
 	const scripts: FakePage["scripts"] = [];
 	const urls: string[] = [];
 	const availability = new FakeAvailability(options.available ?? true);
@@ -593,19 +625,28 @@ export function fakePage(options: { tv?: FakeTv; available?: boolean; userAgent?
 			}
 			getAvailability() {
 				if (options.availabilityError) return Promise.reject(new DOMException("no", options.availabilityError));
+				if (options.freshAvailability) {
+					const fresh = new FakeAvailability(availability.value);
+					availability.addEventListener("change", () => fresh.set(availability.value));
+					return Promise.resolve(fresh);
+				}
 				return Promise.resolve(availability);
 			}
 		};
 	}
 	const nav: any = { userAgent: options.userAgent ?? CHROME_UA, platform: "Linux x86_64", maxTouchPoints: 0 };
 	if (options.presentation !== false) nav.presentation = {};
+	const visibility = new Emitter();
 	const document = {
+		visibilityState: "visible",
+		addEventListener: (type: string, l: Listener) => visibility.addEventListener(type, l),
+		removeEventListener: (type: string, l: Listener) => visibility.removeEventListener(type, l),
 		createElement: () => ({ src: "", async: false, onerror: null }),
 		head: {
 			append(script: FakePage["scripts"][number]) {
 				scripts.push(script);
 				setTimeout(() => {
-					if (!options.tv) {
+					if (!options.tv || failures-- > 0) {
 						script.onerror?.({});
 						return;
 					}
@@ -616,7 +657,11 @@ export function fakePage(options: { tv?: FakeTv; available?: boolean; userAgent?
 			},
 		},
 	};
-	return { env: { window: win, navigator: nav, document }, scripts, availability, urls };
+	const setVisible = (visible: boolean) => {
+		document.visibilityState = visible ? "visible" : "hidden";
+		visibility.dispatch("visibilitychange");
+	};
+	return { env: { window: win, navigator: nav, document }, scripts, availability, urls, setVisible };
 }
 
 export type { DataChannelLike };

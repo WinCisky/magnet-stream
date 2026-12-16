@@ -20,9 +20,11 @@
 // schema like any input.
 
 import { serveFile, streamUrl, streamWorkerReady } from "../../stream/bridge.ts";
-import { castFileName, NAMESPACE, type CastFormat } from "../protocol.ts";
+import { castFileName, NAMESPACE, PROTOCOL_VERSION, type CastFormat } from "../protocol.ts";
 import { browserPeerConnection } from "../rtc.ts";
-import { createReceiverSession, type MediaElementLike, type ScreenState } from "./session.ts";
+import { canPickAudio } from "./audio.ts";
+import { createRemote, OVERLAY_MS, overlayView, type Remote } from "./remote.ts";
+import { createReceiverSession, type MediaElementLike, type ReceiverSession, type ScreenState } from "./session.ts";
 import { streamNames } from "./stream-names.ts";
 
 export const CAF_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js";
@@ -41,6 +43,7 @@ const TEXT: Record<ScreenState, string> = {
 	failed: "Playback failed",
 	lost: "Lost the connection to the sender",
 	stopped: "Stopped",
+	outdated: "Update the page and cast again",
 };
 
 interface CafContext {
@@ -75,6 +78,74 @@ function loadScript(src: string): Promise<void> {
 		script.onerror = () => reject(new Error("CAF did not load"));
 		document.head.append(script);
 	});
+}
+
+/** The viewer's remote and the controls on the screen (receiver/remote.ts). */
+function wireRemote(session: ReceiverSession): Remote {
+	const overlay = document.querySelector<HTMLElement>("[data-overlay]");
+	const bar = document.querySelector<HTMLElement>("[data-bar]");
+	const time = document.querySelector<HTMLElement>("[data-time]");
+	const play = document.querySelector<SVGElement>('[data-icon="play"]');
+	const pause = document.querySelector<SVGElement>('[data-icon="pause"]');
+	const diag = document.querySelector<HTMLElement>("[data-diag]");
+	let shownUntil = 0;
+	const render = () => {
+		const view = session.view();
+		const o = overlayView(view, remote.target, shownUntil, Date.now());
+		if (overlay) overlay.hidden = !o.visible;
+		if (o.visible) document.body.dataset.overlay = "";
+		else delete document.body.dataset.overlay;
+		if (bar) bar.style.width = `${(o.fraction * 100).toFixed(2)}%`;
+		if (time) time.textContent = o.time;
+		play?.toggleAttribute("hidden", o.playing);
+		pause?.toggleAttribute("hidden", !o.playing);
+		if (diag) {
+			diag.hidden = !o.visible;
+			const audio = view?.audio && view.audio.count > 0 ? ` · audio ${view.audio.playing + 1}/${view.audio.count}` : "";
+			diag.textContent = `protocol ${PROTOCOL_VERSION} · audioTracks: ${session.audioTracks ? "yes" : "no"}${audio}`;
+		}
+	};
+	const remote = createRemote({
+		session,
+		onActivity: () => {
+			shownUntil = Date.now() + OVERLAY_MS;
+			render();
+		},
+	});
+	// Capture: before anything else on the page sees the key (Back must never close the receiver).
+	document.addEventListener(
+		"keydown",
+		(event) => {
+			if (remote.onKey(event)) event.preventDefault();
+		},
+		{ capture: true },
+	);
+	document.addEventListener(
+		"keyup",
+		(event) => {
+			if (remote.onKeyUp(event)) event.preventDefault();
+		},
+		{ capture: true },
+	);
+	// Remotes whose buttons arrive as media-session actions rather than keys.
+	const media = (navigator as { mediaSession?: { setActionHandler(action: string, handler: ((details: { seekTime?: number }) => void) | null): void } }).mediaSession;
+	const handlers: [string, (details: { seekTime?: number }) => void][] = [
+		["play", () => remote.action("play")],
+		["pause", () => remote.action("pause")],
+		["seekbackward", () => remote.action("back")],
+		["seekforward", () => remote.action("forward")],
+		["seekto", (d) => typeof d?.seekTime === "number" && remote.action({ seekTo: d.seekTime * 1000 })],
+	];
+	for (const [action, handler] of handlers) {
+		try {
+			media?.setActionHandler(action, handler);
+		} catch {
+			// An action this browser doesn't know.
+		}
+	}
+	setInterval(render, 250);
+	render();
+	return remote;
 }
 
 export async function startReceiver(): Promise<void> {
@@ -126,8 +197,10 @@ export async function startReceiver(): Promise<void> {
 		media: video as unknown as MediaElementLike,
 		serve,
 		show,
+		audioTracks: canPickAudio(globalThis.HTMLMediaElement?.prototype),
 		stop: () => context.stop(),
 	});
+	wireRemote(session);
 	// Before start(), as in the spike that ran on the device.
 	context.addCustomMessageListener(NAMESPACE, (event) => session.onSignal(asText(event.data), event.senderId));
 	const options = new caf.CastReceiverOptions();

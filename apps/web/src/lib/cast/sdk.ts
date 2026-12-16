@@ -8,7 +8,14 @@
 //    receiver for our App ID is around (`PresentationRequest("cast:<id>")
 //    .getAvailability()`, no third-party script). Only once it says yes
 //    (or that it can't tell: NotSupportedError, as on some Android
-//    phones) is the SDK script inserted, once per page.
+//    phones) is the SDK script inserted, once per page (again only if it
+//    failed to load).
+//
+// The watch is kept for as long as the adapter wants it (also after the
+// SDK loads, adapter.ts): the request and its availability object are held
+// here, so the browser goes on reporting changes. Chrome reports none while
+// the page is hidden and doesn't catch up when it shows again, so a page
+// that becomes visible asks again.
 //
 // The script is Google's (`www.gstatic.com`, CORP cross-origin: it loads
 // under the site's COEP, verified in the spike). Its globals are read
@@ -79,6 +86,13 @@ export interface PresentationAvailabilityLike {
 	removeEventListener(type: "change", listener: () => void): void;
 }
 
+/** The page's visibility (optional: a page without it is always visible). */
+export interface VisibilityLike {
+	readonly visibilityState?: string;
+	addEventListener?(type: "visibilitychange", listener: () => void): void;
+	removeEventListener?(type: "visibilitychange", listener: () => void): void;
+}
+
 export interface CastEnvironment {
 	window: {
 		isSecureContext?: boolean;
@@ -88,7 +102,7 @@ export interface CastEnvironment {
 		PresentationRequest?: new (url: string) => { getAvailability(): Promise<PresentationAvailabilityLike> };
 	};
 	navigator: { userAgent: string; platform?: string; maxTouchPoints?: number; presentation?: unknown };
-	document: {
+	document: VisibilityLike & {
 		createElement(tag: "script"): { src: string; async: boolean; onerror: ((event: unknown) => void) | null };
 		head: { append(node: unknown): void };
 	};
@@ -124,51 +138,85 @@ export type DeviceAvailability = "available" | "unavailable" | "unknown";
  */
 export function watchDevices(env: CastEnvironment, appId: string, onChange: (availability: DeviceAvailability) => void): { stop(): void } {
 	let stopped = false;
-	let availability: PresentationAvailabilityLike | null = null;
+	let asked = 0;
+	// Held for as long as the watch runs: an availability object (and its request) that is
+	// collected stops reporting changes.
+	const held: { request: unknown; availability: PresentationAvailabilityLike | null } = { request: null, availability: null };
 	const changed = () => {
-		if (!stopped && availability) onChange(availability.value === true ? "available" : "unavailable");
+		if (!stopped && held.availability) onChange(held.availability.value === true ? "available" : "unavailable");
 	};
-	try {
-		const Request = env.window.PresentationRequest!;
-		new Request(`cast:${appId}`).getAvailability().then(
-			(a) => {
-				if (stopped) return;
-				availability = a;
-				a.addEventListener("change", changed);
-				changed();
-			},
-			(e: unknown) => {
-				// NotSupportedError: the browser can't monitor in the background (some Android
-				// devices), yet may still cast. Anything else: no Cast here.
-				if (!stopped) onChange(e instanceof Error && e.name === "NotSupportedError" ? "unknown" : "unavailable");
-			},
-		);
-	} catch {
-		queueMicrotask(() => {
-			if (!stopped) onChange("unavailable");
-		});
-	}
+	const ask = () => {
+		const mine = ++asked;
+		try {
+			const Request = env.window.PresentationRequest!;
+			const request = new Request(`cast:${appId}`);
+			request.getAvailability().then(
+				(a) => {
+					if (stopped || mine !== asked) return;
+					if (held.availability !== a) {
+						held.availability?.removeEventListener("change", changed);
+						a.addEventListener("change", changed);
+					}
+					held.request = request;
+					held.availability = a;
+					changed();
+				},
+				(e: unknown) => {
+					// NotSupportedError: the browser can't monitor in the background (some Android
+					// devices), yet may still cast. Anything else: no Cast here.
+					if (!stopped && mine === asked) onChange(e instanceof Error && e.name === "NotSupportedError" ? "unknown" : "unavailable");
+				},
+			);
+		} catch {
+			queueMicrotask(() => {
+				if (!stopped && mine === asked) onChange("unavailable");
+			});
+		}
+	};
+	const doc = env.document;
+	const visible = () => {
+		// While hidden Chrome reported nothing: ask what it knows now.
+		if (!stopped && doc.visibilityState === "visible" && held.availability) ask();
+	};
+	ask();
+	doc.addEventListener?.("visibilitychange", visible);
 	return {
 		stop() {
 			stopped = true;
-			availability?.removeEventListener("change", changed);
+			doc.removeEventListener?.("visibilitychange", visible);
+			held.availability?.removeEventListener("change", changed);
+			held.availability = null;
+			held.request = null;
 		},
 	};
 }
 
 const loads = new WeakMap<object, Promise<{ framework: CastFrameworkLike; chromeCast: ChromeCastLike } | null>>();
 
-/** The framework once the SDK has loaded (null: it did not, or says Cast is unavailable). Inserts the script once per page. */
+/**
+ * The framework once the SDK has loaded (null: it did not, or says Cast is
+ * unavailable). Inserts the script once per page; after a failure the next
+ * call tries again (a load that came late is taken as it is).
+ */
 export function loadSenderSdk(env: CastEnvironment, timeoutMs = SDK_LOAD_TIMEOUT_MS): Promise<{ framework: CastFrameworkLike; chromeCast: ChromeCastLike } | null> {
 	const cached = loads.get(env.window);
 	if (cached) return cached;
+	const late = (env.window.chrome as { cast?: { isAvailable?: unknown } } | undefined)?.cast?.isAvailable === true ? frameworkOf(env.window) : null;
+	if (late) {
+		const ready = Promise.resolve(late);
+		loads.set(env.window, ready);
+		return ready;
+	}
 	const promise = new Promise<{ framework: CastFrameworkLike; chromeCast: ChromeCastLike } | null>((resolve) => {
 		let settled = false;
 		const done = (ok: boolean) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
-			resolve(ok ? frameworkOf(env.window) : null);
+			const loaded = ok ? frameworkOf(env.window) : null;
+			// A failure is not kept: the next call tries again.
+			if (!loaded && loads.get(env.window) === promise) loads.delete(env.window);
+			resolve(loaded);
 		};
 		const timer = setTimeout(() => done(false), timeoutMs);
 		env.window.__onGCastApiAvailable = (isAvailable) => done(isAvailable === true);

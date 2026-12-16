@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createCastAdapter, type AdapterEvent } from "./adapter";
+import { createCastAdapter, DEVICES_LOSS_MS, type AdapterEvent } from "./adapter";
 import { castPlatform, loadSenderSdk, normalizeAppId, SENDER_SDK_URL } from "./sdk";
 import { fakePage, FakeTv, FRAMEWORK_CONSTANTS } from "./test-fakes";
 
@@ -120,7 +120,11 @@ describe("no Cast script unless casting is possible", () => {
 		expect(page.scripts).toHaveLength(1);
 		expect(tv.context.options).toEqual({ receiverApplicationId: APP, autoJoinPolicy: "page_scoped", resumeSavedSession: false });
 		expect(seen).toEqual([{ type: "devices", available: true }]);
+		// Gone only once neither the SDK nor the browser's own watch sees a device (after DEVICES_LOSS_MS).
 		tv.context.setCastState(FRAMEWORK_CONSTANTS.CastState.NO_DEVICES_AVAILABLE);
+		expect(seen.at(-1)).toEqual({ type: "devices", available: true });
+		page.availability.set(false);
+		await tick(DEVICES_LOSS_MS + 100);
 		expect(seen.at(-1)).toEqual({ type: "devices", available: false });
 		// A second adapter on the same page reuses the SDK.
 		const again = createCastAdapter({ appId: APP, env: page.env, castable: true });

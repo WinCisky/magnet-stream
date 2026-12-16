@@ -34,10 +34,10 @@ describe("audioTracks", () => {
 			stream({ id: 5, type: MEDIA_SUBTITLE, codecId: 94225 }),
 		]);
 		expect(tracks).toEqual([
-			{ id: 1, label: "Italian", detail: "AC3 5.1", codec: "ac3" },
-			{ id: 2, label: "English · Director's commentary", detail: "AAC stereo", codec: "aac" },
-			{ id: 3, label: "English", detail: "EAC3 7.1", codec: "eac3" },
-			{ id: 4, label: "Track 4", detail: "DTS", codec: "dts" },
+			{ id: 1, label: "Italian", detail: "AC3 5.1", codec: "ac3", index: 0, language: "ita" },
+			{ id: 2, label: "English · Director's commentary", detail: "AAC stereo", codec: "aac", index: 1, language: "eng" },
+			{ id: 3, label: "English", detail: "EAC3 7.1", codec: "eac3", index: 2, language: "eng" },
+			{ id: 4, label: "Track 4", detail: "DTS", codec: "dts", index: 3, language: null },
 		]);
 	});
 });

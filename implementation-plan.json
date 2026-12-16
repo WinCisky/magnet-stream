@@ -1260,7 +1260,7 @@
         "Device names not logged"
       ],
       "status": "done",
-      "review": "Controller, view, Cast button/overlay, diagnostics counters, e2e:cast (in e2e:browser-1); review fixed (flaky e2e, mobile overlap, tests, focus, shared pill); layout doubts pending human (design.md §6.3 proposed list); verify and full e2e exit 0; manual Chromecast check R1-R7 in U5-06."
+      "review": "Controller, view, Cast button/overlay, diagnostics counters, e2e:cast (in e2e:browser-1); review fixed (flaky e2e, mobile overlap, tests, focus, shared pill); layout doubts pending human (design.md §6.3 proposed list); verify and full e2e exit 0; manual Chromecast check R1-R7 in U5-06. Post-trial (2026-12-16): every file castable by default; availability watcher fix; audio track to receiver (protocol v2, TV audioTracks may be unavailable: note shown); TV remote keys; retest list in docs/decisions/cast.md."
     },
     {
       "id": "U5-01",

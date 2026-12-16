@@ -25,8 +25,9 @@ import type { AdapterEvent, CastAdapter } from "./adapter.ts";
 import { initialState, step, type CastCommand, type CastConfig, type CastErrorCode, type CastEvent, type CastState, type TimerName } from "./machine.ts";
 import type { CastFormat } from "./protocol.ts";
 
-/** What the viewer does: Cast, Stop (or Cancel), and the player's controls while the receiver has playback. */
-export type CastUiEvent = Extract<CastEvent, { type: "cast" | "stop" | "play" | "pause" | "seek" | "rate" }>;
+/** What the viewer does: Cast, Stop (or Cancel), and the player's controls while the receiver has playback (the audio track too). */
+export type CastUiEvent = Extract<CastEvent, { type: "cast" | "stop" | "play" | "pause" | "seek" | "rate" | "audio" }>;
+const UI_EVENTS: readonly string[] = ["cast", "stop", "play", "pause", "seek", "rate", "audio"];
 
 /** The page's player, as the machine drives it. */
 export interface CastHost {
@@ -163,7 +164,7 @@ export function createCastController(options: CastControllerOptions): CastContro
 				else later({ type: "sessionFailed", cast: c.cast, reason: "error" });
 				break;
 			case "load":
-				if (adapter && file?.format) adapter.load({ at: c.at, play: c.play, rate: c.rate, seq: c.seq, source: file.source, format: file.format });
+				if (adapter && file?.format) adapter.load({ at: c.at, play: c.play, rate: c.rate, audio: c.audio, seq: c.seq, source: file.source, format: file.format });
 				else later({ type: "loadFailed", cast: state.ctx.castId, reason: "unsupported" });
 				break;
 			case "play":
@@ -177,6 +178,9 @@ export function createCastController(options: CastControllerOptions): CastContro
 				break;
 			case "setRate":
 				adapter?.setRate({ rate: c.rate, seq: c.seq });
+				break;
+			case "setAudio":
+				adapter?.setAudio({ audio: c.audio, seq: c.seq });
 				break;
 			case "disconnect":
 				if (adapter) adapter.disconnect({ cast: state.ctx.castId });
@@ -241,7 +245,7 @@ export function createCastController(options: CastControllerOptions): CastContro
 		},
 		send(event) {
 			// A host that passes something else (a timeout, an adapter event) is ignored.
-			if (!["cast", "stop", "play", "pause", "seek", "rate"].includes((event as { type?: unknown })?.type as string)) return;
+			if (!UI_EVENTS.includes((event as { type?: unknown })?.type as string)) return;
 			dispatch(event);
 		},
 		dispose() {

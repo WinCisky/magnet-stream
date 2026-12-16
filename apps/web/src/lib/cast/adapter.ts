@@ -15,6 +15,15 @@
 //   without a valid App ID, or with no device). A file that may not be cast
 //   never brings a third-party script into the page (`setCastable(false)` stops the watching; an SDK already
 //   loaded stays, as scripts can't be unloaded).
+// - Devices (`devices` events): available once the SDK is set up and either
+//   the browser's own watch (Presentation API, kept running for as long as
+//   the file may be cast) or the SDK's cast state says a device is around.
+//   Chrome's discovery flaps for its first seconds (false, true, false,
+//   true…) and the SDK, set up in the middle of it, may stay on
+//   NO_DEVICES_AVAILABLE: either source is enough. A device that appears is
+//   reported at once; a loss only once both sources have said "none" for
+//   `DEVICES_LOSS_MS` (a flap doesn't hide the button). An SDK load that
+//   fails is tried again while a device is around (`SDK_ATTEMPTS`).
 // - Commands are fire-and-forget; every outcome comes back as an event.
 //   Outcomes known at once (load while not connected, disconnect with no
 //   session…) are emitted in a microtask, never from inside the call.
@@ -43,6 +52,7 @@
 import type { ByteSource } from "../player/source.ts";
 import { MAX_RATE, MIN_RATE } from "../player/speed.ts";
 import { createByteServer, type ByteServer } from "./byte-server.ts";
+import { audioChoice, type AudioChoice } from "./audio.ts";
 import { deviceLabel, PICK_TIMEOUT_MS, type CastEvent, type DeviceLabel } from "./machine.ts";
 import {
 	CAST_FORMATS,
@@ -70,6 +80,7 @@ import {
 	type CastFrameworkLike,
 	type CastSessionLike,
 	type ChromeCastLike,
+	type DeviceAvailability,
 } from "./sdk.ts";
 
 // ---------------------------------------------------------------- the interface the machine drives
@@ -92,6 +103,8 @@ export interface CastLoad {
 	source: ByteSource;
 	/** From `canCast(file).format`: only the name the receiver serves the file under (its Content-Type); the TV decides what plays. */
 	format: CastFormat;
+	/** The audio track to play (null or absent: the file's default). */
+	audio?: AudioChoice | null;
 }
 
 export interface CastAdapter {
@@ -116,6 +129,8 @@ export interface CastAdapter {
 	/** `at` in ms. */
 	seek(command: { at: number; seq: number }): void;
 	setRate(command: { rate: number; seq: number }): void;
+	/** Machine `setAudio` (null: the file's default track). */
+	setAudio(command: { audio: AudioChoice | null; seq: number }): void;
 	/** Machine `disconnect`: one `sessionEnded` follows (at once with no session); nothing else for that cast after it. */
 	disconnect(command?: { cast?: number }): void;
 	/** Stop watching for devices and end any session (no events after this). */
@@ -155,6 +170,12 @@ export const END_FALLBACK_MS = 3_000;
  * `sessionEnded` instead.
  */
 export const GONE_GRACE_MS = 1_000;
+/** A device gone is reported once no source has seen one for this long (Chrome's discovery flaps at first). */
+export const DEVICES_LOSS_MS = 1_500;
+/** SDK loads tried per adapter while a device is around… */
+export const SDK_ATTEMPTS = 3;
+/** …this long apart. */
+export const SDK_RETRY_MS = 5_000;
 
 const clampMs = (ms: number) => Math.round(Math.min(MAX_MS, Math.max(0, ms)));
 const clampRate = (r: number) => Math.min(MAX_RATE, Math.max(MIN_RATE, r));
@@ -194,6 +215,8 @@ interface Attempt {
 	timer: ReturnType<typeof setTimeout>;
 	hello: ReturnType<typeof setTimeout> | undefined;
 	answered: boolean;
+	/** The receiver's hello says it can pick the audio track. */
+	audioTracks: boolean;
 	conn: Rtc | null;
 }
 
@@ -222,7 +245,14 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 	let disposed = false;
 	let available = false;
 	let watcher: { stop(): void } | null = null;
-	let sdkAsked = false;
+	/** The browser's own watch (null: not watching). */
+	let presence: DeviceAvailability | null = null;
+	/** The SDK's cast state says a device is around. */
+	let sdkDevices = false;
+	let lossTimer: ReturnType<typeof setTimeout> | undefined;
+	let sdkLoading = false;
+	let sdkAttempts = 0;
+	let sdkRetry: ReturnType<typeof setTimeout> | undefined;
 	let sdk: { framework: CastFrameworkLike; chromeCast: ChromeCastLike } | null = null;
 	let context: CastContextLike | null = null;
 	let session: CastSessionLike | null = null;
@@ -257,9 +287,29 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 
 	// ------------------------------------------------ SDK and devices
 
+	/** A device can be picked now: the SDK is set up and a source sees one. */
+	const seen = () => sdk !== null && (presence === "available" || sdkDevices);
+
+	/** Report what the sources say: a device at once, a loss after `DEVICES_LOSS_MS` of "none". */
+	function settle(): void {
+		if (disposed) return;
+		if (seen()) {
+			clearTimeout(lossTimer);
+			lossTimer = undefined;
+			setAvailable(true);
+			return;
+		}
+		if (!available || lossTimer !== undefined) return;
+		lossTimer = setTimeout(() => {
+			lossTimer = undefined;
+			if (!seen()) setAvailable(false);
+		}, DEVICES_LOSS_MS);
+	}
+
 	const onCastState = (event: { castState: string }) => {
 		if (!sdk) return;
-		setAvailable(typeof event.castState === "string" && event.castState !== sdk.framework.CastState.NO_DEVICES_AVAILABLE);
+		sdkDevices = typeof event.castState === "string" && event.castState !== sdk.framework.CastState.NO_DEVICES_AVAILABLE;
+		settle();
 	};
 
 	const onSessionState = (event: { sessionState: string }) => {
@@ -300,8 +350,7 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		}
 		sdk = loaded;
 		context = ctx;
-		watcher?.stop();
-		watcher = null;
+		// The browser's watch goes on: the SDK's cast state alone can stay on NO_DEVICES_AVAILABLE.
 		ctx.addEventListener(loaded.framework.CastContextEventType.CAST_STATE_CHANGED, onCastState);
 		ctx.addEventListener(loaded.framework.CastContextEventType.SESSION_STATE_CHANGED, onSessionState);
 		onCastState({ castState: ctx.getCastState() });
@@ -309,21 +358,41 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 
 	const supported = appId !== null && env !== null && castPlatform(env);
 
-	/** Watch for devices while the file can be cast and the SDK isn't there yet. */
+	/** The SDK, once a device may be around (not again once set up; a failed load is tried again, `SDK_ATTEMPTS` in all). */
+	function askSdk(): void {
+		if (!env || sdk || sdkLoading || !castable || disposed || sdkAttempts >= SDK_ATTEMPTS) return;
+		clearTimeout(sdkRetry);
+		sdkRetry = undefined;
+		sdkLoading = true;
+		sdkAttempts++;
+		void loadSenderSdk(env).then((loaded) => {
+			sdkLoading = false;
+			if (disposed) return;
+			if (loaded) {
+				useSdk(loaded);
+				return;
+			}
+			// Not loaded (network, timeout): again in a while if a device is still around.
+			if (sdkAttempts < SDK_ATTEMPTS) sdkRetry = setTimeout(() => presence !== "unavailable" && askSdk(), SDK_RETRY_MS);
+		});
+	}
+
+	/** Watch for devices while the file can be cast (the SDK set up or not). */
 	function watch(): void {
 		if (!supported || !env || !appId || disposed) return;
-		if (!castable || sdk) {
+		if (!castable) {
 			watcher?.stop();
 			watcher = null;
+			presence = null;
+			settle();
 			return;
 		}
 		if (watcher) return;
 		watcher = watchDevices(env, appId, (availability) => {
-			if (availability === "unavailable" || sdkAsked || !castable) return;
-			sdkAsked = true;
-			void loadSenderSdk(env).then((loaded) => {
-				if (loaded) useSdk(loaded);
-			});
+			if (!castable) return;
+			presence = availability;
+			if (availability !== "unavailable") askSdk();
+			settle();
 		});
 	}
 	castable = options.castable === true;
@@ -377,6 +446,7 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 				return;
 			}
 			attempt.answered = true;
+			attempt.audioTracks = m.audioTracks === true;
 			clearTimeout(attempt.hello);
 			startRtc(attempt);
 			return;
@@ -400,7 +470,7 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 
 	function begin(s: CastSessionLike, cast: number): void {
 		attachSession(s, cast);
-		const a: Attempt = { cast, rtc: ++rtcCounter, answered: false, conn: null, hello: undefined, timer: setTimeout(() => failAttempt(), connectTimeoutMs) };
+		const a: Attempt = { cast, rtc: ++rtcCounter, answered: false, audioTracks: false, conn: null, hello: undefined, timer: setTimeout(() => failAttempt(), connectTimeoutMs) };
 		attempt = a;
 		const hello = () => {
 			if (attempt !== a || a.answered) return;
@@ -475,7 +545,7 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 			}, PING_MS),
 		};
 		link = l;
-		emit(a.cast, { type: "sessionStarted", device });
+		emit(a.cast, { type: "sessionStarted", device, audioTracks: a.audioTracks });
 	}
 
 	function closeRtc(conn: Rtc | null): void {
@@ -713,6 +783,7 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 			const at = typeof command.at === "number" && Number.isFinite(command.at) ? clampMs(command.at) : 0;
 			const rate = typeof command.rate === "number" && Number.isFinite(command.rate) ? clampRate(command.rate) : 1;
 			const play = command.play !== false;
+			const audio = audioChoice(command.audio);
 			const seq = clampSeq(command.seq);
 			let sized: Promise<number>;
 			try {
@@ -729,7 +800,7 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 						return;
 					}
 					l.server.serve(id, source, size);
-					sendControl({ t: "load", id, size, format, at, rate, play, seq });
+					sendControl({ t: "load", id, size, format, at, rate, play, audio, seq });
 				},
 				() => {
 					if (load?.id !== id || link !== l) return;
@@ -749,6 +820,10 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		},
 		setRate(command) {
 			if (load && typeof command?.rate === "number" && Number.isFinite(command.rate)) sendControl({ t: "rate", id: load.id, rate: clampRate(command.rate), seq: clampSeq(command.seq) });
+		},
+		setAudio(command) {
+			const audio = command?.audio === null ? null : audioChoice(command?.audio);
+			if (load && (audio !== null || command?.audio === null)) sendControl({ t: "audio", id: load.id, audio, seq: clampSeq(command.seq) });
 		},
 		disconnect(command) {
 			if (disposed) return;
@@ -785,6 +860,8 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 			disposed = true;
 			watcher?.stop();
 			watcher = null;
+			clearTimeout(lossTimer);
+			clearTimeout(sdkRetry);
 			if (context && sdk) {
 				context.removeEventListener(sdk.framework.CastContextEventType.CAST_STATE_CHANGED, onCastState);
 				context.removeEventListener(sdk.framework.CastContextEventType.SESSION_STATE_CHANGED, onSessionState);

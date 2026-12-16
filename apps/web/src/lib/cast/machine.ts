@@ -27,6 +27,8 @@
 //   as "[device]", so neither the state nor a command can log one. Only
 //   `deviceName` reads it, for the "Playing on <device>" line.
 
+import { audioChoice, sameAudio, type AudioChoice } from "./audio.ts";
+
 // ---------------------------------------------------------------------------
 // Timeouts (ms) and the configuration
 
@@ -222,22 +224,29 @@ export type CastErrorCode =
  * another cast is dropped.
  */
 export type CastEvent =
-	/** The viewer asks to cast; the local player's position, play state and rate at that moment. */
-	| { readonly type: "cast"; readonly at: number; readonly playing: boolean; readonly rate: number }
+	/** The viewer asks to cast; the local player's position, play state, rate and audio track (null: the file's default) at that moment. */
+	| { readonly type: "cast"; readonly at: number; readonly playing: boolean; readonly rate: number; readonly audio?: AudioChoice | null }
 	/** Stop casting (also "Cancel" while connecting). */
 	| { readonly type: "stop" }
 	| { readonly type: "play" }
 	| { readonly type: "pause" }
 	| { readonly type: "seek"; readonly at: number }
 	| { readonly type: "rate"; readonly rate: number }
+	/** The viewer picked another audio track (null: the file's default). */
+	| { readonly type: "audio"; readonly audio: AudioChoice | null }
 	/** The current file (`key`: an opaque identity, never the info-hash or the name) and whether its format can be cast. */
 	| { readonly type: "format"; readonly key: string; readonly canCast: boolean }
 	/** Whether any Cast device is available (no names). */
 	| { readonly type: "devices"; readonly available: boolean }
 	/** A device was picked; the session is starting. Optional: re-arms the connect timer with `connectMs`. */
 	| { readonly type: "sessionStarting"; readonly cast: number; readonly device: DeviceLabel | null }
-	/** The session is ready to load: the receiver is up and the data channel open (or, in `reconnecting`, rejoined without its media). */
-	| { readonly type: "sessionStarted"; readonly cast: number; readonly device: DeviceLabel | null }
+	/**
+	 * The session is ready to load: the receiver is up and the data channel
+	 * open (or, in `reconnecting`, rejoined without its media).
+	 * `audioTracks`: whether the receiver can play the audio track asked for
+	 * (its hello); absent: not known.
+	 */
+	| { readonly type: "sessionStarted"; readonly cast: number; readonly device: DeviceLabel | null; readonly audioTracks?: boolean }
 	/** The session couldn't start (or rejoin). `cancelled`: the viewer closed the picker. */
 	| { readonly type: "sessionFailed"; readonly cast: number; readonly reason: "cancelled" | "error" }
 	/** The session ended: after `disconnect`, or elsewhere. */
@@ -275,6 +284,7 @@ const EVENT_TYPE_SET: Readonly<Record<CastEventType, true>> = {
 	pause: true,
 	seek: true,
 	rate: true,
+	audio: true,
 	format: true,
 	devices: true,
 	sessionStarting: true,
@@ -312,12 +322,13 @@ export const SESSION_EVENT_TYPES: readonly SessionEvent["type"][] = Object.freez
 export type CastCommand =
 	/** Ask for a session (opens the device picker). */
 	| { readonly type: "connect"; readonly cast: number }
-	/** Load the file on the receiver at `at` ms, playing or paused, at `rate`. */
-	| { readonly type: "load"; readonly at: number; readonly play: boolean; readonly rate: number; readonly seq: number }
+	/** Load the file on the receiver at `at` ms, playing or paused, at `rate`, with the audio track `audio` (null: the file's default). */
+	| { readonly type: "load"; readonly at: number; readonly play: boolean; readonly rate: number; readonly audio: AudioChoice | null; readonly seq: number }
 	| { readonly type: "play"; readonly seq: number }
 	| { readonly type: "pause"; readonly seq: number }
 	| { readonly type: "seek"; readonly at: number; readonly seq: number }
 	| { readonly type: "setRate"; readonly rate: number; readonly seq: number }
+	| { readonly type: "setAudio"; readonly audio: AudioChoice | null; readonly seq: number }
 	/** Try once to get the lost session back: then `sessionStarted` (media gone: reload), `mediaStatus` (media intact) or `sessionFailed`. */
 	| { readonly type: "rejoin"; readonly cast: number }
 	/** End the session, or give up the pending request (and end its session if it starts later). Idempotent; `sessionEnded` follows (at once if there is none). */
@@ -372,6 +383,12 @@ export interface CastContext {
 	readonly pendingSeek: boolean;
 	/** The rate last sent to (or reported by) the receiver (null: none in this cast). */
 	readonly sentRate: number | null;
+	/** The audio track asked for (null: the file's default)… */
+	readonly audio: AudioChoice | null;
+	/** …and the one last sent to the receiver. */
+	readonly sentAudio: AudioChoice | null;
+	/** The receiver can play the audio track asked for (its hello); null: not known (no session yet). */
+	readonly receiverAudio: boolean | null;
 	/** The `seq` of the last command sent to the receiver… */
 	readonly seq: number;
 	/** …of the last `seek` (0: none since the load): statuses with an older `ack` don't move `position`… */
@@ -428,6 +445,9 @@ export function initialState(init: CastInit = {}): CastState {
 			rejoins: 0,
 			pendingSeek: false,
 			sentRate: null,
+			audio: null,
+			sentAudio: null,
+			receiverAudio: null,
 			seq: 0,
 			seekSeq: 0,
 			playSeq: 0,
@@ -480,7 +500,11 @@ export function validEvent(event: unknown): CastEvent | null {
 	switch (e.type) {
 		case "cast":
 			if (!isPosition(e.at)) return null;
-			return { type: "cast", at: Math.min(e.at, MAX_POSITION_MS), playing: e.playing === true, rate: isRate(e.rate) ? e.rate : 1 };
+			return { type: "cast", at: Math.min(e.at, MAX_POSITION_MS), playing: e.playing === true, rate: isRate(e.rate) ? e.rate : 1, audio: audioChoice(e.audio) };
+		case "audio": {
+			const audio = e.audio === null ? null : audioChoice(e.audio);
+			return audio !== null || e.audio === null ? { type: "audio", audio } : null;
+		}
 		case "stop":
 		case "play":
 		case "pause":
@@ -507,8 +531,9 @@ export function validEvent(event: unknown): CastEvent | null {
 		case "receiverGone":
 			return { type: e.type, cast };
 		case "sessionStarting":
-		case "sessionStarted":
 			return { type: e.type, cast, device: isLabel(e.device) ? e.device : null };
+		case "sessionStarted":
+			return { type: e.type, cast, device: isLabel(e.device) ? e.device : null, ...(typeof e.audioTracks === "boolean" ? { audioTracks: e.audioTracks } : {}) };
 		case "sessionFailed":
 			return { type: "sessionFailed", cast, reason: e.reason === "cancelled" ? "cancelled" : "error" };
 		case "loadFailed":
@@ -707,6 +732,9 @@ const startCast: Handler<"cast"> = (s, e) => {
 			rejoins: 0,
 			pendingSeek: false,
 			sentRate: null,
+			audio: e.audio ?? null,
+			sentAudio: null,
+			receiverAudio: null,
 			seekSeq: 0,
 			playSeq: 0,
 			rateSeq: 0,
@@ -724,6 +752,7 @@ const wantPlay: Handler<"play"> = (s) => same(s, { playing: true });
 const wantPause: Handler<"pause"> = (s) => same(s, { playing: false });
 const wantSeek: Handler<"seek"> = (s, e) => same(s, { position: clampAt(e.at, s.ctx.duration), pendingSeek: true });
 const wantRate: Handler<"rate"> = (s, e) => same(s, { rate: e.rate });
+const wantAudio: Handler<"audio"> = (s, e) => same(s, { audio: e.audio });
 
 // Sent to the receiver. Play and pause show at once (the playback state follows what was asked).
 const sendPlay: Handler<"play"> = (s) => {
@@ -743,6 +772,11 @@ const sendRate: Handler<"rate"> = (s, e) => {
 	const seq = s.ctx.seq + 1;
 	return same(s, { rate: e.rate, sentRate: e.rate, seq, rateSeq: seq }, [{ type: "setRate", rate: e.rate, seq }]);
 };
+const sendAudio: Handler<"audio"> = (s, e) => {
+	if (sameAudio(e.audio, s.ctx.sentAudio)) return same(s, { audio: e.audio });
+	const seq = s.ctx.seq + 1;
+	return same(s, { audio: e.audio, sentAudio: e.audio, seq }, [{ type: "setAudio", audio: e.audio, seq }]);
+};
 
 const picked: Handler<"sessionStarting"> = (s, e) => go(s, "connecting", { device: e.device ?? s.ctx.device, picked: true });
 
@@ -750,8 +784,9 @@ const picked: Handler<"sessionStarting"> = (s, e) => go(s, "connecting", { devic
 const load: Handler<"sessionStarted"> = (s, e) => {
 	const c = s.ctx;
 	const seq = c.seq + 1;
-	return go(s, "loading", { device: e.device ?? c.device, picked: true, seq, seekSeq: 0, playSeq: 0, rateSeq: 0, loadSeq: seq, sentRate: c.rate, pendingSeek: false }, [
-		{ type: "load", at: c.position, play: c.playing, rate: c.rate, seq },
+	const receiverAudio = e.audioTracks ?? c.receiverAudio;
+	return go(s, "loading", { device: e.device ?? c.device, picked: true, seq, seekSeq: 0, playSeq: 0, rateSeq: 0, loadSeq: seq, sentRate: c.rate, sentAudio: c.audio, receiverAudio, pendingSeek: false }, [
+		{ type: "load", at: c.position, play: c.playing, rate: c.rate, audio: c.audio, seq },
 	]);
 };
 
@@ -798,10 +833,17 @@ const loaded: Handler<"mediaStatus"> = (s, e) => {
 		// The rate in force (the receiver may have clamped it).
 		rate = sentRate = e.rate;
 	}
+	let { sentAudio } = c;
+	if (!sameAudio(sentAudio, c.audio)) {
+		// Another track was picked while the media loaded.
+		seq += 1;
+		sentAudio = c.audio;
+		commands.push({ type: "setAudio", audio: c.audio, seq });
+	}
 	return go(
 		s,
 		seek && e.state === "ended" ? seekingName(playing) : playbackName(e.state, playing),
-		{ position: seek ? c.position : clampAt(e.at, duration), duration, playing, rate, sentRate, pendingSeek: false, seq, seekSeq, playSeq, rateSeq },
+		{ position: seek ? c.position : clampAt(e.at, duration), duration, playing, rate, sentRate, sentAudio, pendingSeek: false, seq, seekSeq, playSeq, rateSeq },
 		commands,
 	);
 };
@@ -848,6 +890,7 @@ const steady: Row = row({
 	pause: sendPause,
 	seek: sendSeek,
 	rate: sendRate,
+	audio: sendAudio,
 	format: setFormat,
 	devices: setDevices,
 	sessionStarting: I,
@@ -868,6 +911,7 @@ export const TABLE: Readonly<Record<StateName, Row>> = Object.freeze({
 		pause: I,
 		seek: I,
 		rate: I,
+		audio: I,
 		format: setFormat,
 		devices: setDevices,
 		sessionStarting: I,
@@ -886,6 +930,7 @@ export const TABLE: Readonly<Record<StateName, Row>> = Object.freeze({
 		pause: I,
 		seek: I,
 		rate: I,
+		audio: I,
 		format: setFormat,
 		devices: setDevices,
 		sessionStarting: I,
@@ -904,6 +949,7 @@ export const TABLE: Readonly<Record<StateName, Row>> = Object.freeze({
 		pause: wantPause,
 		seek: wantSeek,
 		rate: wantRate,
+		audio: wantAudio,
 		format: setFormat,
 		devices: setDevices,
 		sessionStarting: picked,
@@ -922,6 +968,7 @@ export const TABLE: Readonly<Record<StateName, Row>> = Object.freeze({
 		pause: wantPause,
 		seek: wantSeek,
 		rate: wantRate,
+		audio: wantAudio,
 		format: setFormat,
 		devices: setDevices,
 		sessionStarting: I,
@@ -944,6 +991,7 @@ export const TABLE: Readonly<Record<StateName, Row>> = Object.freeze({
 		pause: wantPause,
 		seek: wantSeek,
 		rate: wantRate,
+		audio: wantAudio,
 		format: setFormat,
 		devices: setDevices,
 		sessionStarting: I,
@@ -962,6 +1010,7 @@ export const TABLE: Readonly<Record<StateName, Row>> = Object.freeze({
 		pause: I,
 		seek: I,
 		rate: I,
+		audio: I,
 		format: setFormat,
 		devices: setDevices,
 		sessionStarting: I,
@@ -980,6 +1029,7 @@ export const TABLE: Readonly<Record<StateName, Row>> = Object.freeze({
 		pause: I,
 		seek: I,
 		rate: I,
+		audio: I,
 		format: setFormat,
 		devices: setDevices,
 		sessionStarting: I,

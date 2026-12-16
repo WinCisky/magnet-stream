@@ -12,6 +12,12 @@
 // - While the receiver has playback: a dark frame with "Playing on <device>"
 //   centred, and a second line for what the receiver is doing.
 //
+// - The audio menu while casting: when the receiver said it can't pick an
+//   audio track (its hello: the TV's browser lacks `audioTracks`), one note
+//   in the menu, "Audio language is set by the file on the TV", and its
+//   items disabled: the TV plays the file's default track whatever is
+//   picked here.
+//
 // The device's name comes from the machine's opaque label (`deviceName`),
 // for display only: it is never logged nor put in diagnostics.
 
@@ -49,7 +55,12 @@ export interface CastView {
 	menu: { heading: string; action: "Cancel" | "Stop casting" } | null;
 	/** The page's controls drive the receiver. */
 	remote: boolean;
+	/** The audio menu's note while the receiver can't pick the track (its items are disabled then); null: none. */
+	audioNote: string | null;
 }
+
+/** The audio menu's note while casting to a receiver that plays only the file's default track. */
+export const AUDIO_NOTE = "Audio language is set by the file on the TV";
 
 
 /** Why a cast ended, as the one status line says it (local playback has taken over). */
@@ -86,7 +97,7 @@ const DETAIL: Partial<Record<CastState["name"], { detail: string; spinner: boole
 
 export function castView(state: CastState): CastView {
 	const name = deviceName(state.ctx.device);
-	const hidden: CastView = { button: "hidden", label: "Cast", line: null, frame: null, menu: null, remote: false };
+	const hidden: CastView = { button: "hidden", label: "Cast", line: null, frame: null, menu: null, remote: false, audioNote: null };
 	switch (state.name) {
 		case "unavailable":
 		case "disconnecting":
@@ -108,6 +119,7 @@ export function castView(state: CastState): CastView {
 				frame: null,
 				menu: { heading: text, action: "Cancel" },
 				remote: true,
+				audioNote: null,
 			};
 		}
 		default: {
@@ -121,6 +133,7 @@ export function castView(state: CastState): CastView {
 				frame: { title, detail: detail?.detail ?? null, spinner: detail?.spinner ?? false },
 				menu: { heading: title, action: "Stop casting" },
 				remote: isRemote(state),
+				audioNote: state.ctx.receiverAudio === false ? AUDIO_NOTE : null,
 			};
 		}
 	}

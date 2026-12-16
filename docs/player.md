@@ -374,12 +374,25 @@ the native player reloads (above).
   `unsupported` (the receiver's `<video>` `error`: source not supported,
   or a decode error before the first frame), and the machine hides the
   button for that file (`ctx.rejected`) while playback returns here.
-- **Cast** (the idle button) sends `cast { at, playing, rate }` from the
+- **Cast** (the idle button) sends `cast { at, playing, rate, audio }` from the
   click itself, so the machine's `connect` reaches `adapter.connect` within
   the user gesture (the device picker needs it). `at` is the player's
   position (the remembered start position before the first play, 0 from
   the end); `playing` is true while it plays or its first play waits for
-  its buffer.
+  its buffer; `audio` is the audio track the player plays (`cast/audio.ts`
+  `AudioChoice`: its place among the file's audio tracks, its language tag
+  and codec, from `tracks.ts`; null without a track menu, as with the
+  native player), so the load asks the receiver for the same track.
+- **The audio track while casting.** Picking another track in the audio
+  menu switches the page's (paused) player and sends `audio { audio }`;
+  the machine sends `setAudio` (or, while loading or rejoining, the next
+  load or first status carries it). Whether the TV can honour it comes
+  with `sessionStarted { audioTracks }` (the receiver's hello). When it
+  can't (`audioTracks: false`, the TV's browser lacks
+  `HTMLMediaElement.audioTracks`), the audio menu shows one note, "Audio
+  language is set by the file on the TV", and its items are disabled
+  until the cast ends (`castView().audioNote`): the TV plays the file's
+  default track. docs/decisions/cast.md › Audio tracks.
 - **`pauseLocal`** pauses the page's player (a first play still waiting is
   taken back). Nothing else stops: the engine, the speed tag and the
   progress block go on, and the receiver's reads steer the recovery.
@@ -394,6 +407,12 @@ the native player reloads (above).
   own position reports are not passed on meanwhile. If the page's player
   fails while casting, its error screen waits: the controls stay and keep
   driving the receiver; the error shows once playback comes back.
+- **The TV's remote.** A pause, play or seek made on the receiver (its
+  remote, `receiver/remote.ts`) is reported at once in a status that
+  carries the receiver's current `ack`: the machine follows it (play
+  state, position), so the play button, the seek bar and the time move
+  with it. A status older than a command still on its way doesn't undo
+  that command (`seq` / `ack` below).
 - **Focus.** When the cast button goes (Stop, Cancel, a failure) while it
   or its menu had focus, and focus would fall to the page, it goes to the
   play control.
@@ -604,6 +623,17 @@ applied it (`ack` older than the `setRate`) when the session was lost.
 - `deviceName(label)` gives the name back, for display only;
 - an object that only looks like a label is dropped.
 
+**Devices (the adapter).** `devices { available }` is true once the SDK
+is set up and either the browser's own watch
+(`PresentationRequest("cast:<id>").getAvailability()`, kept for as long
+as the file may be cast, its objects held, asked again when the page
+shows) or the SDK's cast state sees a device. A device is reported at
+once; a loss only after `DEVICES_LOSS_MS` (1.5 s) with no source seeing
+one, so Chrome's first-seconds flapping (false, true, false, true…) never
+hides the button. An SDK load that fails is tried again while a device is
+around (`SDK_ATTEMPTS` 3, `SDK_RETRY_MS` 5 s apart, or at the next report
+of a device). docs/decisions/cast.md › Device findings.
+
 **What the adapter must do (U4-04):**
 
 - put the `cast` of the `connect` or `rejoin` on every event of the
@@ -664,6 +694,19 @@ Known limitations (not changed):
   and 0.8 that settle on their true colour and text, the EMA against the
   clock, unknown bitrate or rate, the speed scaling the need); `stream/http`, `serve`;
   `torrent/stream`.
+- Unit, `cast/availability`: the device's late, flapping availability
+  (false, then true/false/true/false/true) through the real adapter and
+  the controller, the SDK stuck on NO_DEVICES_AVAILABLE, the file set
+  before and after; the 1.5 s loss debounce, the SDK load retry, the
+  re-ask when the page shows.
+- Unit, `cast/receiver/remote` and `receiver/session`: the TV's keys and
+  keyCodes, holds (throttled steps mid-file; a keyboard hold with its
+  500 ms first repeat makes one seek, at keyup), Back taken, a Media
+  Session echo of a key dropped; a sender of protocol 1 answered with a
+  hello it can read and "Update the page" on the TV; local pause,
+  play and seek applied and reported at once with the current `ack`; the
+  audio track enabled by place or language where `audioTracks` exists,
+  and the hello's `audioTracks`.
 - Unit, `cast/machine`:
   - the matrix of every state and every event, with representative
     variants (32 columns, among them the `loading` status, a status older

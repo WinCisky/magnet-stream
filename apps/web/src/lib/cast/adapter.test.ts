@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCastAdapter, END_FALLBACK_MS, GONE_GRACE_MS, REQUEST_TIMEOUT_MS, SILENCE_MS, type AdapterEvent, type CastAdapter } from "./adapter";
 import { deviceName, PICK_TIMEOUT_MS, STATUS_TIMEOUT_MS, type DeviceLabel } from "./machine";
+import { PROTOCOL_VERSION } from "./protocol";
 import { RECEIVER_SILENCE_MS } from "./receiver/session";
 import { fakePage, FakeTv, memorySource, testBytes, type FakePeerConnection, type TvOptions } from "./test-fakes";
 
@@ -205,15 +206,25 @@ describe("CastAdapter: connecting", () => {
 		s.adapter.dispose();
 	});
 
-	it("a receiver speaking another protocol version is a failure", async () => {
-		const s = await setup({ launchMs: null });
-		s.adapter.connect({ cast: 1 });
-		await s.run(50);
-		s.tv.session!.deliver(JSON.stringify({ t: "hello", v: 2 }));
-		await s.run(10);
-		expect(of(s.events, "sessionFailed")).toEqual([{ type: "sessionFailed", reason: "error", cast: 1 }]);
-		s.adapter.dispose();
-	});
+	for (const [label, hello] of [
+		["a newer one", { t: "hello", v: PROTOCOL_VERSION + 1, audioTracks: true }],
+		["protocol 1 (no audioTracks)", { t: "hello", v: 1 }],
+	] as const) {
+		it(`a ready receiver speaking another protocol version (${label}) fails at once, before any offer`, async () => {
+			const s = await setup({ toSender: (m) => (JSON.parse(m).t === "hello" ? JSON.stringify(hello) : m) });
+			s.adapter.connect({ cast: 1 });
+			// Picker 10 ms, hello there and back about 2 ms: the answer is judged as soon as it comes.
+			await s.run(25);
+			expect(of(s.events, "sessionFailed")).toEqual([{ type: "sessionFailed", reason: "error", cast: 1 }]);
+			expect(s.tv.toReceiver.map((m) => JSON.parse(m.message).t)).not.toContain("offer");
+			expect(s.tv.net.offers.size).toBe(0);
+			expect(s.tv.session!.ended).toBe(1);
+			await s.run(1_000);
+			expect(of(s.events, "sessionStarted")).toEqual([]);
+			s.adapter.dispose();
+		});
+	}
+
 
 	it("without the SDK, connect and rejoin fail with an event", async () => {
 		vi.useFakeTimers();

@@ -44,6 +44,7 @@ function fakeAdapter(options: { syncFailConnect?: boolean } = {}, log: string[] 
 		pause: (c) => void record({ type: "pause", ...c }),
 		seek: (c) => void record({ type: "seek", ...c }),
 		setRate: (c) => void record({ type: "setRate", ...c }),
+		setAudio: (c) => void record({ type: "setAudio", ...c }),
 		disconnect: (c) => void record({ type: "disconnect", ...c }),
 		dispose() {
 			record({ type: "dispose" });
@@ -450,4 +451,56 @@ describe("cast controller with the real adapter and a fake TV", () => {
 		expect(host[1]).toMatchObject({ play: false, file: "current" });
 		controller.dispose();
 	});
+
+	it("the audio track picked here plays on the TV (where it can pick it), and the TV's remote drives the page's controls", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+		const tv = new FakeTv({ deviceName: DEVICE, audioTracks: true });
+		const page = fakePage({ tv });
+		const controller = createCastController({
+			host: { pauseLocal: () => {}, resumeLocal: () => {} },
+			createAdapter: () => createCastAdapter({ appId: "ABCD1234", env: page.env, createPeerConnection: tv.net.create }),
+		});
+		controller.setFile({ key: "k", format: "mkv", source: memorySource(testBytes(1_500_000)) });
+		await vi.advanceTimersByTimeAsync(10);
+		controller.send({ type: "cast", at: 5_000, playing: true, rate: 1, audio: { index: 1, lang: "eng", codec: "aac" } });
+		await vi.advanceTimersByTimeAsync(800);
+		expect(controller.state.name).toBe("playing");
+		expect(controller.state.ctx.receiverAudio).toBe(true);
+		expect(castView(controller.state).audioNote).toBeNull();
+		expect(tv.media.audioTracks!.map((t) => t.enabled)).toEqual([false, true]);
+		controller.send({ type: "audio", audio: { index: 0, lang: "ita", codec: "ac3" } });
+		await vi.advanceTimersByTimeAsync(50);
+		expect(tv.media.audioTracks!.map((t) => t.enabled)).toEqual([true, false]);
+		// The viewer pauses and seeks with the TV's remote: the page follows at once.
+		const receiver = tv.session!.receiver!;
+		expect(receiver.local({ t: "pause" })).toBe(true);
+		await vi.advanceTimersByTimeAsync(20);
+		expect(controller.state.name).toBe("paused");
+		receiver.local({ t: "seek", at: 80_000 });
+		await vi.advanceTimersByTimeAsync(20);
+		expect(controller.state.ctx).toMatchObject({ position: 80_000, playing: false });
+		receiver.local({ t: "toggle" });
+		await vi.advanceTimersByTimeAsync(20);
+		expect(controller.state.name).toBe("playing");
+		controller.dispose();
+	});
+
+	it("a TV without `audioTracks`: the file's default plays and the audio menu says so", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+		const tv = new FakeTv({ deviceName: DEVICE });
+		const page = fakePage({ tv });
+		const controller = createCastController({
+			host: { pauseLocal: () => {}, resumeLocal: () => {} },
+			createAdapter: () => createCastAdapter({ appId: "ABCD1234", env: page.env, createPeerConnection: tv.net.create }),
+		});
+		controller.setFile({ key: "k", format: "mkv", source: memorySource(testBytes(1_500_000)) });
+		await vi.advanceTimersByTimeAsync(10);
+		controller.send({ type: "cast", at: 0, playing: true, rate: 1, audio: { index: 1, lang: "eng", codec: "aac" } });
+		await vi.advanceTimersByTimeAsync(800);
+		expect(controller.state.name).toBe("playing");
+		expect(controller.state.ctx.receiverAudio).toBe(false);
+		expect(castView(controller.state).audioNote).toBe("Audio language is set by the file on the TV");
+		controller.dispose();
+	});
 });
+

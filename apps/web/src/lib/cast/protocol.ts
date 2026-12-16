@@ -18,11 +18,12 @@
 // that fails is dropped, never half-used.
 
 import { MAX_RATE, MIN_RATE } from "../player/speed.ts";
+import { audioChoice, type AudioChoice } from "./audio.ts";
 
 /** Our custom namespace (Cast namespaces start with `urn:x-cast:`). */
 export const NAMESPACE = "urn:x-cast:dev.magnet-stream.cast";
 /** Bumped on any incompatible change; both sides say theirs in `hello`. */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /** Longest signalling message read (Cast itself caps custom messages at 64 KB). */
 export const MAX_SIGNAL_CHARS = 16 * 1024;
@@ -81,9 +82,13 @@ export type SenderSignal =
 	| { t: "cand"; rtc: number; c: IceCandidateInit }
 	| { t: "bye" };
 
-/** Receiver → sender, on the namespace. */
+/**
+ * Receiver → sender, on the namespace. `hello.audioTracks`: the receiver's
+ * browser has `HTMLMediaElement.audioTracks`, so it can play the audio track
+ * the viewer picked (else the file's default plays).
+ */
 export type ReceiverSignal =
-	| { t: "hello"; v: number }
+	| { t: "hello"; v: number; audioTracks?: boolean }
 	| { t: "answer"; rtc: number; sdp: string }
 	| { t: "cand"; rtc: number; c: IceCandidateInit };
 
@@ -93,7 +98,10 @@ export type ReceiverSignal =
  * echoes the last one it applied as `ack` in its statuses.
  */
 export type SenderControl =
-	| { t: "load"; id: number; size: number; format: CastFormat; at: number; rate: number; play: boolean; seq: number }
+	/** `audio`: the track to play (null: the file's default). */
+	| { t: "load"; id: number; size: number; format: CastFormat; at: number; rate: number; play: boolean; audio: AudioChoice | null; seq: number }
+	/** Another audio track (null: the file's default). */
+	| { t: "audio"; id: number; audio: AudioChoice | null; seq: number }
 	| { t: "play"; id: number; seq: number }
 	| { t: "pause"; id: number; seq: number }
 	| { t: "seek"; id: number; at: number; seq: number }
@@ -192,7 +200,10 @@ export function parseReceiverSignal(raw: unknown): ReceiverSignal | null {
 	if (!m) return null;
 	switch (m.t) {
 		case "hello":
-			return keys(m, ["t", "v"]) && isCount(m.v, 1, 1000) ? { t: "hello", v: m.v } : null;
+			// A receiver of protocol 1 said no more than its version (the version check turns it down).
+			if (!isCount(m.v, 1, 1000)) return null;
+			if (keys(m, ["t", "v"])) return { t: "hello", v: m.v, audioTracks: false };
+			return keys(m, ["t", "v", "audioTracks"]) && typeof m.audioTracks === "boolean" ? { t: "hello", v: m.v, audioTracks: m.audioTracks } : null;
 		case "answer":
 			return keys(m, ["t", "rtc", "sdp"]) && isId(m.rtc) && isSdp(m.sdp) ? { t: "answer", rtc: m.rtc, sdp: m.sdp } : null;
 		case "cand": {
@@ -212,11 +223,20 @@ export function parseSenderControl(raw: unknown): SenderControl | null {
 	const m = parseObject(raw, MAX_CONTROL_CHARS);
 	if (!m) return null;
 	switch (m.t) {
-		case "load":
-			if (!keys(m, ["t", "id", "size", "format", "at", "rate", "play", "seq"])) return null;
+		case "load": {
+			if (!keys(m, ["t", "id", "size", "format", "at", "rate", "play", "audio", "seq"])) return null;
 			if (!isId(m.id) || !isCount(m.size, 1, Number.MAX_SAFE_INTEGER) || !isOneOf(m.format, CAST_FORMATS)) return null;
 			if (!isMs(m.at) || !isRate(m.rate) || typeof m.play !== "boolean" || !isSeq(m.seq)) return null;
-			return { t: "load", id: m.id, size: m.size, format: m.format, at: m.at, rate: m.rate, play: m.play, seq: m.seq };
+			const audio = m.audio === null ? null : audioChoice(m.audio);
+			if (m.audio !== null && !audio) return null;
+			return { t: "load", id: m.id, size: m.size, format: m.format, at: m.at, rate: m.rate, play: m.play, audio, seq: m.seq };
+		}
+		case "audio": {
+			if (!keys(m, ["t", "id", "audio", "seq"]) || !isId(m.id) || !isSeq(m.seq)) return null;
+			const audio = m.audio === null ? null : audioChoice(m.audio);
+			if (m.audio !== null && !audio) return null;
+			return { t: "audio", id: m.id, audio, seq: m.seq };
+		}
 		case "play":
 		case "pause":
 			return keys(m, ["t", "id", "seq"]) && isId(m.id) && isSeq(m.seq) ? { t: m.t, id: m.id, seq: m.seq } : null;

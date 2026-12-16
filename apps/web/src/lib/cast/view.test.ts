@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import { deviceLabel, initialState, step, type CastErrorCode, type CastEvent, type CastState, type StateName } from "./machine";
-import { castErrorText, castView } from "./view";
+import { AUDIO_NOTE, castErrorText, castView } from "./view";
 
 const NAME = "Living Room TV";
 
@@ -21,7 +21,7 @@ const status = (state: "playing" | "paused" | "buffering" | "ended"): CastEvent 
 describe("castView", () => {
 	it("no device, or a file that can't be cast: no button, nothing in the frame", () => {
 		for (const s of [initialState({ key: "k", canCast: true }), initialState({ key: "k", canCast: false, devices: true })]) {
-			expect(castView(s)).toEqual({ button: "hidden", label: "Cast", line: null, frame: null, menu: null, remote: false });
+			expect(castView(s)).toEqual({ button: "hidden", label: "Cast", line: null, frame: null, menu: null, remote: false, audioNote: null });
 		}
 	});
 
@@ -37,6 +37,7 @@ describe("castView", () => {
 			frame: null,
 			menu: { heading: "Connecting…", action: "Cancel" },
 			remote: true,
+			audioNote: null,
 		});
 		expect(castView(run(picked))).toMatchObject({ line: { text: `Connecting to ${NAME}…` }, menu: { heading: `Connecting to ${NAME}…`, action: "Cancel" } });
 	});
@@ -60,6 +61,7 @@ describe("castView", () => {
 				frame: { title: `Playing on ${NAME}`, detail, spinner },
 				menu: { heading: `Playing on ${NAME}`, action: "Stop casting" },
 				remote: true,
+				audioNote: null,
 			});
 		});
 	}
@@ -84,6 +86,7 @@ describe("castView", () => {
 			frame: null,
 			menu: null,
 			remote: false,
+			audioNote: null,
 		});
 		const ended = run([...loading, status("playing"), { type: "sessionEnded", cast: 1 }]);
 		expect(castView(ended).line).toEqual({ text: "Casting ended", tail: ": playing here", kind: "info" });
@@ -109,5 +112,15 @@ describe("castView", () => {
 		expect(s.name).toBe("available");
 		expect(castView(s).button).toBe("hidden");
 		expect(castView(step(s, { type: "format", key: "other", canCast: true }).state).button).toBe("idle");
+	});
+
+	it("the audio menu while casting: a note, and no pick, when the receiver plays only the file's default track", () => {
+		const cannot = run([...start, { type: "sessionStarted", cast: 1, device, audioTracks: false }, status("playing")]);
+		expect(castView(cannot).audioNote).toBe(AUDIO_NOTE);
+		expect(AUDIO_NOTE).toBe("Audio language is set by the file on the TV");
+		expect(castView(run([...start, { type: "sessionStarted", cast: 1, device, audioTracks: true }, status("playing")])).audioNote).toBeNull();
+		// Not known yet (connecting), or not casting: no note.
+		expect(castView(run(start)).audioNote).toBeNull();
+		expect(castView(run([...start, { type: "sessionStarted", cast: 1, device, audioTracks: false }, status("playing"), { type: "stop" }])).audioNote).toBeNull();
 	});
 });

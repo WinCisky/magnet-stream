@@ -963,7 +963,15 @@ trailing slash (`/receiver` → 308). The page is:
 - a black full-screen `<video>`;
 - one status line in large type: "Ready to cast", "Connecting…",
   "Loading…", "Buffering…", "Paused", "This video can't play on this
-  device", "Lost the connection to the sender"…
+  device", "Lost the connection to the sender"…;
+- the remote's controls (play state, position bar, time), for 3.5 s after
+  a key and while paused (§ The TV's remote below);
+- a small line at the top right, inside the 5 % overscan margin, shown
+  with the controls (after a key, or while paused): `protocol 2 ·
+  audioTracks: yes|no`, and `· audio <n>/<count>` once a file with several
+  tracks is loaded (which one the TV enabled);
+- "Update the page and cast again" when a sender page of another protocol
+  version says hello (an old page still open on a phone or laptop).
 
 It never receives a file name, info-hash, magnet or device name, and it
 logs nothing. It stops its app:
@@ -984,7 +992,13 @@ U4-05 must call it whenever the file changes. Only then:
    asked whether a receiver for the App ID is around
    (`PresentationRequest("cast:<id>").getAvailability()`, no script).
 2. Once it says yes (or that it can't tell, `NotSupportedError`), the
-   sender SDK script is inserted, once per page.
+   sender SDK script is inserted, once per page (again only after a load
+   that failed: at most 3 tries per adapter, 5 s apart or at the next
+   report of a device).
+
+The watch is not stopped when the SDK is set up: the button shows while
+either it or the SDK's cast state sees a device, and goes 1.5 s after
+both stop seeing one (§ Device findings).
 
 `setCastable(false)` stops the device watching. An SDK already loaded
 stays (a script can't be unloaded). Tested in `sdk.test.ts`: a file that
@@ -1012,14 +1026,17 @@ most 16 KiB:
 
 Messages:
 
-- `hello {v}`: repeated every second while the SDK answers
-  `invalid_parameter`;
+- `hello {v}` (the receiver's adds `audioTracks`, a boolean: its browser
+  can pick an audio track): repeated every second while the SDK answers
+  `invalid_parameter`. Protocol version 2 (the audio track); a receiver
+  of another version fails the connect;
 - `offer`, `answer` and `cand` with an attempt number `rtc`;
 - `bye`.
 
 **Data channel** (ordered, reliable, `bytes`):
 
-- text (at most 1 KiB): `load`, `play`, `pause`, `seek`, `rate` (with the
+- text (at most 1 KiB): `load` (with `audio`: the track, or null for the
+  file's default), `play`, `pause`, `seek`, `rate`, `audio` (with the
   machine's `seq`), `status` (`at` and `duration` in ms, `ack`, `rate`),
   `failed`, `read`, `cancel`, `reply`, `fail`, `ping`, `bye`;
 - binary: `[u32 read id][≤ 64 KiB]`.
@@ -1031,6 +1048,9 @@ Messages:
 - non-integers;
 - out-of-range numbers: ids 1…2³²−1, reads at most 1 MiB, ms at most
   10¹⁰, rate 1…3;
+- an audio track that isn't exactly `{index, lang, codec}`: index 0…127,
+  `lang` a lowercase language tag (`ita`, `pt-br`, at most 35 characters)
+  or null, `codec` a short lowercase name or null (no titles or names);
 - a length over the caps.
 
 The receiver also takes signalling only from the sender that said hello
@@ -1070,6 +1090,8 @@ the device registered for the App ID. On Chrome desktop on the same LAN:
   is around. Check that the Cast button appears within a few seconds of
   opening a castable file, with the TV on and off. If it never appears
   while the TV is on, that availability check is the suspect.
+  (2026-12-16: it appeared only after a reload when the TV was found
+  after the page opened; fixed, § Device findings.)
 - **R3. Throughput with the new sizes.** Cast the ~20 Mbit/s 1080p file
   for 5 minutes and record rebuffers. Seek ±30 s and to 50 %, and record
   the time to the picture.
@@ -1091,3 +1113,192 @@ the device registered for the App ID. On Chrome desktop on the same LAN:
   Android, including locking the phone for 2 minutes.
 - **R7. Speed.** Set 1.5× locally, then cast: the TV plays at 1.5×, and
   the machine's statuses carry `rate: 1.5`.
+
+## Device findings (2026-12-16, Chromecast HD "Android TV" receiver, Chrome 140)
+
+Casting works end to end on the device. Three problems were reported
+after real use; what was found and done:
+
+### 1. The Cast button came only after a reload
+
+**What the device showed.** With the page open before Chrome had found
+the TV, `new PresentationRequest(["cast:<App ID>"]).getAvailability()`
+resolved `false`, then fired `change` true, false, true, false, true over
+the first seconds and settled on true. Chrome's media-router internals
+listed the App ID's URL as available. A reload showed the button at once
+(Chrome's discovery was done by then: the first answer was already true).
+
+**Root cause.** The adapter (U4-04) used the browser's watch only to
+decide when to load the SDK. At the first `true` it loaded the SDK and
+then *stopped the watch*, leaving the button to the SDK's cast state
+alone (`CAST_STATE_CHANGED`). The SDK was set up in the middle of Chrome's
+discovery flapping, for its own presentation URL
+(`cast:<id>?clientId=…&autoJoinPolicy=page_scoped…`, a new availability
+query for the media router), and its cast state stayed on
+NO_DEVICES_AVAILABLE, so no `devices: true` ever reached the machine;
+nothing else could bring the button back. On a reload the SDK was set up
+after discovery had finished and its first cast state was NOT_CONNECTED.
+Two defects made it worse: an SDK load that failed (network, the 15 s
+timeout) was never tried again (`sdkAsked` stayed set), and every flap of
+the SDK's cast state reached the machine at once (the button would blink
+away for a flap). The machine, the controller and the view were not at
+fault: `devices` is handled in `unavailable`, and the order of `setFile`
+and `devices` doesn't matter (tested both ways).
+
+The evidence is indirect: what the SDK's cast state did on the device was
+not captured. The retest checklist below has the console line that
+confirms it.
+
+**Fix** (`cast/adapter.ts`, `cast/sdk.ts`):
+
+- The browser's watch runs for as long as the file may be cast, also
+  after the SDK is set up. The button shows when the SDK is set up and
+  *either* the watch *or* the SDK's cast state sees a device.
+- A device seen is reported at once. A loss is reported only after
+  `DEVICES_LOSS_MS` (1.5 s) with neither source seeing one: a flap
+  doesn't hide the button or touch a session that is starting (the
+  machine never ended a session on `devices: false`; it only hides the
+  idle button), and a real loss still shows within 1.5 s.
+- The watch holds its `PresentationRequest` and `PresentationAvailability`
+  for its whole life (an availability object that is collected stops
+  reporting), and asks again when the page becomes visible (Chrome reports
+  nothing while a page is hidden and doesn't catch up afterwards).
+- A failed SDK load is tried again while a device is around: at most 3
+  times per adapter, 5 s apart or at the next report of a device; a load
+  that completed late is taken as it is.
+
+Tests: `cast/availability.test.ts` replays the device's sequence (false,
+then true/false/true/false/true) through the real adapter and the
+controller with the SDK stuck on NO_DEVICES_AVAILABLE, with the file set
+before the devices come and after, a flap during a connect, the loss
+debounce, the SDK retry and the visibility re-ask. (`e2e:cast` step 1
+only feeds late, flapping `devices` events from its fake adapter to the
+page: it checks the machine and the button, not this adapter fix.)
+
+### 2. The TV played the file's default audio track
+
+**Cause.** The receiver plays the file's own bytes in a plain `<video>`:
+the track libmedia plays on the page (the viewer's pick) was never sent.
+
+**Done.** The load carries the track (`audio: {index, lang, codec}`: its
+place among the file's audio tracks in container order, its language tag,
+its codec; null for the file's default), and a new `audio` command
+changes it while casting (`cast/audio.ts`, protocol version 2). The
+receiver enables the matching entry of `video.audioTracks` once the
+element has its metadata (`receiver/audio.ts`): by place, unless the
+language there disagrees; then by language (ISO 639-2 codes, both
+bibliographic and terminology forms, mapped to ISO 639-1 for about 30
+common languages; an unknown code matches only itself, so `fil` never
+matches `fi`); several tracks of that language are decided by the codec
+named in the track's label (HTML's AudioTrack has no codec field), then
+by the place nearest the one asked.
+
+Protocol versions: the receiver answers a sender's hello of version 1
+with a hello of exactly `{t, v: 2}` (what a version-1 sender can parse),
+so an old page fails at once instead of waiting for its connect timeout,
+and the TV says "Update the page and cast again"; `audioTracks` is sent
+only to senders of version 2 or later.
+`HTMLMediaElement.audioTracks` is behind Chromium's AudioVideoTracks flag
+(experimental web platform features), so the receiver feature-checks it
+on the prototype and says so in its hello (`audioTracks: true|false`),
+shown on the TV in small type at the top right. When it is false the
+sender's audio menu is honest: its items are disabled under one note,
+"Audio language is set by the file on the TV" (`castView().audioNote`).
+
+**What the device will most likely get:** `audioTracks: no`. The Cast
+runtime on Android TV is a Chromium build without experimental web
+platform features, so the note is the likely outcome, and a non-default
+track can't play on the TV with this design.
+
+**Follow-up (out of scope): playing a non-default track on the TV needs
+the sender to remux.** Options:
+
+- **Sender-side remux of the selected audio** with the libmedia stack the
+  page already has: demux the file, keep the video and the chosen audio
+  stream (or mark it default), and serve the receiver a fragmented MP4 /
+  WebM stream through the same byte channel. Cost: a remux pipeline in
+  the page (CPU on the sender, seek and moov handling, a stream whose
+  size isn't known up front, so the byte-range model of the channel
+  changes); no change on the receiver beyond the format name.
+- **HLS or DASH through the CAF media player** (the receiver's
+  `PlayerManager` with Shaka): the sender produces a manifest and
+  segments, each audio track a rendition the CAF player can switch. Cost:
+  a segmenter in the page, a manifest server in the receiver's service
+  worker, and giving up the plain `<video>` (`skipPlayersLoad` off, MPL /
+  Shaka downloads); in exchange track switching, and CAF's media
+  session (next section), come with it.
+
+### 3. The TV's remote did nothing
+
+**Done.** The receiver page takes the remote's keys
+(`receiver/remote.ts`, wired in `receiver/main.ts` on `keydown` in the
+capture phase): Enter, Space, MediaPlayPause toggle; MediaPlay,
+MediaPause; ←/→ and MediaRewind / MediaFastForward step 10 s (a held key
+steps at most 4 times a second; the steps add up on a target shown at
+once and sought when the key is let go, or 700 ms after the last step,
+longer than a keyboard's 500 ms first repeat delay, so a hold makes one
+seek; within 0 … duration);
+ArrowUp/Down and Back/Escape/Backspace are taken and do nothing (Back
+never closes the receiver); keyCode fallbacks 13, 32, 37, 39, 179, 415,
+19, 228, 412. The same actions are registered as Media Session handlers
+(`play`, `pause`, `seekbackward`, `seekforward`, `seekto`), for remotes
+whose buttons arrive that way; an action within 250 ms of a key that did
+the same (play/pause, back, forward) is that key's echo and is dropped. A bottom bar (play state icon, position
+bar, time in large type) shows for 3.5 s after a key and while paused.
+Each local pause, play or seek goes to the `<video>` and is reported to
+the sender at once in a status with the receiver's current `ack`, so the
+sender's machine follows it and the page's play button, seek bar and time
+move (`machine.test.ts`, `receiver/session.test.ts`,
+`controller.test.ts`, `e2e:cast` step 2).
+
+**Not known until tried on the device:** whether the Cast runtime on
+Android TV hands the remote's keys to the receiver page at all. With
+`skipPlayersLoad` and no CAF media session, the remote's media buttons
+may go to CAF's own player manager (and do nothing) instead of reaching
+the page as keys or Media Session actions. The D-pad usually does reach
+the page.
+
+**Option, not built: CAF's media session.** A Cast Web Receiver can let
+CAF own the remote, Google Home and the phone's Cast notification:
+register the `<video>` with `PlayerManager` (`context.getPlayerManager()
+.setMediaElement(video)`), start with a CAF media session (no
+`skipPlayersLoad`), answer the sender's custom `load` by building a
+`cast.framework.messages.LoadRequestData` whose `contentId` is our
+service-worker stream URL, and intercept `PLAY`, `PAUSE`, `SEEK`
+(`setMessageInterceptor`) to keep our `ack` and status flow: CAF then
+broadcasts media status on `urn:x-cast:com.google.cast.media`, and every
+Cast controller (Google Home, the phone's notification, the TV remote
+through the runtime) can drive it. Cost: CAF's media pipeline (MPL / Shaka
+downloads, its idle timeout), a second status channel to keep consistent
+with ours (the machine would have to accept media status from the SDK's
+`RemotePlayer` too, or ignore it), and the device name and the media's
+metadata exposed to every controller on the LAN (we send none today).
+Worth it if the keys above don't reach the page on the device.
+
+### On-device retest (after a deploy)
+
+1. Page first, TV later: open a file with the TV off (or before Chrome has
+   found it), then turn the TV on. The Cast button should appear within a
+   few seconds without a reload and not blink away. In the console:
+   `cast.framework.CastContext.getInstance().getCastState()`; if it says
+   `NO_DEVICES_AVAILABLE` while the button shows, that was the root cause
+   above.
+2. Reload with the TV on: the button at once, as before.
+3. Turn the TV off while the button shows: the button goes within about
+   2 s (plus Chrome's own discovery delay).
+4. Cast a file with several audio tracks after picking a non-default one.
+   On the TV, press a key (or pause) and read the top-right line:
+   `audioTracks: yes|no`.
+   - `no` (expected): the TV plays the default track; on the page the
+     audio menu shows "Audio language is set by the file on the TV" with
+     its items disabled.
+   - `yes`: the TV plays the track picked, `audio <n>/<count>` matches it;
+     change the track in the menu while casting: the TV switches.
+5. The TV's remote while casting: OK/Enter and the play-pause button
+   pause and resume (once per press, never twice); ←/→ seek 10 s (hold:
+   faster, one seek at release); Back does not close the receiver. The
+   bottom bar and the small top-right line show on each key and while
+   paused. On the page the play button, seek bar and time follow
+   each change within about a second. If no key does anything, the keys
+   don't reach the page (see the CAF media session option).
+

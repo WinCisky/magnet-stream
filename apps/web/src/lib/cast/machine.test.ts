@@ -251,14 +251,14 @@ describe("starting a cast", () => {
 		expect(r2.state.ctx.device).toBe(TV); // kept from the pick
 		expect(r2.commands).toEqual([
 			{ type: "cancelTimer", timer: "connect" },
-			{ type: "load", at: 42_000, play: true, rate: 1, seq: 1 },
+			{ type: "load", at: 42_000, play: true, rate: 1, audio: null, seq: 1 },
 			{ type: "startTimer", timer: "load", ms: CAST_DEFAULTS.loadMs, id: 3 },
 		]);
 	});
 
 	it("what the viewer does while connecting goes into the load", () => {
 		const r = run(reach("connecting"), { type: "pause" }, { type: "seek", at: 90_000 }, { type: "rate", rate: 1.5 }, STARTED);
-		expect(r.commands).toContainEqual({ type: "load", at: 90_000, play: false, rate: 1.5, seq: 1 });
+		expect(r.commands).toContainEqual({ type: "load", at: 90_000, play: false, rate: 1.5, audio: null, seq: 1 });
 		// Nothing was sent before the session existed.
 		expect(types(r.commands).filter((t) => ["play", "pause", "seek", "setRate"].includes(t))).toEqual([]);
 	});
@@ -509,7 +509,7 @@ describe("rejoin once, then fall back", () => {
 
 		const r2 = act(r1.state, STARTED);
 		expect(r2.state.name).toBe("loading");
-		expect(r2.commands).toContainEqual({ type: "load", at: 50_000, play: true, rate: 1, seq: 2 });
+		expect(r2.commands).toContainEqual({ type: "load", at: 50_000, play: true, rate: 1, audio: null, seq: 2 });
 
 		const r3 = run(r2.state, status("playing", 61_000));
 		expect(r3.state.name).toBe("playing");
@@ -734,7 +734,7 @@ describe("what was asked while loading is sent with the first status", () => {
 	it("a seek asked while reconnecting is sent once the media is back", () => {
 		const s = run(reach("reconnecting"), { type: "seek", at: 200_000 }).state;
 		expect(run(s, status("playing", 50_000)).commands).toContainEqual({ type: "seek", at: 200_000, seq: 2 });
-		expect(run(s, STARTED).commands).toContainEqual({ type: "load", at: 200_000, play: true, rate: 1, seq: 2 });
+		expect(run(s, STARTED).commands).toContainEqual({ type: "load", at: 200_000, play: true, rate: 1, audio: null, seq: 2 });
 	});
 });
 
@@ -828,6 +828,7 @@ describe("the transition table is exhaustive", () => {
 		{ key: "pause", type: "pause", make: () => ({ type: "pause" }) },
 		{ key: "seek", type: "seek", make: () => ({ type: "seek", at: 5_000 }) },
 		{ key: "rate", type: "rate", make: () => ({ type: "rate", rate: 1.5 }) },
+		{ key: "audio", type: "audio", make: () => ({ type: "audio", audio: { index: 1, lang: "eng", codec: "aac" } }) },
 		{ key: "format", type: "format", make: () => ({ type: "format", key: KEY, canCast: false }) },
 		{ key: "format:new", type: "format", make: () => ({ type: "format", key: "file-2", canCast: true }) },
 		{ key: "dev+", type: "devices", make: () => ({ type: "devices", available: true }) },
@@ -857,18 +858,18 @@ describe("the transition table is exhaustive", () => {
 	];
 
 	const MATRIX = `
-		               cast stop play pause seek rate format format:new dev+ dev- starting started fail:cancel fail:error ended st:loading st:playing st:paused st:buffering st:ended st:old loadFailed gone timeout stale x:starting x:started x:failed x:ended x:status x:loadFailed x:gone
-		unavailable    .    .    .    .     .    .    ~      ~          A    ~    .        ~       .           .          .     .          .          .         .            .        .      .          .    .       .     .          .         .        .       .        .            .
-		available      C    .    .    .     .    .    ~      ~          ~    U    .        ~       .           .          .     .          .          .         .            .        .      .          .    .       .     .          .         .        .       .        .            .
-		connecting     .    D    ~    ~     ~    ~    ~      D          ~    ~    ~        L       A           X          X     .          .          .         .            .        .      .          X    X       .     .          .         .        .       .        .            .
-		loading        .    D    ~    ~     ~    ~    ~      D          ~    ~    .        .       .           .          X     ~          P          P         B            E        .      X          R    X       .     .          .         .        .       .        .            .
-		playing        .    D    ~    Z     ~    ~    ~      D          ~    ~    .        .       .           .          X     B          P          Z         B            E        P      X          R    R       .     .          .         .        .       .        .            .
-		paused         .    D    P    ~     ~    ~    ~      D          ~    ~    .        .       .           .          X     Z          P          Z         B            E        P      X          R    R       .     .          .         .        .       .        .            .
-		buffering      .    D    ~    Z     ~    ~    ~      D          ~    ~    .        .       .           .          X     B          P          Z         B            E        P      X          R    R       .     .          .         .        .       .        .            .
-		ended          .    D    P    ~     Z    ~    ~      D          ~    ~    .        .       .           .          X     Z          P          Z         B            E        P      X          R    R       .     .          .         .        .       .        .            .
-		reconnecting   .    D    ~    ~     ~    ~    ~      D          ~    ~    .        L       X           X          X     L          P          P         B            E        L      X          X    X       .     .          .         .        .       .        .            .
-		disconnecting  .    .    .    .     .    .    ~      ~          ~    ~    .        ~       A           A          A     .          .          .         .            .        .      .          A    A       .     .          .         .        .       .        .            .
-		error          .    .    .    .     .    .    ~      ~          ~    ~    .        ~       .           .          .     .          .          .         .            .        .      .          .    A       .     .          .         .        .       .        .            .
+		               cast stop play pause seek rate audio format format:new dev+ dev- starting started fail:cancel fail:error ended st:loading st:playing st:paused st:buffering st:ended st:old loadFailed gone timeout stale x:starting x:started x:failed x:ended x:status x:loadFailed x:gone
+		unavailable    .    .    .    .     .    .    .    ~      ~          A    ~    .        ~       .           .          .     .          .          .         .            .        .      .          .    .       .     .          .         .        .       .        .            .
+		available      C    .    .    .     .    .    .    ~      ~          ~    U    .        ~       .           .          .     .          .          .         .            .        .      .          .    .       .     .          .         .        .       .        .            .
+		connecting     .    D    ~    ~     ~    ~    ~    ~      D          ~    ~    ~        L       A           X          X     .          .          .         .            .        .      .          X    X       .     .          .         .        .       .        .            .
+		loading        .    D    ~    ~     ~    ~    ~    ~      D          ~    ~    .        .       .           .          X     ~          P          P         B            E        .      X          R    X       .     .          .         .        .       .        .            .
+		playing        .    D    ~    Z     ~    ~    ~    ~      D          ~    ~    .        .       .           .          X     B          P          Z         B            E        P      X          R    R       .     .          .         .        .       .        .            .
+		paused         .    D    P    ~     ~    ~    ~    ~      D          ~    ~    .        .       .           .          X     Z          P          Z         B            E        P      X          R    R       .     .          .         .        .       .        .            .
+		buffering      .    D    ~    Z     ~    ~    ~    ~      D          ~    ~    .        .       .           .          X     B          P          Z         B            E        P      X          R    R       .     .          .         .        .       .        .            .
+		ended          .    D    P    ~     Z    ~    ~    ~      D          ~    ~    .        .       .           .          X     Z          P          Z         B            E        P      X          R    R       .     .          .         .        .       .        .            .
+		reconnecting   .    D    ~    ~     ~    ~    ~    ~      D          ~    ~    .        L       X           X          X     L          P          P         B            E        L      X          X    X       .     .          .         .        .       .        .            .
+		disconnecting  .    .    .    .     .    .    .    ~      ~          ~    ~    .        ~       A           A          A     .          .          .         .            .        .      .          A    A       .     .          .         .        .       .        .            .
+		error          .    .    .    .     .    .    .    ~      ~          ~    ~    .        ~       .           .          .     .          .          .         .            .        .      .          .    A       .     .          .         .        .       .        .            .
 	`;
 	const LETTERS: Record<string, StateName> = {
 		U: "unavailable",
@@ -956,8 +957,16 @@ describe("events are validated, states never changed in place", () => {
 	});
 
 	it("normalises what it can", () => {
-		expect(validEvent({ type: "cast", at: 3, playing: "yes", rate: Number.NaN })).toEqual({ type: "cast", at: 3, playing: false, rate: 1 });
-		expect(validEvent({ type: "cast", at: 1e20, playing: true, rate: 2 })).toEqual({ type: "cast", at: MAX_POSITION_MS, playing: true, rate: 2 });
+		expect(validEvent({ type: "cast", at: 3, playing: "yes", rate: Number.NaN })).toEqual({ type: "cast", at: 3, playing: false, rate: 1, audio: null });
+		expect(validEvent({ type: "cast", at: 1e20, playing: true, rate: 2 })).toEqual({ type: "cast", at: MAX_POSITION_MS, playing: true, rate: 2, audio: null });
+		expect(validEvent({ type: "cast", at: 3, playing: true, rate: 1, audio: { index: 1, lang: "ita", codec: "ac3" } })).toMatchObject({ audio: { index: 1, lang: "ita", codec: "ac3" } });
+		// A malformed track is no track (the file's default), never a cast refused.
+		expect(validEvent({ type: "cast", at: 3, playing: true, rate: 1, audio: { index: -1, lang: "ita", codec: "ac3" } })).toMatchObject({ audio: null });
+		expect(validEvent({ type: "audio", audio: null })).toEqual({ type: "audio", audio: null });
+		expect(validEvent({ type: "audio", audio: { index: 0, lang: "x y", codec: null } })).toBeNull();
+		expect(validEvent({ type: "audio" })).toBeNull();
+		expect(validEvent({ type: "sessionStarted", cast: 1, device: null, audioTracks: true })).toEqual({ type: "sessionStarted", cast: 1, device: null, audioTracks: true });
+		expect(validEvent({ type: "sessionStarted", cast: 1, device: null, audioTracks: "yes" })).toEqual({ type: "sessionStarted", cast: 1, device: null });
 		expect(validEvent({ type: "cast", at: -3, playing: true, rate: 1 })).toBeNull();
 		expect(validEvent({ type: "seek", at: -10 })).toEqual({ type: "seek", at: 0 });
 		expect(validEvent({ type: "sessionFailed", cast: 2, reason: "receiver_unavailable" })).toEqual({ type: "sessionFailed", cast: 2, reason: "error" });
@@ -1046,6 +1055,8 @@ function randomEvent(rand: () => number, s: CastState): CastEvent {
 		() => ({ type: "timeout", timer: pick(TIMERS), id: Math.floor(rand() * (s.ctx.timerSeq + 1)) }),
 		// Malformed input.
 		() => pick([{ type: "nope" }, { type: "seek", at: Number.NaN }, { type: "mediaStatus", cast: s.ctx.castId, state: "x", at: 1 }, { type: "receiverGone" }, null]),
+		// Another audio track (kept last: the makers above are picked by index).
+		() => ({ type: "audio", audio: pick([null, { index: 0, lang: "ita", codec: "ac3" }, { index: 1, lang: "eng", codec: "aac" }]) }),
 	];
 	// A third of the time, what moves a cast forward from here (so the walk goes deep, not only round the rest states).
 	const forward: Record<StateName, () => unknown> = {
@@ -1190,4 +1201,67 @@ describe("random event sequences (seeded)", () => {
 		expect([...loadingStatusSeen].sort()).toEqual([...STATE_NAMES].sort());
 		expect(maxDrain).toBe(3);
 	}, 60_000);
+});
+
+describe("the audio track (the receiver plays the viewer's pick where it can)", () => {
+	const ITA = { index: 0, lang: "ita", codec: "ac3" };
+	const ENG = { index: 1, lang: "eng", codec: "aac" };
+	const base = () => initialState({ key: KEY, canCast: true, devices: true });
+
+	it("the track picked before the cast goes with the load, and again with a rejoin's load", () => {
+		let r = run(base(), { ...CAST, audio: ENG } as CastEvent, STARTED);
+		expect(r.commands).toContainEqual({ type: "load", at: 42_000, play: true, rate: 1, audio: ENG, seq: 1 });
+		r = run(r.state, status("playing", 43_000), GONE, STARTED);
+		expect(r.commands.filter((c) => c.type === "load")).toEqual([{ type: "load", at: 43_000, play: true, rate: 1, audio: ENG, seq: 2 }]);
+		// A cast without one: the file's default.
+		expect(run(base(), CAST, STARTED).commands).toContainEqual({ type: "load", at: 42_000, play: true, rate: 1, audio: null, seq: 1 });
+	});
+
+	it("a track picked while casting is sent once; while loading, with the first status", () => {
+		let s = reach("playing");
+		const seq = s.ctx.seq;
+		let r = run(s, { type: "audio", audio: ITA });
+		expect(r.commands).toEqual([{ type: "setAudio", audio: ITA, seq: seq + 1 }]);
+		expect(r.state.name).toBe("playing");
+		expect(run(r.state, { type: "audio", audio: { ...ITA } }).commands).toEqual([]);
+		s = reach("loading");
+		r = run(s, { type: "audio", audio: ITA });
+		expect(r.commands).toEqual([]);
+		r = run(r.state, status("playing", 42_000));
+		expect(r.commands).toContainEqual({ type: "setAudio", audio: ITA, seq: s.ctx.seq + 1 });
+		expect(run(r.state, status("playing", 43_000)).commands.filter((c) => c.type === "setAudio")).toEqual([]);
+		// At rest a pick changes nothing: the next cast carries it.
+		expect(step(base(), { type: "audio", audio: ITA }).state).toEqual(base());
+	});
+
+	it("whether the receiver can pick it comes with sessionStarted (its hello) and lasts the cast", () => {
+		let s = run(base(), CAST, { type: "sessionStarted", device: TV, audioTracks: false }).state;
+		expect(s.ctx.receiverAudio).toBe(false);
+		s = run(s, status("playing", 43_000), GONE, STARTED).state;
+		expect(s.ctx.receiverAudio).toBe(false);
+		expect(run(base(), CAST, { type: "sessionStarted", device: TV, audioTracks: true }).state.ctx.receiverAudio).toBe(true);
+		expect(run(base(), CAST).state.ctx.receiverAudio).toBeNull();
+	});
+});
+
+describe("the receiver's own controls (the TV's remote)", () => {
+	it("a pause and a seek made on the TV are followed: state, position, play state", () => {
+		const s = reach("playing");
+		const ack = s.ctx.seq;
+		let r = run(s, status("paused", 90_000, { ack }));
+		expect(r.state.name).toBe("paused");
+		expect(r.state.ctx).toMatchObject({ playing: false, position: 90_000 });
+		expect(r.commands.filter((c) => c.type !== "startTimer" && c.type !== "cancelTimer")).toEqual([]);
+		// Played again on the TV, then sought back while playing (seeking: buffering).
+		r = run(r.state, status("playing", 90_500, { ack }), status("buffering", 30_000, { ack }));
+		expect(r.state.name).toBe("buffering");
+		expect(r.state.ctx).toMatchObject({ playing: true, position: 30_000 });
+	});
+
+	it("a TV pause sent before the page's own play arrived doesn't undo that play", () => {
+		let s = reach("paused");
+		s = run(s, { type: "play" }).state;
+		const r = run(s, status("paused", 50_000, { ack: s.ctx.seq - 1 }));
+		expect(r.state.name).toBe("playing");
+	});
 });

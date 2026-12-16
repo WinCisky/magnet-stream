@@ -14,16 +14,25 @@
 // media cache keys on the URL and would otherwise play the previous file's
 // bytes (docs/decisions/cast.md › U4-04 findings).
 //
+// The viewer's remote (receiver/remote.ts) acts through `local()`: a pause,
+// play or seek made on the TV is applied and reported at once (a status with
+// the current `ack`, so the sender's machine follows it). The audio track
+// the sender asks for is enabled where the browser has `audioTracks`
+// (receiver/audio.ts); the hello says whether it has.
+//
 // Nothing is logged; the screen shows one status word or line, never a
 // file or device name (the receiver never learns either).
 
 import { MAX_RATE, MIN_RATE } from "../../player/speed.ts";
+import type { AudioChoice } from "../audio.ts";
+import { applyAudioChoice, audioInfo, type AudioTrackListLike } from "./audio.ts";
 import { createByteClient, type ByteClient, type CastByteSource } from "../byte-client.ts";
 import { encode, MAX_ID, MAX_MS, parseFrame, parseSenderControl, parseSenderSignal, PROTOCOL_VERSION, type CastFormat, type MediaState, type ReceiverControl, type ReceiverLoadFailure, type ReceiverSignal, type SenderControl } from "../protocol.ts";
 import { candidateForWire, candidateQueue, CHANNEL_LABEL, RTC_CONFIG, type CreatePeerConnection, type DataChannelLike, type PeerConnectionLike } from "../rtc.ts";
 
 /** What the screen says (main.ts has the words). */
-export type ScreenState = "ready" | "connecting" | "connected" | MediaState | "unsupported" | "failed" | "lost" | "stopped";
+/** `outdated`: a sender page of another protocol version said hello (it gives up; the viewer reloads it). */
+export type ScreenState = "ready" | "connecting" | "connected" | MediaState | "unsupported" | "failed" | "lost" | "stopped" | "outdated";
 
 /** The part of the <video> used. */
 export interface MediaElementLike {
@@ -38,6 +47,8 @@ export interface MediaElementLike {
 	playbackRate: number;
 	defaultPlaybackRate: number;
 	readonly error: { code: number } | null;
+	/** Only where the browser has the API (a flag in Chromium). */
+	readonly audioTracks?: AudioTrackListLike;
 	play(): Promise<void>;
 	pause(): void;
 	load(): void;
@@ -53,6 +64,8 @@ export interface ReceiverDeps {
 	/** Serve `source` at a fresh URL (the streaming service worker); rejects when it can't. */
 	serve(source: CastByteSource, format: CastFormat): Promise<{ url: string; stop(): void }>;
 	show(state: ScreenState): void;
+	/** The browser has `HTMLMediaElement.audioTracks` (receiver/audio.ts `canPickAudio`). Default false. */
+	audioTracks?: boolean;
 	/** End the receiver app (CAF `stop()`). */
 	stop(): void;
 	/** No data channel this long after the start: stop. Default 60 s. */
@@ -95,20 +108,43 @@ interface Load {
 	ack: number;
 	/** The rate asked for (reported while loading). */
 	rate: number;
+	/** The audio track asked for (null: the file's default). */
+	audio: AudioChoice | null;
+}
+
+/** What the viewer does with the TV's remote (receiver/remote.ts); `at` in ms. */
+export type LocalCommand = { t: "toggle" } | { t: "play" } | { t: "pause" } | { t: "seek"; at: number };
+
+/** What the screen's controls show. */
+export interface ReceiverView {
+	state: MediaState;
+	/** ms */
+	at: number;
+	duration: number | null;
+	/** The audio tracks (null: the browser can't tell). */
+	audio: { count: number; playing: number } | null;
 }
 
 export interface ReceiverSession {
 	/** A message on the namespace, as CAF hands it (`event.data`, `event.senderId`). */
 	onSignal(raw: unknown, senderId: unknown): void;
+	/** The viewer's remote: applied and reported at once. False: no media to act on. */
+	local(command: LocalCommand): boolean;
+	/** The current load, for the screen (null: none). */
+	view(): ReceiverView | null;
+	/** Whether the audio track asked for can be played (the hello says it). */
+	readonly audioTracks: boolean;
 	dispose(): void;
 }
 
 export function createReceiverSession(deps: ReceiverDeps): ReceiverSession {
 	const { media } = deps;
+	const pickAudio = deps.audioTracks === true;
 	let controller: string | null = null;
 	let conn: Connection | null = null;
 	let current: Load | null = null;
 	let readCounter = 0;
+	let statusesSent = 0;
 	let idle: ReturnType<typeof setTimeout> | undefined;
 	let disposed = false;
 
@@ -143,8 +179,11 @@ export function createReceiverSession(deps: ReceiverDeps): ReceiverSession {
 		if (!m) return;
 		if (m.t === "hello") {
 			controller = senderId;
-			signal(senderId, { t: "hello", v: PROTOCOL_VERSION });
-			if (!conn?.open) deps.show("connecting");
+			// A sender of protocol 1 reads a hello of exactly {t, v}: it gets one, sees the version and
+			// gives up at once (rather than dropping a hello it can't parse and waiting for its timeout).
+			signal(senderId, m.v >= 2 ? { t: "hello", v: PROTOCOL_VERSION, audioTracks: pickAudio } : { t: "hello", v: PROTOCOL_VERSION });
+			if (m.v !== PROTOCOL_VERSION) deps.show("outdated");
+			else if (!conn?.open) deps.show("connecting");
 			return;
 		}
 		if (senderId !== controller) return;
@@ -283,6 +322,10 @@ export function createReceiverSession(deps: ReceiverDeps): ReceiverSession {
 		if (!l || m.id !== l.id) return;
 		if (m.t === "play") media.play().catch(() => {});
 		else if (m.t === "pause") media.pause();
+		else if (m.t === "audio") {
+			l.audio = m.audio;
+			applyAudio(l);
+		}
 		else if (m.t === "seek") {
 			// Still loading: the new target is what the loading status reports, and
 			// where the element is put once its metadata is in.
@@ -316,7 +359,7 @@ export function createReceiverSession(deps: ReceiverDeps): ReceiverSession {
 		stopLoad();
 		const client = createByteClient(m.id, m.size, sendControl, nextReadId);
 		const at = m.at / 1000;
-		const l: Load = { id: m.id, client, stop: null, state: "loading", at, seekedToStart: at === 0, loaded: false, ack: m.seq, rate: m.rate };
+		const l: Load = { id: m.id, client, stop: null, state: "loading", at, seekedToStart: at === 0, loaded: false, ack: m.seq, rate: m.rate, audio: m.audio };
 		current = l;
 		deps.show("loading");
 		sendStatus();
@@ -336,6 +379,16 @@ export function createReceiverSession(deps: ReceiverDeps): ReceiverSession {
 			},
 			() => fail(l, "receiver"),
 		);
+	}
+
+	/** Enable the track asked for, where the browser can (its tracks are known from `loadedmetadata`). */
+	function applyAudio(l: Load): void {
+		if (!pickAudio || current !== l) return;
+		try {
+			applyAudioChoice(media.audioTracks, l.audio);
+		} catch {
+			// A track list that doesn't behave: the default track plays.
+		}
 	}
 
 	function fail(l: Load, code: ReceiverLoadFailure): void {
@@ -371,6 +424,7 @@ export function createReceiverSession(deps: ReceiverDeps): ReceiverSession {
 		const duration = Number.isFinite(media.duration) && media.duration > 0 ? toMs(media.duration) : null;
 		const playing = l.state === "loading" || !Number.isFinite(media.playbackRate) ? l.rate : media.playbackRate;
 		const rate = Math.min(MAX_RATE, Math.max(MIN_RATE, playing));
+		statusesSent++;
 		sendControl({ t: "status", id: l.id, state: l.state, at, duration, ack: l.ack, rate });
 	}
 
@@ -392,6 +446,7 @@ export function createReceiverSession(deps: ReceiverDeps): ReceiverSession {
 			update();
 		});
 	on("loadedmetadata", (l) => {
+		applyAudio(l);
 		if (l.seekedToStart) return;
 		l.seekedToStart = true;
 		// Where the fragment was not honoured.
@@ -409,6 +464,48 @@ export function createReceiverSession(deps: ReceiverDeps): ReceiverSession {
 		fail(l, early ? "unsupported" : code);
 	});
 
+	/** The viewer's remote on the TV. */
+	function local(command: LocalCommand): boolean {
+		const l = current;
+		if (disposed || !l || !l.loaded) return false;
+		const before = statusesSent;
+		switch (command.t) {
+			case "toggle":
+				if (media.paused || media.ended) media.play().catch(() => {});
+				else media.pause();
+				break;
+			case "play":
+				media.play().catch(() => {});
+				break;
+			case "pause":
+				media.pause();
+				break;
+			case "seek": {
+				if (!Number.isFinite(command.at)) return false;
+				const end = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : Infinity;
+				media.currentTime = Math.min(end, Math.max(0, command.at / 1000));
+				break;
+			}
+		}
+		// At once, with the current `ack`: the sender's machine follows a change made here
+		// (unless the element's own event already reported it).
+		if (statusesSent === before) update(true);
+		return true;
+	}
+
+	function view(): ReceiverView | null {
+		const l = current;
+		if (!l) return null;
+		const state = stateNow(l);
+		const at = state === "loading" || !Number.isFinite(media.currentTime) ? toMs(l.at) : toMs(media.currentTime);
+		const duration = Number.isFinite(media.duration) && media.duration > 0 ? toMs(media.duration) : null;
+		let audio: ReceiverView["audio"] = null;
+		try {
+			audio = pickAudio ? audioInfo(media.audioTracks) : null;
+		} catch {}
+		return { state, at, duration, audio };
+	}
+
 	function dispose(): void {
 		if (disposed) return;
 		disposed = true;
@@ -418,5 +515,5 @@ export function createReceiverSession(deps: ReceiverDeps): ReceiverSession {
 		stopLoad();
 	}
 
-	return { onSignal, dispose };
+	return { onSignal, local, view, audioTracks: pickAudio, dispose };
 }

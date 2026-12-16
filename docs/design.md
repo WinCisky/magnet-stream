@@ -403,6 +403,23 @@ machine to what shows; `cast-button.svelte`, `cast-overlay.svelte`):
   line"). Diagnostics count it apart from failures.
 - **Volume and mute while casting** stay the page's own (the paused
   player's); the receiver protocol has no volume.
+- **The audio language while casting:** the audio menu sends the pick to
+  the TV. When the TV can't pick a track (its browser lacks
+  `audioTracks`; the receiver says so), the menu keeps its list but
+  disables it under one note in the menu's note style (as "Subtitles can't
+  show until the page is reloaded"): "Audio language is set by the file
+  on the TV", tied to the menu and its list by `aria-describedby`. No
+  modal, no status line in the frame.
+- **The receiver screen (TV, 1920×1080):** the remote's controls (Enter /
+  play-pause toggles, ←/→ and rewind / fast-forward ±10 s) show a bottom
+  bar for 3.5 s after a key and while paused: the play state's icon (64 px),
+  a position bar and the time in `text-4xl`, white on the player's
+  gradient (`from-black/85`); the status line moves above it. A small
+  `text-2xl` line at the top right (white 60 %, inside the 5 % overscan
+  margin), shown with the controls only, says the protocol version and
+  whether the TV can pick the audio track ("audioTracks: yes/no"), for
+  whoever tests on the device. A sender page of another protocol version
+  gets "Update the page and cast again" on the TV. No names anywhere.
 - **The top-centre line next to "Turn on sound"** (top left): after a
   failure whose local restart was refused sound, both show at once and may
   crowd each other at 375 px.

@@ -11,12 +11,17 @@
 // The castable video is tools/e2e/fixtures/clip-vp9.mp4 remuxed to WebM
 // (VP9, mkv-from-mp4.ts) with 16 KiB of Void per frame: about 16 MiB for 40 s,
 // recovered in about 40 s, so the recovery still runs while casting. Steps:
-//   1. no device: no button; a device: the button (the adapter made only now
-//      the file is known to be castable, `setCastable(true)`);
+//   1. no device: no button; devices that come late and flap (true, false,
+//      true, false, true, as Chrome's discovery does on the Chromecast HD):
+//      the button, without a reload (the adapter made only now the file is
+//      known to be castable, `setCastable(true)`);
 //   2. success: connecting (pulsing icon, "Connecting to <device>…"), loading,
 //      playing ("Playing on <device>" over a dark frame); the local player
 //      stays paused while the controls (play/pause, seek, speed, a click on
-//      the picture) go to the adapter and the recovery goes on; "Stop
+//      the picture) go to the adapter and the recovery goes on; the TV's own
+//      remote (a pause and a seek made on the receiver, its statuses with the
+//      current ack) moves the page's play button and time; the load names
+//      no audio track for a file without a track menu; "Stop
 //      casting": local playback resumes at the receiver's position, focus on
 //      the play control;
 //   3. connect timeout, 4. load failure: one status line for 5 s, playing
@@ -121,8 +126,8 @@ function installFakeCast(config: Record<string, number>): void {
 				fake.cast = c.cast;
 				record("rejoin", c);
 			},
-			load(c: { at: number; play: boolean; rate: number; seq: number; format: string; source: Source }) {
-				record("load", { at: c.at, play: c.play, rate: c.rate, seq: c.seq, format: c.format });
+			load(c: { at: number; play: boolean; rate: number; seq: number; format: string; audio?: unknown; source: Source }) {
+				record("load", { at: c.at, play: c.play, rate: c.rate, seq: c.seq, format: c.format, audio: c.audio === undefined ? "absent" : c.audio });
 				// The receiver would read the page's bytes: their size and first bytes.
 				void c.source.size().then(async (size) => {
 					const head = new Uint8Array(4);
@@ -134,6 +139,7 @@ function installFakeCast(config: Record<string, number>): void {
 			pause: (c: unknown) => record("pause", c),
 			seek: (c: unknown) => record("seek", c),
 			setRate: (c: unknown) => record("setRate", c),
+			setAudio: (c: unknown) => record("setAudio", c),
 			disconnect(c: { cast?: number } = {}) {
 				record("disconnect", c);
 				const cast = c.cast ?? fake.cast;
@@ -289,6 +295,11 @@ async function main(): Promise<void> {
 		check((await castState()) === "unavailable" && (await control.getAttribute("data-cast-button")) === "hidden", "a Cast button without a device");
 		await region.hover();
 		check((await castButton.count()) === 0, "the Cast button shows while no device is around");
+		// The devices come late and flap before they settle (no reload).
+		for (const available of [true, false, true, false]) {
+			await fake.emit({ type: "devices", available });
+			await page.waitForTimeout(150);
+		}
 		await fake.emit({ type: "devices", available: true });
 		await region.hover();
 		await castButton.waitFor({ timeout: 5_000 });
@@ -317,6 +328,7 @@ async function main(): Promise<void> {
 		await waitState("loading");
 		const load = await lastLoad();
 		check(!!load && Math.abs(load.at - atCast) <= 1_500 && load.play === true && load.rate === 1 && load.format === "webm", `the load: ${JSON.stringify(load)} (local position ${atCast} ms at the click)`);
+		check(load?.audio === null, `the load names an audio track for a file without a track menu: ${JSON.stringify(load?.audio)}`);
 		await waitUntil(async () => (await fake.view()).loads.length === 1, 10_000, "the fake receiver couldn't read the page's bytes");
 		const read = (await fake.view()).loads[0];
 		check(read.size === torrent.totalLength && read.head.join() === "26,69,223,163", `the bytes cast: ${JSON.stringify(read)} (size ${torrent.totalLength}, EBML magic)`);
@@ -343,6 +355,20 @@ async function main(): Promise<void> {
 			`the controls sent ${JSON.stringify(driven)}`,
 		);
 		await fake.session("mediaStatus", { state: "playing", at: 19_000, duration: 40_000, rate: 1.25, ack: 99 });
+		// The TV's own remote: a pause, a seek while paused, then play again from 0:19. Its statuses carry
+		// the current ack (no command of the page pending): the page's controls follow each at once.
+		const time = region.locator("span.tabular-nums").first();
+		await fake.session("mediaStatus", { state: "paused", at: 25_000, duration: 40_000, rate: 1.25, ack: 99 });
+		await waitState("paused");
+		await region.hover();
+		await region.locator('button.control[aria-label="Play"]').waitFor({ timeout: 5_000 });
+		check(/^0:25 \/ 0:40$/.test((await time.innerText()).trim()), `after a pause on the TV the time shows ${await time.innerText()}`);
+		await fake.session("mediaStatus", { state: "paused", at: 33_000, duration: 40_000, rate: 1.25, ack: 99 });
+		await waitUntil(async () => /^0:33 \/ 0:40$/.test((await time.innerText()).trim()), 5_000, async () => `after a seek on the TV the time shows ${await time.innerText()}`);
+		await fake.session("mediaStatus", { state: "playing", at: 19_000, duration: 40_000, rate: 1.25, ack: 99 });
+		await waitState("playing");
+		await region.locator('button.control[aria-label="Pause"]').waitFor({ timeout: 5_000 });
+		check((await fake.view()).calls.filter((c) => ["play", "pause", "seek"].includes(c.type)).length === 3, "the TV's own pause or seek was sent back to it");
 		check((await localMs()) === paused, `the page's player moved while casting (${paused} → ${await localMs()} ms)`);
 		check(await localStill(), "the page's player plays while casting");
 		// The recovery goes on.

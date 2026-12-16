@@ -34,6 +34,10 @@ export interface AudioTrack {
 	detail: string;
 	/** "ac3". */
 	codec: string;
+	/** 0-based place among the file's audio tracks (container order): what a Cast receiver selects by. */
+	index: number;
+	/** The file's language tag ("ita"), null when none. */
+	language: string | null;
 }
 
 export interface SubtitleTrack {
@@ -88,6 +92,8 @@ export function audioTracks(streams: StreamInfo[]): AudioTrack[] {
 			label: name(s, i),
 			detail: [codecName(s.codecId).toUpperCase(), channels(s.channels)].filter(Boolean).join(" "),
 			codec: codecName(s.codecId),
+			index: i,
+			language: s.language,
 		}));
 }
 

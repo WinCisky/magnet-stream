@@ -27,6 +27,7 @@
 	import CastButton from "$lib/cast/cast-button.svelte";
 	import CastOverlay from "$lib/cast/cast-overlay.svelte";
 	import { createCastAdapter } from "$lib/cast/adapter";
+	import { audioChoiceOf } from "$lib/cast/audio";
 	import { createCastController, type CastController, type CastDiagEvent } from "$lib/cast/controller";
 	import { canCast } from "$lib/cast/format";
 	import { initialState, type CastState } from "$lib/cast/machine";
@@ -82,6 +83,9 @@
 	} = $props();
 
 	const SKIP_MS = 10_000;
+	/** The audio menu's note while casting: its id ties it to the menu for screen readers. */
+	const uid = $props.id();
+	const audioNoteId = `${uid}-cast-audio-note`;
 	const HIDE_CONTROLS_MS = 2_500;
 
 	let frame: HTMLDivElement | undefined = $state();
@@ -221,7 +225,18 @@
 		const started = pressed || status === "playing" || status === "paused";
 		const at = status === "ended" ? 0 : started || startMs <= 0 ? (s?.currentMs ?? 0) : startMs;
 		const wants = status === "playing" || (pressed && (status === "ready" || status === "loading"));
-		cast?.send({ type: "cast", at: Math.max(0, at), playing: wants, rate });
+		cast?.send({ type: "cast", at: Math.max(0, at), playing: wants, rate, audio: audioOf(s?.audioId) });
+	}
+
+	/** The player's audio track, as the receiver is told it (null: the file's default, or no track menu). */
+	function audioOf(id: number | undefined) {
+		return audioChoiceOf(s?.audioTracks.find((t) => t.id === id));
+	}
+
+	/** Another audio track: here, and on the receiver while it has playback. */
+	function selectAudio(id: number) {
+		void player?.selectAudio(id);
+		if (remote) cast?.send({ type: "audio", audio: audioOf(id) });
 	}
 
 	/**
@@ -655,14 +670,24 @@
 								</button>
 							{/snippet}
 						</DropdownMenu.Trigger>
-						<DropdownMenu.Content align="end" portalProps={{ to: frame }} class="dark [color-scheme:dark] max-h-72 w-64">
+						<DropdownMenu.Content
+							align="end"
+							portalProps={{ to: frame }}
+							class="dark [color-scheme:dark] max-h-72 w-64"
+							aria-describedby={castUi.audioNote ? audioNoteId : undefined}
+						>
 							<DropdownMenu.Label>Audio</DropdownMenu.Label>
+							{#if castUi.audioNote}
+								<!-- Casting to a TV that plays only the file's default track (its hello): said, not pretended. -->
+								<p id={audioNoteId} class="px-2 pb-1.5 text-xs text-amber-300" data-testid="cast-audio-note">{castUi.audioNote}</p>
+							{/if}
 							<DropdownMenu.RadioGroup
+								aria-describedby={castUi.audioNote ? audioNoteId : undefined}
 								value={String(s.audioId)}
-								onValueChange={(v) => void player?.selectAudio(Number(v))}
+								onValueChange={(v) => selectAudio(Number(v))}
 							>
 								{#each s.audioTracks as track (track.id)}
-									<DropdownMenu.RadioItem value={String(track.id)}>
+									<DropdownMenu.RadioItem value={String(track.id)} disabled={castUi.audioNote !== null}>
 										<span class="min-w-0 flex-1 wrap-anywhere">{track.label}</span>
 										<span class="text-muted-foreground shrink-0 text-xs">{track.detail}</span>
 									</DropdownMenu.RadioItem>

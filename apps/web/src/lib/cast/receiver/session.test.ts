@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { encode } from "../protocol";
+import { encode, PROTOCOL_VERSION } from "../protocol";
 import { FakeChannel, FakeMedia, fakeNetwork, type FakePeerConnection } from "../test-fakes";
 import { createReceiverSession, type ScreenState } from "./session";
 
@@ -35,8 +35,8 @@ describe("receiver session", () => {
 		r.session.onSignal(encode({ t: "offer", rtc: 1, sdp: SDP }), "stranger");
 		await r.run(10);
 		expect(r.net.all).toHaveLength(1); // no answering connection made
-		r.session.onSignal(encode({ t: "hello", v: 1 }), "sender-a");
-		expect(r.sent).toEqual([{ to: "sender-a", text: encode({ t: "hello", v: 1 }) }]);
+		r.session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION }), "sender-a");
+		expect(r.sent).toEqual([{ to: "sender-a", text: encode({ t: "hello", v: PROTOCOL_VERSION, audioTracks: false }) }]);
 		r.session.onSignal(encode({ t: "offer", rtc: 1, sdp: SDP }), "sender-b");
 		await r.run(10);
 		expect(r.net.all).toHaveLength(1);
@@ -49,15 +49,15 @@ describe("receiver session", () => {
 
 	it("drops invalid signals and bad sender ids", async () => {
 		const r = receiver();
-		for (const raw of [undefined, 5, "{", encode({ t: "hello", v: 1 }) + " ".repeat(20_000), JSON.stringify({ t: "hello", v: 1, x: 1 })]) r.session.onSignal(raw, "sender-a");
-		for (const id of [undefined, "", 42, "x".repeat(300)]) r.session.onSignal(encode({ t: "hello", v: 1 }), id);
+		for (const raw of [undefined, 5, "{", encode({ t: "hello", v: PROTOCOL_VERSION }) + " ".repeat(20_000), JSON.stringify({ t: "hello", v: PROTOCOL_VERSION, x: 1 })]) r.session.onSignal(raw, "sender-a");
+		for (const id of [undefined, "", 42, "x".repeat(300)]) r.session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION }), id);
 		expect(r.sent).toEqual([]);
 		r.session.dispose();
 	});
 
 	it("closes a data channel with another label", async () => {
 		const r = receiver();
-		r.session.onSignal(encode({ t: "hello", v: 1 }), "s");
+		r.session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION }), "s");
 		await r.offerer.createOffer();
 		r.session.onSignal(encode({ t: "offer", rtc: 1, sdp: SDP }), "s");
 		await r.run(10);
@@ -78,7 +78,7 @@ describe("receiver session", () => {
 		expect(r.screen.at(-1)).toBe("stopped");
 
 		const s = receiver();
-		s.session.onSignal(encode({ t: "hello", v: 1 }), "a");
+		s.session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION }), "a");
 		s.session.onSignal(encode({ t: "bye" }), "someone-else");
 		expect(s.stopped()).toBe(0);
 		s.session.onSignal(encode({ t: "bye" }), "a");
@@ -87,7 +87,7 @@ describe("receiver session", () => {
 });
 
 /** A receiver with its data channel open to an in-memory sender; `serve` may be held back. */
-async function connected(serve?: Parameters<typeof createReceiverSession>[0]["serve"]) {
+async function connected(serve?: Parameters<typeof createReceiverSession>[0]["serve"], options: { audioTracks?: boolean } = {}) {
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
 	const net = fakeNetwork();
 	const sent: { to: string; text: string }[] = [];
@@ -110,12 +110,13 @@ async function connected(serve?: Parameters<typeof createReceiverSession>[0]["se
 				return { url, stop: () => stopped.push(url) };
 			}),
 		show: () => {},
+		audioTracks: options.audioTracks,
 		stop: () => {},
 	});
 	const offerer = net.create({}) as unknown as FakePeerConnection;
 	const channel = offerer.createDataChannel("bytes");
 	const offer = await offerer.createOffer();
-	session.onSignal(encode({ t: "hello", v: 1 }), "A");
+	session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION }), "A");
 	session.onSignal(encode({ t: "offer", rtc: 1, sdp: offer.sdp }), "A");
 	await vi.advanceTimersByTimeAsync(10);
 	const answer = sent.map((m) => JSON.parse(m.text)).find((m) => m.t === "answer");
@@ -129,7 +130,7 @@ async function connected(serve?: Parameters<typeof createReceiverSession>[0]["se
 	return { session, media, calls, send, texts, statuses, sent, stopped, run: (ms: number) => vi.advanceTimersByTimeAsync(ms) };
 }
 
-const load = (id: number, at = 0, seq = id) => ({ t: "load", id, size: 1_000_000, format: "mp4", at, rate: 1, play: true, seq });
+const load = (id: number, at = 0, seq = id) => ({ t: "load", id, size: 1_000_000, format: "mp4", at, rate: 1, play: true, audio: null, seq });
 
 describe("receiver session: loads and commands", () => {
 	it("reports a media error at once: no support or a decode error before the first frame is `unsupported`, later a decode error is `decode`", async () => {
@@ -214,9 +215,9 @@ describe("receiver session: loads and commands", () => {
 	it("answers and candidates go to the sender that made the offer, even if another said hello since", async () => {
 		const r = receiver();
 		await r.offerer.createOffer();
-		r.session.onSignal(encode({ t: "hello", v: 1 }), "A");
+		r.session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION }), "A");
 		r.session.onSignal(encode({ t: "offer", rtc: 1, sdp: SDP }), "A");
-		r.session.onSignal(encode({ t: "hello", v: 1 }), "B");
+		r.session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION }), "B");
 		await r.run(20);
 		const sentTo = r.sent.map((m) => ({ to: m.to, t: JSON.parse(m.text).t }));
 		expect(sentTo.filter((m) => m.t === "answer" || m.t === "cand").every((m) => m.to === "A")).toBe(true);
@@ -228,7 +229,7 @@ describe("receiver session: loads and commands", () => {
 	it("drops candidates for another attempt (rtc)", async () => {
 		const r = receiver();
 		await r.offerer.createOffer();
-		r.session.onSignal(encode({ t: "hello", v: 1 }), "A");
+		r.session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION }), "A");
 		r.session.onSignal(encode({ t: "offer", rtc: 3, sdp: SDP }), "A");
 		await r.run(10);
 		const answerer = r.net.all[1];
@@ -242,3 +243,110 @@ describe("receiver session: loads and commands", () => {
 		r.session.dispose();
 	});
 });
+
+/** The element has the file's metadata and first frame (what FakeMedia does once it has read a real source). */
+function loadedMedia(media: FakeMedia, tracks: string[] | null = null): void {
+	media.duration = 120;
+	media.readyState = 4;
+	if (tracks) media.audioTracks = tracks.map((language, i) => ({ language, enabled: i === 0 }));
+	media.dispatch("loadedmetadata");
+	media.dispatch("loadeddata");
+}
+
+describe("receiver session: the audio track", () => {
+	it("says in its hello whether it can pick one", async () => {
+		const able = await connected(undefined, { audioTracks: true });
+		expect(able.sent.map((m) => JSON.parse(m.text)).find((m) => m.t === "hello")).toEqual({ t: "hello", v: PROTOCOL_VERSION, audioTracks: true });
+		expect(able.session.audioTracks).toBe(true);
+		able.session.dispose();
+		const unable = await connected();
+		expect(unable.sent.map((m) => JSON.parse(m.text)).find((m) => m.t === "hello")).toEqual({ t: "hello", v: PROTOCOL_VERSION, audioTracks: false });
+		unable.session.dispose();
+	});
+
+	it("answers a sender of protocol 1 with a hello it can read (version only), and tells the viewer to update the page", async () => {
+		const r = receiver();
+		r.session.onSignal(encode({ t: "hello", v: 1 }), "old-page");
+		expect(r.sent).toEqual([{ to: "old-page", text: encode({ t: "hello", v: PROTOCOL_VERSION }) }]);
+		// What an old sender's parser accepts: exactly {t, v}.
+		expect(Object.keys(JSON.parse(r.sent[0].text))).toEqual(["t", "v"]);
+		expect(r.screen.at(-1)).toBe("outdated");
+		// A sender of a newer version: the full hello (it judges), the same line on the TV.
+		r.session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION + 1 }), "new-page");
+		expect(JSON.parse(r.sent[1].text)).toEqual({ t: "hello", v: PROTOCOL_VERSION, audioTracks: false });
+		expect(r.screen.at(-1)).toBe("outdated");
+		// The current version: connecting.
+		r.session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION }), "page");
+		expect(r.screen.at(-1)).toBe("connecting");
+		r.session.dispose();
+	});
+
+	it("enables the track of the load once the tracks are known, and another on `audio` (acked at once)", async () => {
+		const r = await connected(undefined, { audioTracks: true });
+		r.media.audioTracks = [];
+		r.send({ ...load(1), audio: { index: 1, lang: "eng", codec: "aac" } });
+		await r.run(10);
+		loadedMedia(r.media, ["ita", "eng"]);
+		expect(r.media.audioTracks!.map((t) => t.enabled)).toEqual([false, true]);
+		expect(r.session.view()?.audio).toEqual({ count: 2, playing: 1 });
+		r.send({ t: "audio", id: 1, audio: { index: 0, lang: "ita", codec: "ac3" }, seq: 5 });
+		await r.run(10);
+		expect(r.media.audioTracks!.map((t) => t.enabled)).toEqual([true, false]);
+		expect(r.statuses().at(-1)).toMatchObject({ ack: 5 });
+		// Another load's command, or a malformed one: nothing changes.
+		r.send({ t: "audio", id: 2, audio: { index: 1, lang: "eng", codec: "aac" }, seq: 6 });
+		r.send({ t: "audio", id: 1, audio: { index: 1, lang: "English", codec: "aac" }, seq: 7 });
+		await r.run(10);
+		expect(r.media.audioTracks!.map((t) => t.enabled)).toEqual([true, false]);
+		r.session.dispose();
+	});
+
+	it("without the API (Chromium's flag off) the file's default plays, and nothing breaks", async () => {
+		const r = await connected();
+		r.send({ ...load(1), audio: { index: 1, lang: "eng", codec: "aac" } });
+		await r.run(10);
+		loadedMedia(r.media);
+		r.send({ t: "audio", id: 1, audio: { index: 0, lang: "ita", codec: "ac3" }, seq: 5 });
+		await r.run(10);
+		expect(r.session.view()?.audio).toBeNull();
+		expect(r.statuses().at(-1)).toMatchObject({ ack: 5, state: "playing" });
+		r.session.dispose();
+	});
+});
+
+describe("receiver session: the TV's remote (local commands)", () => {
+	it("a pause, a play and a seek made on the TV are applied and reported at once, with the current ack", async () => {
+		const r = await connected();
+		r.send(load(1, 0, 3));
+		await r.run(10);
+		// Not loaded yet: nothing to act on.
+		expect(r.session.local({ t: "toggle" })).toBe(false);
+		loadedMedia(r.media);
+		await r.run(1);
+		const before = r.statuses().length;
+		expect(r.session.local({ t: "toggle" })).toBe(true);
+		await r.run(5);
+		expect(r.media.paused).toBe(true);
+		expect(r.statuses().length).toBe(before + 1);
+		expect(r.statuses().at(-1)).toMatchObject({ state: "paused", ack: 3 });
+		expect(r.session.local({ t: "seek", at: 70_000 })).toBe(true);
+		await r.run(5);
+		expect(r.media.currentTime).toBe(70);
+		expect(r.statuses().at(-1)).toMatchObject({ state: "paused", at: 70_000, ack: 3 });
+		// Past the end: at the end.
+		r.session.local({ t: "seek", at: 500_000 });
+		expect(r.media.currentTime).toBe(120);
+		r.session.local({ t: "seek", at: -5 });
+		expect(r.media.currentTime).toBe(0);
+		r.session.local({ t: "play" });
+		await r.run(5);
+		expect(r.statuses().at(-1)).toMatchObject({ state: "playing" });
+		r.session.local({ t: "pause" });
+		await r.run(5);
+		expect(r.statuses().at(-1)).toMatchObject({ state: "paused" });
+		expect(r.session.view()).toMatchObject({ state: "paused", at: 0, duration: 120_000 });
+		r.session.dispose();
+		expect(r.session.local({ t: "play" })).toBe(false);
+	});
+});
+
