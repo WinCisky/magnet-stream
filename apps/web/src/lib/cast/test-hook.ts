@@ -12,6 +12,11 @@ import { castConfig, deviceLabel, type CastConfig, type DeviceLabel } from "./ma
 export interface CastTestHook {
 	createAdapter(): CastAdapter;
 	config: Partial<CastConfig> | undefined;
+	/**
+	 * The page says "the browser refused sound": the player shows "Turn on sound" as if its player had
+	 * asked (Chromium in the e2e never refuses it), to check it beside the Cast line. Read on every render.
+	 */
+	soundPill(): boolean;
 }
 
 /** What the page's factory gets: the machine's label maker (the fake's device names must be real labels). */
@@ -21,7 +26,7 @@ export interface CastTestTools {
 
 export function castTestHook(): CastTestHook | null {
 	if (import.meta.env.PUBLIC_CAST_TEST_HOOK !== "1") return null;
-	const page = globalThis as { __mwCastTestAdapter?: unknown; __mwCastTestConfig?: unknown };
+	const page = globalThis as { __mwCastTestAdapter?: unknown; __mwCastTestConfig?: unknown; __mwCastTestSoundPill?: unknown };
 	const make = page.__mwCastTestAdapter;
 	if (typeof make !== "function") return null;
 	const raw = page.__mwCastTestConfig;
@@ -29,6 +34,7 @@ export function castTestHook(): CastTestHook | null {
 	return {
 		createAdapter: () => make(tools) as CastAdapter,
 		// Clamped as any configuration is (1 ms … 1 h).
+		soundPill: () => page.__mwCastTestSoundPill === true,
 		config: typeof raw === "object" && raw !== null ? castConfig(raw as Partial<CastConfig>) : undefined,
 	};
 }

@@ -257,6 +257,8 @@ export class VideoPlayer implements MediaPlayer {
 	private readonly holds = new AbortController();
 	/** Where a seek in progress goes (null: none): later seeks wait for it, and the clock shows it. */
 	private seekTarget: number | null = null;
+	/** A seek after the first play, until it (and the seeks queued behind it) ran: play() waits for it. */
+	private seeking: Promise<void> | null = null;
 	/** Lets a held read go at once (a seek: the position it waited at no longer matters). */
 	private releaseHold: (() => void) | null = null;
 	/** The playback rate asked for (libmedia reads it through `playRate`, see `unclampRate`). */
@@ -310,6 +312,14 @@ export class VideoPlayer implements MediaPlayer {
 		if (!this.startHeld && !(await this.holdStart())) return;
 		// Paused while the start was held, or a later play() took over.
 		if (this.destroyed || !this.wantPlay || call !== this.playCalls) return;
+		// libmedia's play() takes a player loaded or paused, and throws ("player
+		// status is not loaded, please call load method first") while it seeks
+		// or while its first play is under way: wait for both. A seek and a
+		// play at once (casting hands playback back so) then run in that order.
+		while (this.launched && (this.launching || this.seeking)) {
+			await (this.launching ?? this.seeking);
+			if (this.destroyed || !this.wantPlay || call !== this.playCalls) return;
+		}
 		const player = this.player!;
 		let resume = 0;
 		let launched: (() => void) | null = null;
@@ -402,6 +412,8 @@ export class VideoPlayer implements MediaPlayer {
 		}
 		this.seekTarget = target;
 		const startedAt = performance.now();
+		let settled: () => void = () => {};
+		this.seeking = new Promise((resolve) => (settled = resolve));
 		try {
 			// The first play is getting its frames out: seek once it has.
 			if (this.launching) await this.launching;
@@ -418,6 +430,8 @@ export class VideoPlayer implements MediaPlayer {
 			this.fail("play", e);
 		} finally {
 			this.seekTarget = null;
+			this.seeking = null;
+			settled();
 		}
 	}
 

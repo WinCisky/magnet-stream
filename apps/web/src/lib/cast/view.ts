@@ -18,6 +18,9 @@
 //   items disabled: the TV plays the file's default track whatever is
 //   picked here.
 //
+// - Mute and the volume slider while casting (`remote`): shown, aria-disabled,
+//   with the tooltip VOLUME_NOTE; the `m` key does nothing (the player).
+//
 // The device's name comes from the machine's opaque label (`deviceName`),
 // for display only: it is never logged nor put in diagnostics.
 
@@ -62,6 +65,8 @@ export interface CastView {
 /** The audio menu's note while casting to a receiver that plays only the file's default track. */
 export const AUDIO_NOTE = "Audio language is set by the file on the TV";
 
+/** The tooltip on the page's mute and volume while casting (they stay, off: the TV has its own volume, design §6.3). */
+export const VOLUME_NOTE = "Volume is set on the TV";
 
 /** Why a cast ended, as the one status line says it (local playback has taken over). */
 export function castErrorText(code: CastErrorCode, device: string | null): string {

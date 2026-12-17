@@ -23,9 +23,15 @@
 //      current ack) moves the page's play button and time; the load names
 //      no audio track for a file without a track menu; "Stop
 //      casting": local playback resumes at the receiver's position, focus on
-//      the play control;
+//      the play control; while casting, mute and the volume slider stay, in
+//      place and the same size, aria-disabled with the tooltip "Volume is
+//      set on the TV" (a click, `m` and the slider's keys do nothing), at
+//      1280 and 375 px;
 //   3. connect timeout, 4. load failure: one status line for 5 s, playing
-//      here from where the cast started;
+//      here from where the cast started; with the browser refusing sound
+//      (the test hook), "Turn on sound" alone sits at the line's place, and
+//      under the line (1280 px; 375 px with a 64-character device name)
+//      with no overlap, both centred;
 //   5. receiver lost then rejoined (reloaded at its position), then lost for
 //      good: local playback resumes at the receiver's last position;
 //      then "Cancel" in the connecting menu, the device picker closed, the
@@ -51,6 +57,7 @@ import { join } from "node:path";
 import { chromium, type Locator, type Page } from "playwright-core";
 import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { freePort, startPeersStub } from "@magnet-stream/harness";
+import { fakeCast, installFakeCast, type Call } from "./cast-fake.ts";
 import { mp4ToMkv } from "./mkv-from-mp4.ts";
 import { spreadSamples } from "./mp4-spread.ts";
 import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
@@ -78,84 +85,6 @@ let dev: SiteGateway | undefined;
 let site: Server | undefined;
 let siteDir: string | undefined;
 let failed = false;
-
-type Call = { type: string } & Record<string, unknown>;
-
-/**
- * In the page, before the site's scripts: the fake adapter (the machine's
- * adapter events, driven by the test) and the machine's timeouts.
- */
-function installFakeCast(config: Record<string, number>): void {
-	type Listener = (event: unknown) => void;
-	type Source = { size(): Promise<number>; read(offset: number, into: Uint8Array): Promise<number> };
-	const w = globalThis as unknown as Record<string, unknown>;
-	const fake = {
-		calls: [] as Record<string, unknown>[],
-		loads: [] as { size: number; head: number[] }[],
-		created: 0,
-		cast: 0,
-		listeners: new Set<Listener>(),
-		tools: null as null | { deviceLabel(name: unknown): unknown },
-		emit(event: unknown) {
-			for (const l of [...fake.listeners]) l(event);
-		},
-		/** An event of the current cast; `device` given as a name becomes the machine's label. */
-		session(type: string, extra: Record<string, unknown> = {}) {
-			const event: Record<string, unknown> = { type, cast: fake.cast, ...extra };
-			if (typeof extra.device === "string") event.device = fake.tools?.deviceLabel(extra.device) ?? null;
-			fake.emit(event);
-		},
-	};
-	w.__mwCastTestConfig = config;
-	w.__mwCastTestAdapter = (tools: { deviceLabel(name: unknown): unknown }) => {
-		fake.created++;
-		fake.tools = tools;
-		const record = (type: string, command: unknown) => fake.calls.push({ type, ...(typeof command === "object" && command ? (command as object) : {}) });
-		return {
-			available: false,
-			setCastable: (value: boolean) => fake.calls.push({ type: "setCastable", value }),
-			subscribe(listener: Listener) {
-				fake.listeners.add(listener);
-				return () => fake.listeners.delete(listener);
-			},
-			connect(c: { cast: number }) {
-				fake.cast = c.cast;
-				record("connect", c);
-			},
-			rejoin(c: { cast: number }) {
-				fake.cast = c.cast;
-				record("rejoin", c);
-			},
-			load(c: { at: number; play: boolean; rate: number; seq: number; format: string; audio?: unknown; source: Source }) {
-				record("load", { at: c.at, play: c.play, rate: c.rate, seq: c.seq, format: c.format, audio: c.audio === undefined ? "absent" : c.audio });
-				// The receiver would read the page's bytes: their size and first bytes.
-				void c.source.size().then(async (size) => {
-					const head = new Uint8Array(4);
-					await c.source.read(0, head);
-					fake.loads.push({ size, head: [...head] });
-				});
-			},
-			play: (c: unknown) => record("play", c),
-			pause: (c: unknown) => record("pause", c),
-			seek: (c: unknown) => record("seek", c),
-			setRate: (c: unknown) => record("setRate", c),
-			setAudio: (c: unknown) => record("setAudio", c),
-			disconnect(c: { cast?: number } = {}) {
-				record("disconnect", c);
-				const cast = c.cast ?? fake.cast;
-				// As the real adapter: one `sessionEnded`, never from inside the call.
-				queueMicrotask(() => fake.emit({ type: "sessionEnded", cast }));
-			},
-			dispose() {
-				record("dispose", {});
-				fake.listeners.clear();
-			},
-		};
-	};
-	w.__mwCastFake = fake;
-}
-
-type FakeView = { calls: Call[]; loads: { size: number; head: number[] }[]; created: number; cast: number };
 
 async function main(): Promise<void> {
 	const webm = mp4ToMkv(new Uint8Array(readFileSync(FIXTURE)), 16 * 1024, { docType: "webm" });
@@ -196,13 +125,7 @@ async function main(): Promise<void> {
 		const castMenu = region.getByRole("button", { name: /: cast menu$/ });
 		const line = page.getByTestId("cast-line");
 		const castFrame = page.getByTestId("cast-frame");
-		const fake = {
-			view: () => page.evaluate(() => (globalThis as unknown as { __mwCastFake: FakeView }).__mwCastFake as FakeView).then((f) => ({ calls: f.calls, loads: f.loads, created: f.created, cast: f.cast })),
-			calls: async (type: string) => (await fake.view()).calls.filter((c) => c.type === type),
-			emit: (event: Record<string, unknown>) => page.evaluate((e) => (globalThis as unknown as { __mwCastFake: { emit(e: unknown): void } }).__mwCastFake.emit(e), event),
-			session: (type: string, extra: Record<string, unknown> = {}) =>
-				page.evaluate(([t, x]) => (globalThis as unknown as { __mwCastFake: { session(t: string, x: unknown): void } }).__mwCastFake.session(t as string, x), [type, extra] as const),
-		};
+		const fake = fakeCast(page);
 		const castState = async () => (await region.getAttribute("data-cast")) ?? "";
 		const localMs = async () => Number((await region.getAttribute("data-current-ms")) ?? -1);
 		const waitState = (name: string, ms = 10_000) => waitUntil(async () => (await castState()) === name, ms, async () => `the cast machine never reached ${name} (at ${await castState()})`);
@@ -240,6 +163,31 @@ async function main(): Promise<void> {
 			}
 			await page.setViewportSize(DEFAULT_VIEWPORT);
 			await page.waitForTimeout(300);
+		};
+		/** The browser "refused sound" (the test build's hook): the player's "Turn on sound" shows while it plays here. */
+		const soundPill = (on: boolean) => page.evaluate((v) => ((globalThis as unknown as { __mwCastTestSoundPill?: boolean }).__mwCastTestSoundPill = v), on);
+		const sound = region.getByRole("button", { name: "Turn on sound" });
+		/** The frame's top slot (design §6.3): "Turn on sound" alone sits where the line would; with a line, one under the other, centred, no overlap. */
+		const topSlot = async (where: string, withLine: boolean, shot?: string) => {
+			await sound.waitFor({ timeout: 4_000 });
+			const frameBox = await region.boundingBox();
+			const soundBox = await sound.boundingBox();
+			const lineBox = withLine ? await line.boundingBox() : null;
+			const vp = page.viewportSize();
+			check(!!frameBox && !!soundBox && (!withLine || !!lineBox), `${where}: a pill is missing (frame ${JSON.stringify(frameBox)}, sound ${JSON.stringify(soundBox)}, line ${JSON.stringify(lineBox)})`);
+			if (!frameBox || !soundBox) return;
+			const centred = (b: { x: number; width: number }) => Math.abs(b.x + b.width / 2 - (frameBox.x + frameBox.width / 2)) <= 2;
+			const inside = (b: { x: number; width: number; y: number }) => b.x >= frameBox.x - 0.5 && b.x + b.width <= frameBox.x + frameBox.width + 0.5 && b.y >= frameBox.y - 0.5;
+			check(centred(soundBox) && inside(soundBox), `${where}: "Turn on sound" ${JSON.stringify(soundBox)} isn't centred inside the frame ${JSON.stringify(frameBox)}`);
+			if (!withLine) {
+				check(Math.abs(soundBox.y - frameBox.y - 12) <= 2, `${where}: "Turn on sound" alone sits ${soundBox.y - frameBox.y}px from the top, the line's place is 12px`);
+			} else if (lineBox) {
+				check(centred(lineBox) && inside(lineBox), `${where}: the line ${JSON.stringify(lineBox)} isn't centred inside the frame ${JSON.stringify(frameBox)}`);
+				const apart = lineBox.x + lineBox.width <= soundBox.x || soundBox.x + soundBox.width <= lineBox.x || lineBox.y + lineBox.height <= soundBox.y || soundBox.y + soundBox.height <= lineBox.y;
+				check(apart, `${where} (${vp?.width}x${vp?.height}): the line ${JSON.stringify(lineBox)} and "Turn on sound" ${JSON.stringify(soundBox)} overlap`);
+				check(lineBox.y < soundBox.y, `${where}: the cast line isn't first (line y ${lineBox.y}, sound y ${soundBox.y})`);
+			}
+			if (SHOTS && shot) await page.screenshot({ path: join(SHOTS, `${shot}-${vp?.width}.png`) });
 		};
 		/** The page's player stays where it is (after its last clock report, a moment after the pause). */
 		const localStill = async () => {
@@ -308,6 +256,21 @@ async function main(): Promise<void> {
 		// 2. Success.
 		const percentAtCast = await percent(page);
 		const atCast = await localMs();
+		// Mute and the volume slider: where they sit before casting (they must not move while casting).
+		const mute = region.getByTestId("mute");
+		const volume = region.getByTestId("volume");
+		await region.hover();
+		type Box = { x: number; y: number; width: number; height: number };
+		/** Where a control sits in the frame (the page may scroll between the two measures). */
+		const inFrame = async (el: Locator): Promise<Box | null> => {
+			const [b, f] = [await el.boundingBox(), await region.boundingBox()];
+			return b && f ? { x: b.x - f.x, y: b.y - f.y, width: b.width, height: b.height } : null;
+		};
+		const muteBefore = await inFrame(mute);
+		const volumeBefore = await inFrame(volume);
+		const bar = region.locator("div.bg-gradient-to-t");
+		const barBefore = await inFrame(bar);
+		check((await mute.getAttribute("aria-disabled")) === null && (await volume.getAttribute("aria-disabled")) === null, "mute or the volume is disabled while not casting");
 		await clickCast();
 		check((await fake.calls("connect")).length === 1 && (await fake.view()).cast === 1, "the click didn't ask the adapter for a session (cast 1)");
 		await waitState("connecting");
@@ -342,6 +305,40 @@ async function main(): Promise<void> {
 		check((await page.getByTestId("cast-detail").innerText()).trim() === "", "the frame has a detail while playing");
 		check(/^0:08 \/ 0:40$/.test((await region.locator("span.tabular-nums").first().innerText()).trim()), `the time shows ${await region.locator("span.tabular-nums").first().innerText()}`);
 		await shoot(page, "cast-playing");
+		// Casting: mute and the volume stay, in place and the same size, but are off, with a tooltip (design §6.3).
+		await region.hover();
+		check((await mute.getAttribute("aria-disabled")) === "true" && (await volume.getAttribute("aria-disabled")) === "true", "mute or the volume isn't aria-disabled while casting");
+		const sameBox = (a: Box | null, b: Box | null) => !!a && !!b && ["x", "y", "width", "height"].every((k) => Math.abs(a[k as "x"] - b[k as "x"]) <= 0.5);
+		const [muteNow, volumeNow, barNow] = [await inFrame(mute), await inFrame(volume), await inFrame(bar)];
+		check(sameBox(muteBefore, muteNow) && sameBox(volumeBefore, volumeNow), `the controls moved while casting: mute ${JSON.stringify(muteBefore)} → ${JSON.stringify(muteNow)}, volume ${JSON.stringify(volumeBefore)} → ${JSON.stringify(volumeNow)}`);
+		check(sameBox(barBefore, barNow), `the control bar changed while casting: ${JSON.stringify(barBefore)} → ${JSON.stringify(barNow)}`);
+		const muteName = await mute.getAttribute("aria-label");
+		const volumeValue = await volume.inputValue();
+		await mute.click({ force: true });
+		await page.getByRole("tooltip").filter({ hasText: "Volume is set on the TV" }).first().waitFor({ timeout: 3_000 });
+		check((await mute.getAttribute("aria-label")) === muteName, "a click on mute changed the page's mute while casting");
+		await page.mouse.move(0, 0);
+		await page.keyboard.press("m");
+		await volume.focus();
+		await page.keyboard.press("ArrowLeft");
+		await page.keyboard.press("Home");
+		check((await volume.inputValue()) === volumeValue && (await mute.getAttribute("aria-label")) === muteName, `the volume or mute moved while casting (${volumeValue} → ${await volume.inputValue()}, ${muteName} → ${await mute.getAttribute("aria-label")})`);
+		await volume.hover();
+		await page.getByRole("tooltip").filter({ hasText: "Volume is set on the TV" }).first().waitFor({ timeout: 3_000 });
+		if (SHOTS) await page.screenshot({ path: join(SHOTS, "cast-volume-off-1280.png") });
+		await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { blur(): void } } }).document.activeElement.blur());
+		await page.mouse.move(0, 0);
+		// The same at 375×667: the slider is left out of the bar there; mute stays, off, its tooltip on a tap.
+		await page.setViewportSize({ width: 375, height: 667 });
+		await page.waitForTimeout(300);
+		await region.hover();
+		check((await mute.getAttribute("aria-disabled")) === "true" && (await volume.isHidden()), "at 375px: mute isn't off, or the slider shows");
+		await mute.click({ force: true });
+		await page.getByRole("tooltip").filter({ hasText: "Volume is set on the TV" }).first().waitFor({ timeout: 3_000 });
+		if (SHOTS) await page.screenshot({ path: join(SHOTS, "cast-volume-off-375.png") });
+		await page.setViewportSize(DEFAULT_VIEWPORT);
+		await page.mouse.move(0, 0);
+		await page.waitForTimeout(300);
 		// The controls drive the receiver: pause, +10 s, Shift+> (1.25×), a click on the picture (play).
 		await region.locator('button.control[aria-label="Pause"]').click();
 		await page.keyboard.press("ArrowRight");
@@ -393,6 +390,9 @@ async function main(): Promise<void> {
 		// 3. Connect timeout: playing here again from where the cast started.
 		await region.hover();
 		await castButton.waitFor({ timeout: 5_000 });
+		// The browser refuses sound here from now until step 5: "Turn on sound" alone, where the cast line will be.
+		await soundPill(true);
+		await topSlot("sound pill alone", false, "cast-sound-alone");
 		let at = await localMs();
 		await clickCast();
 		await waitState("connecting");
@@ -401,20 +401,27 @@ async function main(): Promise<void> {
 		check((await fake.calls("disconnect")).length === 2, "the connect timeout didn't give the session up");
 		check(Math.abs((await localMs()) - at) <= 2_500, `after the connect timeout the page's player is at ${await localMs()} ms, the cast started at ${at} ms`);
 		check(await localPlays(), "the page's player isn't playing after the connect timeout");
+		await topSlot("connect timeout line + sound", true, "cast-pills");
 		await timedOut();
 
-		// 4. Load failure.
+		// 4. Load failure, at 375×667 with a 64-character device name: the line (cut) and "Turn on sound" stack, no overlap.
+		await page.setViewportSize({ width: 375, height: 667 });
+		await page.waitForTimeout(300);
 		at = await localMs();
 		await clickCast();
 		await waitState("connecting");
-		await fake.session("sessionStarting", { device: DEVICE });
-		await fake.session("sessionStarted", { device: DEVICE });
+		await fake.session("sessionStarting", { device: LONG_DEVICE });
+		await fake.session("sessionStarted", { device: LONG_DEVICE });
 		await waitState("loading");
 		await fake.session("loadFailed", { reason: "error" });
-		const loadFailed = await errorLine(`${DEVICE} couldn't play this video: playing here`);
+		const loadFailed = await errorLine(`${LONG_DEVICE} couldn't play this video: playing here`);
 		check(Math.abs((await localMs()) - at) <= 2_500, `after the load failure the page's player is at ${await localMs()} ms, the cast started at ${at} ms`);
+		await topSlot("load failure, long device name", true, "cast-pills-long");
 		check(await localPlays(), "the page's player isn't playing after the load failure");
 		await loadFailed();
+		await soundPill(false);
+		await page.setViewportSize(DEFAULT_VIEWPORT);
+		await page.waitForTimeout(300);
 
 		// 5. Receiver lost, rejoined (the media reloaded at its position), then lost for good.
 		await clickCast();

@@ -8,7 +8,8 @@
 	- one status line at the top of the frame: "Connecting to <device>…"
 	  (spinner) while connecting, then for 5 s why a cast ended, ending in
 	  "playing here" (no modal). It is the player's in-frame pill
-	  (FramePill, as "Loading…"), in a live region.
+	  (FramePill, as "Loading…"), in a live region, in the frame's top slot
+	  with what the player adds under it ("Turn on sound": `children`).
 	Neither takes clicks: a click on the picture still plays or pauses (the
 	receiver, while casting).
 -->
@@ -16,9 +17,10 @@
 	import CastIcon from "@lucide/svelte/icons/cast";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import FramePill from "$lib/components/frame-pill.svelte";
+	import type { Snippet } from "svelte";
 	import type { CastView } from "./view";
 
-	let { view }: { view: CastView } = $props();
+	let { view, children }: { view: CastView; children?: Snippet } = $props();
 </script>
 
 {#if view.frame}
@@ -37,17 +39,25 @@
 	</div>
 {/if}
 
-<!-- Always there, so a new line is announced. -->
-<div class="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3" role="status" aria-live="polite">
-	{#if view.line}
-		<FramePill
-			icon={view.line.kind === "progress" ? "spinner" : view.line.kind === "error" ? "alert" : null}
-			data-testid="cast-line"
-			data-kind={view.line.kind}
-			title={view.line.text + (view.line.tail ?? "")}
-		>
-			<!-- A long device name is cut, never what follows it ("playing here"). -->
-			<span class="flex min-w-0"><span class="truncate">{view.line.text}</span>{#if view.line.tail}<span class="shrink-0 whitespace-pre">{view.line.tail}</span>{/if}</span>
-		</FramePill>
-	{/if}
+<!--
+	The frame's one top slot (design §6.3): the cast line first, then what
+	the player adds after it ("Turn on sound", `children`), stacked and
+	centred so two pills never overlap, at 375 px or any width.
+-->
+<div class="pointer-events-none absolute inset-x-0 top-3 flex flex-col items-center gap-2 px-3" data-testid="frame-top">
+	<!-- Always there, so a new line is announced. Empty, it takes no gap. -->
+	<div class="-mb-2 flex max-w-full justify-center has-[p]:mb-0" role="status" aria-live="polite">
+		{#if view.line}
+			<FramePill
+				icon={view.line.kind === "progress" ? "spinner" : view.line.kind === "error" ? "alert" : null}
+				data-testid="cast-line"
+				data-kind={view.line.kind}
+				title={view.line.text + (view.line.tail ?? "")}
+			>
+				<!-- A long device name is cut, never what follows it ("playing here"). -->
+				<span class="flex min-w-0"><span class="truncate">{view.line.text}</span>{#if view.line.tail}<span class="shrink-0 whitespace-pre">{view.line.tail}</span>{/if}</span>
+			</FramePill>
+		{/if}
+	</div>
+	{@render children?.()}
 </div>

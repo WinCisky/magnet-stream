@@ -57,6 +57,7 @@ npm run e2e:interop -w tools/e2e   # uTP interop: libtorrent + Transmission (Doc
 npm run e2e:torrent-file -w tools/e2e   # .torrent files: dropped file, top-level url-list web seed, no metadata request, reload (Chromium)
 npm run e2e:webrtc -w tools/e2e    # WebRTC peers: test WebSocket tracker + a WebTorrent peer page, no gateway (Chromium)
 npm run e2e:library -w tools/e2e   # Library page: tabs Saved | History, search, Incognito, Complete only, back/forward (Chromium; LIBRARY_SCREENSHOTS=<dir> saves both viewports, light and dark)
+npm run e2e:cast:libmedia -w tools/e2e   # casting from libmedia (MKV): 5 player states × 6 cast endings, the page's player resumes and never fails (Chromium, fake Cast adapter)
 node scripts/env-docs.mjs          # every env var read by the code documented (docs/operations.md › Environment variables); lists what is missing
 PUBLIC_DEFAULT_GATEWAY=vps npm run e2e     # the browser sessions with the VPS as primary gateway (docs/operations.md › Default data path)
 ```

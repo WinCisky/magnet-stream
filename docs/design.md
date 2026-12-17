@@ -316,6 +316,7 @@ ordered left to right:
     in red with the error in the tooltip.
   - When the video can't be played, the error overlay keeps the Download
     control under its message (same states and tooltip).
+- **Mute + volume:** while casting they are disabled, not hidden: §6.3.
 - **Cast:** see §6.3.
 
 ### 6.1 Settings menu (⚙)
@@ -388,12 +389,19 @@ machine to what shows; `cast-button.svelte`, `cast-overlay.svelte`):
 - When the cast button goes (Stop, Cancel, a failure) while it had focus,
   focus goes to the play control.
 
-**Proposed in U4-05, pending human confirmation:**
+**Confirmed (2026-12-16, human; first proposed in U4-05):**
 
 - **Where the status line sits:** the player's in-frame pill (`FramePill`,
   the same as "Loading…": `rounded-full bg-black/60`, white 80 %, `text-xs`,
   `text-sm` from `sm`, spinner or alert icon), centred at the top of the
   frame, in a polite live region.
+- **One top slot for in-frame pills.** The cast line and the in-frame
+  "Turn on sound" never overlap, at 375 px or any width: both sit in one
+  container at the top centre of the frame (`flex-col items-center gap-2`),
+  the cast line first, then "Turn on sound", each the shared `FramePill`
+  ("Turn on sound" is its light button variant: white 90 % with black
+  text, so it reads as something to press). "Turn on sound" alone sits
+  where the cast line would (it moved from the top left).
 - **The button while a cast ends:** hidden during the 5 s error line and
   while the session closes (`disconnecting`), rather than shown disabled.
   A file the receiver refused gets no button again.
@@ -401,8 +409,12 @@ machine to what shows; `cast-button.svelte`, `cast-overlay.svelte`):
   sender): a plain line without the alert icon, "Casting ended: playing
   here", rather than no line (docs/decisions/cast.md R5 expects "no error
   line"). Diagnostics count it apart from failures.
-- **Volume and mute while casting** stay the page's own (the paused
-  player's); the receiver protocol has no volume.
+- **Volume and mute while casting:** the receiver protocol has no volume,
+  so both controls stay in the bar (the layout doesn't shift) but are
+  disabled: `aria-disabled` (not `disabled`, as the Download control), with
+  the tooltip "Volume is set on the TV" (a tap shows it too). The `m` key
+  is ignored while casting (there is no volume shortcut). The page's own
+  volume is untouched and applies again when playback comes back.
 - **The audio language while casting:** the audio menu sends the pick to
   the TV. When the TV can't pick a track (its browser lacks
   `audioTracks`; the receiver says so), the menu keeps its list but
@@ -420,9 +432,8 @@ machine to what shows; `cast-button.svelte`, `cast-overlay.svelte`):
   whether the TV can pick the audio track ("audioTracks: yes/no"), for
   whoever tests on the device. A sender page of another protocol version
   gets "Update the page and cast again" on the TV. No names anywhere.
-- **The top-centre line next to "Turn on sound"** (top left): after a
-  failure whose local restart was refused sound, both show at once and may
-  crowd each other at 375 px.
+- **Touch targets:** 44 px for every player control stays an item of the
+  U5 audit (§8, item 11), not done in U4.
 
 ## 7. States, accessibility, motion
 

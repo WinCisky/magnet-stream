@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import { deviceLabel, initialState, step, type CastErrorCode, type CastEvent, type CastState, type StateName } from "./machine";
-import { AUDIO_NOTE, castErrorText, castView } from "./view";
+import { AUDIO_NOTE, VOLUME_NOTE, castErrorText, castView } from "./view";
 
 const NAME = "Living Room TV";
 
@@ -17,6 +17,22 @@ const start: CastEvent[] = [{ type: "cast", at: 1_000, playing: true, rate: 1 }]
 const picked: CastEvent[] = [...start, { type: "sessionStarting", cast: 1, device }];
 const loading: CastEvent[] = [...picked, { type: "sessionStarted", cast: 1, device }];
 const status = (state: "playing" | "paused" | "buffering" | "ended"): CastEvent => ({ type: "mediaStatus", cast: 1, state, at: 5_000, duration: 60_000, ack: 1 });
+
+describe("castView: volume while casting", () => {
+	it("mute and the volume are the TV's exactly while the controls drive the receiver (`remote`), with one tooltip text", () => {
+		expect(VOLUME_NOTE).toBe("Volume is set on the TV");
+		const states: [string, CastEvent[], boolean][] = [
+			["available", [], false],
+			["connecting", start, true],
+			["loading", loading, true],
+			["playing", [...loading, status("playing")], true],
+			["paused", [...loading, status("playing"), { type: "pause" }], true],
+			["reconnecting", [...loading, status("playing"), { type: "receiverGone", cast: 1 }], true],
+			["failed (playing here)", [...loading, { type: "loadFailed", cast: 1, reason: "error" } as CastEvent], false],
+		];
+		for (const [label, events, remote] of states) expect(castView(run(events)).remote, label).toBe(remote);
+	});
+});
 
 describe("castView", () => {
 	it("no device, or a file that can't be cast: no button, nothing in the frame", () => {

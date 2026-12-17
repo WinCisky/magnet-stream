@@ -144,6 +144,19 @@ stops changing (quick skips add up). Seeks also wait for the first
 `play()` to be under way. A read held by the resume hold is let go at
 once. From `ended`, libmedia's own seek replays from the target.
 
+**`play()` waits for seeks.** libmedia 1.3.1's `play()` takes a player
+that is loaded (never played) or paused; in any other status (seeking,
+or a first play still getting its frames out) it throws "player status
+is not loaded, please call load method first", which was the error
+screen. So once libmedia played, `play()` waits for the first play
+(`launching`) and for the seek under way with the seeks queued behind it
+(`seeking`) before it calls libmedia; then it checks again that it is
+still wanted. A seek and a play made at once (the page taking playback
+back from a cast, or Play pressed while a seek waits for its data) run
+in that order. `pause()` and `seek()` take any status (a pause during a
+seek leaves libmedia paused when the seek ends). `player.test.ts` drives
+the wrapper against a fake AVPlayer that keeps these rules.
+
 ### Waiting, stalls and the resume hold
 
 libmedia reads ahead of what it shows, so a waiting read doesn't mean the
@@ -407,6 +420,24 @@ the native player reloads (above).
   own position reports are not passed on meanwhile. If the page's player
   fails while casting, its error screen waits: the controls stay and keep
   driving the receiver; the error shows once playback comes back.
+- **The frame's top slot** (design §6.3). `cast-overlay.svelte` owns one
+  container at the top centre of the frame (`flex-col items-center gap-2`,
+  `data-testid="frame-top"`): the cast line first (a polite live region, no
+  gap while empty), then what the player passes as the overlay's children:
+  "Turn on sound" (the browser refused sound and the page's player plays,
+  not while casting). Both are the shared `FramePill`
+  (`components/frame-pill.svelte`; with `onclick` it is the light button
+  variant), so a failed cast whose local restart is refused sound shows
+  both stacked, never overlapping, at 375 px or any width.
+- **Volume while casting.** While `isRemote` the mute button and the volume
+  slider stay in the bar (no layout shift) but are `aria-disabled` (a
+  click, a drag and the slider's keys do nothing; the slider goes back to
+  the page's value) with the tooltip "Volume is set on the TV"
+  (`VOLUME_NOTE`, as the Download control's tooltip: a tap shows it
+  too, closed when the controls hide or the cast ends). The `m` key is
+  ignored (there is no other volume shortcut). The receiver protocol has
+  no volume; the page's own volume and mute are untouched and apply again
+  when playback comes back.
 - **The TV's remote.** A pause, play or seek made on the receiver (its
   remote, `receiver/remote.ts`) is reported at once in a status that
   carries the receiver's current `ack`: the machine follows it (play
@@ -418,8 +449,13 @@ the native player reloads (above).
   play control.
 - **`resumeLocal { at, play, file }`**: with `file: "current"`, the player
   seeks to `at` (before its first play, `resumeAt`: where it will start)
-  and plays if `play`. With `"previous"` nothing is applied: `at` and
-  `play` are another file's.
+  and plays if `play`: `seek` and `play` are called at once, and the
+  player runs them in that order (libmedia: `play()` waits for seeks,
+  above). From `ended` a seek replays (both players), so with `play`
+  false the player is paused once the seek is done. Before the first
+  play, the next cast starts from where the last one left the player
+  (its clock), not from the remembered position. With `"previous"`
+  nothing is applied: `at` and `play` are another file's.
 - **Diagnostics** (`onCast` → `diagnostics.cast`): casts started, failed
   by error code, fallbacks (local playback back after a failure), ended
   elsewhere (`session_ended`: not a failure, counted apart), stopped,
@@ -430,7 +466,9 @@ the native player reloads (above).
 - **Test hook.** A build with `PUBLIC_CAST_TEST_HOOK=1` (only `e2e:cast`)
   takes the adapter and the machine's timeouts from the page
   (`cast/test-hook.ts`); without it the code is not in the bundle
-  (`check:dist`).
+  (`check:dist`). The hook's `soundPill()` (`window.__mwCastTestSoundPill`)
+  makes the player show "Turn on sound" while it plays here (Chromium
+  never refuses sound in the e2e), to check it beside the cast line.
 
 ## Casting
 
@@ -669,6 +707,8 @@ Bugs found and fixed:
 | 11 | native decode error once playing | fatal, though libmedia could play it | hands over to libmedia from the position |
 | 12 | `ReadCursor` | a read finishing after a seek overwrote the seek's position | seek generation |
 | 13 | libmedia Matroska demuxer | A track compressed with zlib (mkvmerge's default for subtitles) stopped playback: `analyze stream failed, ret: -2` (mobile, while loading) / `demux error, code: -2` (desktop, while playing). Reported on a 1080p x265 10-bit MKV series release | build-time patch: zlib blocks inflated |
+| 14 | libmedia, a cast ending | A cast that ended any way (failure, Stop, the receiver lost) while the page's libmedia player had played left it on the error screen "player status is not loaded, please call load method first": `resumeLocal` seeks then plays, and libmedia's `play()` came while its `seek()` ran (status seeking). Also Play pressed while a seek waited for data, and a second play during the first. Reported on a device | `play()` waits for the first play and the seeks under way |
+| 15 | cast from `ended`, both players | A cast started after the end and handed back paused started playing here: a seek from `ended` replays | paused again after the seek |
 
 Known limitations (not changed):
 
@@ -765,6 +805,20 @@ Known limitations (not changed):
   twice, each after a seek back: 2.7–3.3 s a second); in a fresh recovery
   from a slower peer (the window is reported throughout), ⚙ › Speed › 1.5
   then Shift+> to 3×: libmedia's rate and the picker's window follow.
+- Unit, `player` (`VideoPlayer` over a fake AVPlayer with libmedia's
+  status rules: `play()` throws unless loaded or paused): a seek then a
+  play at once (paused, playing, quick seeks, from the end), a seek from
+  the end then a pause, a second play during the first play's pre-play
+  seek, a pause then a seek and a play while the first play gets its
+  frames out: no error, libmedia's calls in an order it takes.
+- `e2e:cast:libmedia` (`cast-libmedia-session.ts`, the fake adapter of
+  `cast-fake.ts`, shared with `e2e:cast`): an MKV played by libmedia,
+  cast from five states of the page's player (before the first play,
+  playing, right after a seek, paused, after the end), each ended six
+  ways (connect timeout, load failed, load timeout, receiver lost for
+  good, Stop, load failed `unsupported`; reloaded after it): no error
+  screen, the page's player at the kept position, playing exactly when the
+  cast was; before the first play the Play button stays, and plays.
 - `e2e:stream`: MP4 through the worker and the native player — start and
   resume holds, the worker stopped while a seek's range waits (playback
   carries on), 200/206/416/404, download; speed in a fresh recovery from a

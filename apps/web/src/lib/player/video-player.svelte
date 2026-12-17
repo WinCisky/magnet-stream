@@ -20,7 +20,9 @@
 	import CircleAlertIcon from "@lucide/svelte/icons/circle-alert";
 	import SettingsIcon from "@lucide/svelte/icons/settings";
 	import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
+	import { mergeProps } from "bits-ui";
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
+	import * as Tooltip from "$lib/components/ui/tooltip/index.js";
 	import DownloadButton, { type PlayerDownload } from "$lib/components/download-button.svelte";
 	import PlaybackSpeed from "$lib/components/playback-speed.svelte";
 	import FramePill from "$lib/components/frame-pill.svelte";
@@ -33,7 +35,7 @@
 	import { initialState, type CastState } from "$lib/cast/machine";
 	import { normalizeAppId } from "$lib/cast/sdk";
 	import { castTestHook } from "$lib/cast/test-hook";
-	import { castView } from "$lib/cast/view";
+	import { castView, VOLUME_NOTE } from "$lib/cast/view";
 	import { VideoPlayer, type MediaPlayer, type PlayerEvent, type PlayerState } from "./player";
 	import { NativePlayer, nativeCandidate } from "./native";
 	import { extensionOf, nativePlayable, type MediaCodecs } from "./codecs";
@@ -142,6 +144,15 @@
 	const busy = $derived(
 		!remote && ((pressed && !s) || (s?.status === "loading" && pressed) || (playing && s?.waiting) || (pressed && s?.status === "ready")),
 	);
+	/** The browser refused sound (or, in the cast e2e's build, the page says so): "Turn on sound" in the frame's top slot. */
+	const testSound = castTestHook()?.soundPill;
+	const askSound = $derived(((s?.needsGesture ?? false) || (testSound?.() ?? false)) && playing && !remote);
+	/** Casting: the TV's own volume rules; mute and the slider stay (no layout shift) but are off (design §6.3). */
+	let volumeTip: "mute" | "slider" | null = $state(null);
+	$effect(() => {
+		// Controls gone, or the cast over: the tooltip mustn't stay over the picture.
+		if (!remote || !showControls) volumeTip = null;
+	});
 	const showControls = $derived(remote || !playing || active || overControls || menuOpen || dragging !== null);
 
 	onMount(() => {
@@ -215,7 +226,15 @@
 		const at = Math.max(0, command.at);
 		// Before the first play (or the header): where it will start.
 		if (!status || status === "loading" || (!pressed && status === "ready")) player.resumeAt(at);
-		if (status && status !== "loading") void player.seek(at);
+		// The seek and the play run in that order in the player (libmedia takes no play while it seeks).
+		if (status && status !== "loading") {
+			const seeking = player.seek(at);
+			// A seek from the end replays from there: paused here, it stays paused.
+			if (status === "ended" && !command.play) {
+				const from = player;
+				void seeking.then(() => (player === from ? from.pause() : undefined));
+			}
+		}
 		if (command.play) play();
 	}
 
@@ -223,7 +242,8 @@
 	function startCast(): void {
 		const status = s?.status;
 		const started = pressed || status === "playing" || status === "paused";
-		const at = status === "ended" ? 0 : started || startMs <= 0 ? (s?.currentMs ?? 0) : startMs;
+		// Before the first play the player's clock shows where it will start (the remembered position, or where a cast left it).
+		const at = status === "ended" ? 0 : started || startMs <= 0 || (s?.currentMs ?? 0) > 0 ? (s?.currentMs ?? 0) : startMs;
 		const wants = status === "playing" || (pressed && (status === "ready" || status === "loading"));
 		cast?.send({ type: "cast", at: Math.max(0, at), playing: wants, rate, audio: audioOf(s?.audioId) });
 	}
@@ -449,7 +469,8 @@
 				toggleFullscreen();
 				break;
 			case "m":
-				player?.setMuted(!s.muted);
+				// Volume is the TV's while casting: the key does nothing (design §6.3).
+				if (!remote) player?.setMuted(!s.muted);
 				break;
 			case "c":
 				player?.toggleSubtitles();
@@ -501,7 +522,15 @@
 	></button>
 
 	<!-- Casting: the dark frame while the receiver plays, and the one status line (design §6.3). -->
-	<CastOverlay view={castUi} />
+	<CastOverlay view={castUi}>
+		<!-- Under the cast line, in the same slot: the two never overlap (a failed cast whose local restart was refused sound shows both). -->
+		{#if askSound}
+			<FramePill onclick={() => void player?.resumeSound()}>
+				<VolumeXIcon class="size-4 shrink-0" />
+				Turn on sound
+			</FramePill>
+		{/if}
+	</CastOverlay>
 
 	{#if remote}
 		<!-- The receiver has playback: nothing of the page's player shows over the frame. -->
@@ -545,17 +574,6 @@
 				Reading the video's header…
 			</p>
 		{/if}
-	{/if}
-
-	{#if s?.needsGesture && playing && !remote}
-		<button
-			type="button"
-			class="absolute top-3 left-3 flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-sm text-black"
-			onclick={() => void player?.resumeSound()}
-		>
-			<VolumeXIcon class="size-4" />
-			Turn on sound
-		</button>
 	{/if}
 
 	<!-- While casting the controls stay: they drive the receiver even if the page's (paused) player failed. -->
@@ -611,32 +629,72 @@
 						<PlayIcon class="size-5 fill-current" />
 					{/if}
 				</button>
-				<button
-					type="button"
-					class="control"
-					aria-label={s.muted ? "Unmute" : "Mute"}
-					onclick={() => player?.setMuted(!s?.muted)}
-				>
-					{#if s.muted || s.volume === 0}
-						<VolumeXIcon class="size-5" />
-					{:else}
-						<Volume2Icon class="size-5" />
-					{/if}
-				</button>
-				<input
-					type="range"
-					min="0"
-					max="1"
-					step="0.05"
-					value={s.muted ? 0 : s.volume}
-					aria-label="Volume"
-					class="hidden w-20 accent-white sm:block"
-					oninput={(e) => {
-						const v = Number(e.currentTarget.value);
-						player?.setMuted(v === 0);
-						player?.setVolume(v);
-					}}
-				/>
+				<!-- Casting: both stay (no layout shift) but are off, aria-disabled as the Download control is, with a tooltip (a tap shows it too). -->
+				<Tooltip.Provider>
+					<Tooltip.Root open={volumeTip === "mute"} onOpenChange={(o) => (volumeTip = o ? "mute" : volumeTip === "mute" ? null : volumeTip)} disabled={!remote}>
+						<Tooltip.Trigger>
+							{#snippet child({ props })}
+								<button
+									{...mergeProps(props, {
+										onclick: (e: MouseEvent) => {
+											if (remote) {
+												e.preventDefault();
+												volumeTip = "mute";
+											} else player?.setMuted(!s?.muted);
+										},
+									})}
+									type="button"
+									class="control"
+									aria-label={s?.muted ? "Unmute" : "Mute"}
+									aria-disabled={remote ? "true" : undefined}
+									data-testid="mute"
+								>
+									{#if s?.muted || s?.volume === 0}
+										<VolumeXIcon class="size-5" />
+									{:else}
+										<Volume2Icon class="size-5" />
+									{/if}
+								</button>
+							{/snippet}
+						</Tooltip.Trigger>
+						<Tooltip.Content portalProps={{ to: frame }} sideOffset={8} role="tooltip" class="dark">{VOLUME_NOTE}</Tooltip.Content>
+					</Tooltip.Root>
+					<Tooltip.Root open={volumeTip === "slider"} onOpenChange={(o) => (volumeTip = o ? "slider" : volumeTip === "slider" ? null : volumeTip)} disabled={!remote}>
+						<Tooltip.Trigger>
+							{#snippet child({ props })}
+								<input
+									{...mergeProps(props, {
+										oninput: (e: Event & { currentTarget: HTMLInputElement }) => {
+											const el = e.currentTarget;
+											if (remote) {
+												// Not the page's volume: back to where it was.
+												el.value = String(s?.muted ? 0 : (s?.volume ?? 0));
+												volumeTip = "slider";
+												return;
+											}
+											const v = Number(el.value);
+											player?.setMuted(v === 0);
+											player?.setVolume(v);
+										},
+										onkeydown: (e: KeyboardEvent) => {
+											if (remote && e.key !== "Tab") e.preventDefault();
+										},
+									})}
+									type="range"
+									min="0"
+									max="1"
+									step="0.05"
+									value={s?.muted ? 0 : (s?.volume ?? 1)}
+									aria-label="Volume"
+									aria-disabled={remote ? "true" : undefined}
+									class="hidden w-20 accent-white sm:block {remote ? 'opacity-50' : ''}"
+									data-testid="volume"
+								/>
+							{/snippet}
+						</Tooltip.Trigger>
+						<Tooltip.Content portalProps={{ to: frame }} sideOffset={8} role="tooltip" class="dark">{VOLUME_NOTE}</Tooltip.Content>
+					</Tooltip.Root>
+				</Tooltip.Provider>
 				<span class="ml-1 text-xs text-white/80 tabular-nums">
 					{formatTime(shown * duration)} / {formatTime(duration)}
 				</span>
