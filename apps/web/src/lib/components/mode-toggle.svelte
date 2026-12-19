@@ -1,9 +1,12 @@
 <script lang="ts">
 	import SunIcon from "@lucide/svelte/icons/sun";
 	import MoonIcon from "@lucide/svelte/icons/moon";
-	import { setMode } from "mode-watcher";
+	import { setMode, userPrefersMode } from "mode-watcher";
 	import { Button } from "$lib/components/ui/button/index.js";
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
+
+	const MODES = ["light", "dark", "system"] as const;
+	const isMode = (v: string): v is (typeof MODES)[number] => (MODES as readonly string[]).includes(v);
 </script>
 
 <DropdownMenu.Root>
@@ -21,8 +24,12 @@
 		{/snippet}
 	</DropdownMenu.Trigger>
 	<DropdownMenu.Content align="end">
-		<DropdownMenu.Item onclick={() => setMode("light")}>Light</DropdownMenu.Item>
-		<DropdownMenu.Item onclick={() => setMode("dark")}>Dark</DropdownMenu.Item>
-		<DropdownMenu.Item onclick={() => setMode("system")}>System</DropdownMenu.Item>
+		<DropdownMenu.Label>Theme</DropdownMenu.Label>
+		<!-- The choice the user made (not the theme it resolves to), checked. -->
+		<DropdownMenu.RadioGroup bind:value={() => userPrefersMode.current, (v: string) => isMode(v) && setMode(v)}>
+			<DropdownMenu.RadioItem value="light">Light</DropdownMenu.RadioItem>
+			<DropdownMenu.RadioItem value="dark">Dark</DropdownMenu.RadioItem>
+			<DropdownMenu.RadioItem value="system">System</DropdownMenu.RadioItem>
+		</DropdownMenu.RadioGroup>
 	</DropdownMenu.Content>
 </DropdownMenu.Root>

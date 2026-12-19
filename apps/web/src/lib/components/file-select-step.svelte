@@ -38,9 +38,9 @@
 		</Button>
 	{/snippet}
 
-	<div class="text-center md:mt-6">
+	<div>
 		<h1 class="text-lg font-medium"><FileName {name} /></h1>
-		<p class="text-muted-foreground text-sm">{files.length} videos · select one</p>
+		<p class="text-muted-foreground text-sm">{files.length === 1 ? "1 video" : `${files.length} videos`} · pick one</p>
 	</div>
 	<FileTree {files} {onSelect} {saved} />
 </PageShell>

@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import { deviceLabel, initialState, step, type CastErrorCode, type CastEvent, type CastState, type StateName } from "./machine";
-import { AUDIO_NOTE, VOLUME_NOTE, castErrorText, castView } from "./view";
+import { AUDIO_NOTE, VOLUME_NOTE, castErrorText, castView, lineParts } from "./view";
 
 const NAME = "Living Room TV";
 
@@ -98,7 +98,7 @@ describe("castView", () => {
 		expect(castView(s)).toEqual({
 			button: "hidden",
 			label: "Cast",
-			line: { text: `${NAME} couldn't play this video`, tail: ": playing here", kind: "error" },
+			line: { text: `${NAME} couldn't play this video`, tail: ": playing here", kind: "error", name: NAME },
 			frame: null,
 			menu: null,
 			remote: false,
@@ -138,5 +138,34 @@ describe("castView", () => {
 		// Not known yet (connecting), or not casting: no note.
 		expect(castView(run(start)).audioNote).toBeNull();
 		expect(castView(run([...start, { type: "sessionStarted", cast: 1, device, audioTracks: false }, status("playing"), { type: "stop" }])).audioNote).toBeNull();
+	});
+});
+
+describe("lineParts: only the device's name is cut (S-08)", () => {
+	const failed = (code: CastErrorCode, named = true) => {
+		const s = run([...loading, status("playing")]);
+		return castView({ ...s, name: "error", ctx: { ...s.ctx, error: code, device: named ? s.ctx.device : null } } as CastState).line!;
+	};
+
+	it("the name first: what happened and 'playing here' follow it, whole", () => {
+		expect(lineParts(failed("load_failed"))).toEqual({ lead: "", name: NAME, rest: " couldn't play this video: playing here" });
+		expect(lineParts(failed("connect_timeout"))).toEqual({ lead: "", name: NAME, rest: " didn't answer: playing here" });
+	});
+
+	it("the name last: what happened before it, 'playing here' after it", () => {
+		expect(lineParts(failed("receiver_lost"))).toEqual({ lead: "Lost the connection to ", name: NAME, rest: ": playing here" });
+		expect(lineParts(failed("unsupported"))).toEqual({ lead: "This video can't play on ", name: NAME, rest: ": playing here" });
+	});
+
+	it("no name: the text is the part cut, the tail stays", () => {
+		expect(lineParts(failed("session_ended"))).toEqual({ lead: "", name: "Casting ended", rest: ": playing here" });
+		expect(lineParts(failed("load_failed", false))).toEqual({ lead: "", name: "The Chromecast couldn't play this video", rest: ": playing here" });
+		expect(lineParts({ text: "Connecting…", tail: null, kind: "progress" })).toEqual({ lead: "", name: "Connecting…", rest: "" });
+	});
+
+	it("the parts put together are the line", () => {
+		const line = failed("load_failed");
+		const { lead, name, rest } = lineParts(line);
+		expect(lead + name + rest).toBe(line.text + line.tail);
 	});
 });

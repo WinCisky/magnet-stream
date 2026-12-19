@@ -4,7 +4,9 @@
 	import FileUpIcon from "@lucide/svelte/icons/file-up";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import RotateCwIcon from "@lucide/svelte/icons/rotate-cw";
+	import { mergeProps } from "bits-ui";
 	import { Button } from "$lib/components/ui/button/index.js";
+	import * as Tooltip from "$lib/components/ui/tooltip/index.js";
 	import PreferencesMenu from "./preferences-menu.svelte";
 	import type { LookupProgress } from "$lib/torrent/lookup-wait";
 
@@ -68,26 +70,35 @@
 	}
 
 	const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-	const phaseLabel = $derived(
-		phase === "metadata"
-			? progress && (progress.found > 0 || progress.elapsedMs >= 1_000)
-				? `Looking for the file list… ${plural(progress.found, "peer", "peers")} found · ${progress.tried} tried · ${progress.connected} connected`
-				: "Fetching torrent metadata…"
-			: phase === "seeders"
-				? "Looking for seeders…"
-				: ""
+	/** The lookup's counts once there is something to show (else "Fetching torrent metadata…"). */
+	const counts = $derived(
+		phase === "metadata" && progress && (progress.found > 0 || progress.elapsedMs >= 1_000) ? progress : null
 	);
+
+	/** Nothing to search for: the button is `aria-disabled` (so its tooltip can show) and a submit does nothing. */
+	const empty = $derived(!value.trim());
+	let tipOpen = $state(false);
 
 	function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
+		if (verifying || empty) return;
 		onSubmit();
+	}
+
+	/** An empty prompt: the press shows why (a tap has no hover) and submits nothing. */
+	function pressSearch(e: MouseEvent) {
+		if (!empty) return;
+		e.preventDefault();
+		// The box's own click would focus the text and blur the button, closing the tooltip.
+		e.stopPropagation();
+		tipOpen = true;
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
 		// A magnet is one line: Enter always searches.
 		if (e.key === "Enter") {
 			e.preventDefault();
-			onSubmit();
+			if (!empty) onSubmit();
 		}
 	}
 
@@ -117,13 +128,19 @@
 			placeholder={onFile ? "Paste a magnet link, or drop a .torrent file here" : "Paste a magnet link: magnet:?xt=urn:btih:…"}
 			aria-label="Magnet link"
 			rows={2}
-			class="placeholder:text-muted-foreground field-sizing-content max-h-40 min-h-12 w-full resize-none overflow-y-auto bg-transparent px-1 text-base break-all outline-none disabled:cursor-not-allowed md:text-sm"
+			class="placeholder:text-muted-foreground field-sizing-content max-h-40 min-h-12 w-full resize-none overflow-y-auto bg-transparent px-1 text-base break-all outline-none placeholder-shown:break-normal disabled:cursor-not-allowed md:text-sm"
 		></textarea>
 
-		<div class="flex items-center gap-2">
+		<div class="flex items-center gap-2 pointer-coarse:gap-3.5">
 			<p class="text-muted-foreground min-w-0 flex-1 truncate px-1 text-xs" aria-live="polite" data-testid="lookup-progress">
-				{#if verifying && phaseLabel}
-					{phaseLabel}
+				{#if verifying && counts}
+					<!-- Below `sm` a short label keeps the counts readable. -->
+					<span class="max-sm:hidden">Looking for the file list… {plural(counts.found, "peer", "peers")} found · {counts.tried} tried · {counts.connected} connected</span>
+					<span class="sm:hidden">File list… {counts.found} found · {counts.tried} tried · {counts.connected} connected</span>
+				{:else if verifying && phase === "metadata"}
+					Fetching torrent metadata…
+				{:else if verifying && phase === "seeders"}
+					Looking for seeders…
 				{:else}
 					<kbd class="font-sans">Enter</kbd> to search
 				{/if}
@@ -138,36 +155,48 @@
 					data-testid="torrent-file-input"
 					onchange={handleFileChange}
 				/>
-				<Button
-					type="button"
-					variant="ghost"
-					size="sm"
-					disabled={verifying}
-					onclick={(e: MouseEvent) => {
-						e.stopPropagation();
-						fileEl?.click();
-					}}
-					aria-label="Open a .torrent file"
-					title="Open a .torrent file"
-				>
-					<FileUpIcon />
-					.torrent
-				</Button>
-			{/if}
-			<Button
-				type="submit"
-				size="icon-sm"
-				disabled={verifying || !value.trim()}
-				aria-label="Search"
-				title="Search"
-				class="rounded-full"
-			>
-				{#if verifying}
-					<LoaderCircleIcon class="animate-spin" />
-				{:else}
-					<ArrowUpIcon />
+				<!-- Not while looking up (it would be disabled): the status line gets the row. -->
+				{#if !verifying}
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						onclick={(e: MouseEvent) => {
+							e.stopPropagation();
+							fileEl?.click();
+						}}
+						aria-label="Open a .torrent file"
+						title="Open a .torrent file"
+					>
+						<FileUpIcon />
+						.torrent
+					</Button>
 				{/if}
-			</Button>
+			{/if}
+			<Tooltip.Provider>
+				<Tooltip.Root bind:open={tipOpen} disableCloseOnTriggerClick disabled={!empty || verifying}>
+					<Tooltip.Trigger>
+						{#snippet child({ props })}
+							<Button
+								{...mergeProps(props, { onclick: pressSearch })}
+								type="submit"
+								size="icon-sm"
+								disabled={verifying}
+								aria-disabled={empty && !verifying ? "true" : undefined}
+								aria-label="Search"
+								class="rounded-full"
+							>
+								{#if verifying}
+									<LoaderCircleIcon class="animate-spin" />
+								{:else}
+									<ArrowUpIcon />
+								{/if}
+							</Button>
+						{/snippet}
+					</Tooltip.Trigger>
+					<Tooltip.Content sideOffset={8} collisionPadding={8} role="tooltip">Paste a magnet link first</Tooltip.Content>
+				</Tooltip.Root>
+			</Tooltip.Provider>
 		</div>
 	</div>
 

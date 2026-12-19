@@ -32,7 +32,7 @@
 <PageShell mainClass="justify-center">
 	{#snippet actions()}
 		<!-- Icon only on mobile (the label stays for screen readers), as the other labelled top-bar buttons. -->
-		<Button variant="outline" size="sm" onclick={onShowLibrary} aria-label="Library" class="max-sm:w-8 max-sm:px-0">
+		<Button variant="outline" size="sm-collapse" onclick={onShowLibrary} aria-label="Library">
 			<LibraryIcon />
 			<span class="max-sm:sr-only">Library</span>
 		</Button>

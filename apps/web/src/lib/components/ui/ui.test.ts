@@ -3,6 +3,8 @@
 import { render } from "svelte/server";
 import { describe, expect, it } from "vitest";
 import { Badge, badgeVariants } from "./badge/index.js";
+import { buttonVariants } from "./button/index.js";
+import { Input } from "./input/index.js";
 import { Slider } from "./slider/index.js";
 import { Switch, switchThumbClass, switchTrackClass } from "./switch/index.js";
 import { Toggle, toggleVariants } from "./toggle/index.js";
@@ -50,5 +52,20 @@ describe("ui primitives", () => {
 	it("the menu's switch rows share the Switch look", () => {
 		expect(switchTrackClass).toContain("data-checked:bg-primary");
 		expect(switchThumbClass).toContain("pointer-events-none");
+	});
+
+	it("32 px buttons and toggles reach 44 px on touch through a ::after hit area (design §7)", () => {
+		for (const size of ["sm", "icon-sm", "sm-collapse"] as const) {
+			const cls = buttonVariants({ size });
+			expect(cls).toContain("relative");
+			expect(cls).toContain("pointer-coarse:after:-inset-1.75");
+		}
+		expect(buttonVariants({ size: "default" })).not.toContain("pointer-coarse:after");
+		expect(toggleVariants({ size: "sm" })).toContain("pointer-coarse:after:-inset-y-1.75");
+		expect(toggleVariants({ size: "sm" })).toContain("pointer-coarse:after:inset-x-0");
+	});
+
+	it("text inputs are 44 px tall on touch", () => {
+		expect(render(Input, { props: {} }).body).toContain("pointer-coarse:h-11");
 	});
 });

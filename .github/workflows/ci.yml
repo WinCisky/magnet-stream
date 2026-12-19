@@ -82,7 +82,7 @@ jobs:
           # browser sessions: upload, VPS primary, lookup, few seeders, web seeds, .torrent files
           - group: browser-1
             browser: true
-          # browser sessions: WebRTC, OPFS, resume, Library, streaming (native and libmedia)
+          # browser sessions: WebRTC, OPFS, resume, Library, streaming (native and libmedia), casting from libmedia, layout (screenshots in tools/e2e/results/layout/)
           - group: browser-2
             browser: true
     steps:

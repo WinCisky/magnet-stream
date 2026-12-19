@@ -25,6 +25,7 @@ import { dirname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
 import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { closedPort, freePort, startPeersStub } from "@magnet-stream/harness";
+import { DAMAGED, GENERIC, UNSUPPORTED } from "../../../apps/web/src/lib/player/errors.ts";
 import { pieceStore, plantLeftover, sweepResult } from "./opfs-probe.ts";
 import { ROOT, buildSite, cloudflareSockets, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
@@ -165,6 +166,11 @@ async function main(): Promise<void> {
 		// same download control (design §6), enabled now that the file is complete.
 		const overlay = page.getByRole("region", { name: "Video player" });
 		check((await overlay.getByText("This video can't be played here").count()) === 1, "the player shows no error for the unplayable fixture");
+		// Why, in words (design §6, D-05): one of the player's three sentences; the raw error is for the Diagnostics report only.
+		const reason = ((await overlay.getByTestId("cant-play-reason").textContent()) ?? "").trim();
+		check([UNSUPPORTED, DAMAGED, GENERIC].includes(reason), `the can't-play overlay's reason: "${reason}"`);
+		const overlayText = await overlay.innerText();
+		check(!/ret:|failed|demux|MEDIA_ERR|taskId|FFmpeg|\bnot support\b/i.test(overlayText), `the can't-play overlay shows the player's raw error: ${JSON.stringify(overlayText.slice(0, 300))}`);
 		const downloadControl = overlay.getByRole("link", { name: "Download clip.mkv" });
 		await downloadControl.waitFor({ timeout: 10_000 });
 		check((await downloadControl.getAttribute("aria-disabled")) === null, "the download control in the error overlay is still aria-disabled with the file complete");

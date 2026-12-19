@@ -1298,7 +1298,8 @@
       "automated_tests": [],
       "functional_test": [],
       "security": [],
-      "status": "todo"
+      "status": "done",
+      "review": "Layout shots tool (tools/e2e/src/layout/, 36 states x 2 viewports x 2 themes, metrics.json) + docs/design-audit.md (37 findings in 4 groups, §8 walk-through, Q1-Q10); lead spot-checked P-01, P-02, L-01, L-04 on screenshots; verify exit 0."
     },
     {
       "id": "U5-02",
@@ -1340,7 +1341,8 @@
       "automated_tests": [],
       "functional_test": [],
       "security": [],
-      "status": "todo"
+      "status": "done",
+      "review": "A-01..A-06, D-04 fixed (magnet-form, magnet-input-step, library-step); lead moved aria-disabled dimming into ui/button and added touch gap in the form row; second review clean; e2e:lookup, e2e:library exit 0."
     },
     {
       "id": "U5-03",
@@ -1383,7 +1385,8 @@
       "automated_tests": [],
       "functional_test": [],
       "security": [],
-      "status": "todo"
+      "status": "done",
+      "review": "P-01..P-17, S-06..S-08, D-05, D-06 fixed (dark frame, 44 px mobile control set, Subtitles/Audio in the mobile settings menu, back/forward 10 s, volume Slider, plain can-not-play sentences); human decided the mobile settings menu opens over the page (design.md 6.1); second review: 1 should-fix (menuOpen stuck on unmount) + 5 nits fixed; verify, e2e stream/cast/cast:libmedia/libmedia/few/browser exit 0."
     },
     {
       "id": "U5-04",
@@ -1428,7 +1431,8 @@
       "automated_tests": [],
       "functional_test": [],
       "security": [],
-      "status": "todo"
+      "status": "done",
+      "review": "L-01 file tree on ListRow (leading/current/expanded), L-03..L-08, S-01/S-03/S-04/S-05 (44 px hit areas on touch), S-09, D-01..D-03; lead landed S-02 sm-collapse and L-02 SavedBadge first; second review clean; verify and e2e library/torrent-file/resume/browser exit 0."
     },
     {
       "id": "U5-05",
@@ -1472,7 +1476,8 @@
       ],
       "functional_test": [],
       "security": [],
-      "status": "todo"
+      "status": "done",
+      "review": "e2e:layout (41 states x 375/1920 x light/dark; overflow, reachability, 44 px on touch, text clipped/cut/covered, expected targets, modal; self-test + unit tests) in e2e:browser-2; second review: 1 must-fix (pointer-events:none text unchecked) + 6 should-fix fixed; lead finished after the agent stopped: slider root by data-slider-root, whole names, and a real app bug found by the check (subtitles under the control bar) fixed in video-player.svelte; 3 consecutive runs 82/82 (290 s); verify and full npm run e2e exit 0 (2026-12-19)."
     },
     {
       "id": "U5-06",

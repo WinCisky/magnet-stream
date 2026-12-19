@@ -24,7 +24,7 @@
     "e2e": "npm run e2e:core && npm run e2e:browser-1 && npm run e2e:browser-2",
     "e2e:core": "npm run e2e -w tools/e2e && npm run e2e:scout -w tools/e2e && npm run e2e:corrupt -w tools/e2e && npm run e2e:vps -w tools/e2e && npm run e2e:inbound -w tools/e2e && npm run e2e:check-vps -w tools/e2e && npm run e2e:few-seeders -w tools/e2e && npm run e2e:interop -w tools/e2e && npm run test:integration -w apps/gateway && npm run e2e -w apps/gateway",
     "e2e:browser-1": "npm run e2e:browser -w tools/e2e && npm run e2e:browser:vps -w tools/e2e && npm run e2e:lookup -w tools/e2e && npm run e2e:few -w tools/e2e && npm run e2e:webseed -w tools/e2e && npm run e2e:torrent-file -w tools/e2e && npm run e2e:cast -w tools/e2e",
-    "e2e:browser-2": "npm run e2e:webrtc -w tools/e2e && npm run e2e:opfs -w tools/e2e && npm run e2e:resume -w tools/e2e && npm run e2e:library -w tools/e2e && npm run e2e:stream -w tools/e2e && npm run e2e:libmedia -w tools/e2e && npm run e2e:cast:libmedia -w tools/e2e",
+    "e2e:browser-2": "npm run e2e:webrtc -w tools/e2e && npm run e2e:opfs -w tools/e2e && npm run e2e:resume -w tools/e2e && npm run e2e:library -w tools/e2e && npm run e2e:stream -w tools/e2e && npm run e2e:libmedia -w tools/e2e && npm run e2e:cast:libmedia -w tools/e2e && npm run e2e:layout -w tools/e2e",
     "stack": "npm run stack -w tools/e2e"
   },
   "devDependencies": {

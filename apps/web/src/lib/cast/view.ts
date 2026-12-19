@@ -33,6 +33,12 @@ export interface CastLine {
 	text: string;
 	/** …while this always shows after it: ": playing here" (local playback took over), or null. */
 	tail: string | null;
+	/**
+	 * The device's name as `text` writes it, on a failure line that names
+	 * one: only the name is cut when the line doesn't fit, never what
+	 * happened (`lineParts`).
+	 */
+	name?: string;
 	/** `progress`: with a spinner; `error`: with the alert icon; `info`: plain (the cast ended elsewhere). */
 	kind: "progress" | "error" | "info";
 }
@@ -112,8 +118,10 @@ export function castView(state: CastState): CastView {
 		case "error": {
 			const code = state.ctx.error;
 			if (!code) return hidden;
-			const text = castErrorText(code, name);
-			return { ...hidden, line: { text: text.slice(0, -HERE.length), tail: HERE, kind: code === "session_ended" ? "info" : "error" } };
+			const text = castErrorText(code, name).slice(0, -HERE.length);
+			const line: CastLine = { text, tail: HERE, kind: code === "session_ended" ? "info" : "error" };
+			if (name && text.includes(name)) line.name = name;
+			return { ...hidden, line };
 		}
 		case "connecting": {
 			const text = name ? `Connecting to ${name}…` : "Connecting…";
@@ -142,4 +150,18 @@ export function castView(state: CastState): CastView {
 			};
 		}
 	}
+}
+
+/**
+ * A status line in three parts (design §6.3, S-08): what comes before the
+ * device's name, the name (the one part cut with "…" when the line doesn't
+ * fit), and what comes after it with the tail (": playing here"). A line
+ * without a name puts its whole text in the part that is cut, so a long one
+ * is still cut before the tail.
+ */
+export function lineParts(line: CastLine): { lead: string; name: string; rest: string } {
+	const tail = line.tail ?? "";
+	const at = line.name ? line.text.indexOf(line.name) : -1;
+	if (!line.name || at < 0) return { lead: "", name: line.text, rest: tail };
+	return { lead: line.text.slice(0, at), name: line.name, rest: line.text.slice(at + line.name.length) + tail };
 }

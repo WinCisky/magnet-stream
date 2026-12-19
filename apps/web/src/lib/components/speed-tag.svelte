@@ -96,7 +96,12 @@
 						{...mergeProps(props, { onclick: () => (open = !open) })}
 						type="button"
 						aria-label={label}
-						class={cn(badgeVariants({ variant: "status" }), "min-w-28 tabular-nums sm:min-w-40")}
+						class={cn(
+							badgeVariants({ variant: "status" }),
+							"min-w-28 tabular-nums sm:min-w-40",
+							// A 44 px tall tap target on touch (design §7): the pill stays 20 px, the hit area reaches 14 px above and below it.
+							"relative pointer-coarse:overflow-visible pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3.5 pointer-coarse:after:content-['']",
+						)}
 						style:--status-color={health?.color ?? undefined}
 					>
 						<span aria-hidden="true">

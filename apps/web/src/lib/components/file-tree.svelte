@@ -3,6 +3,8 @@
 	import FolderIcon from "@lucide/svelte/icons/folder";
 	import FolderOpenIcon from "@lucide/svelte/icons/folder-open";
 	import FilmIcon from "@lucide/svelte/icons/film";
+	import SearchIcon from "@lucide/svelte/icons/search";
+	import { Badge } from "$lib/components/ui/badge/index.js";
 	import { Input } from "$lib/components/ui/input/index.js";
 	import { Button } from "$lib/components/ui/button/index.js";
 	import { formatBytes } from "$lib/magnet/files";
@@ -17,7 +19,7 @@
 		visibleRows,
 	} from "$lib/magnet/tree";
 	import { cn } from "$lib/utils.js";
-	import FileName from "./file-name.svelte";
+	import ListRow, { LIST_CLASS } from "./list-row.svelte";
 	import SavedBadge from "./saved-badge.svelte";
 
 	let {
@@ -63,19 +65,25 @@
 <div class="flex flex-col gap-2">
 	{#if files.length >= FILTER_MIN_FILES || hasFolders}
 		<div class={cn("bg-background flex flex-col gap-1 pb-1", sticky && "sticky top-0 z-10")}>
-			<div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+			<div class="flex flex-wrap items-center gap-x-2 gap-y-1 pointer-coarse:gap-y-2">
 				{#if files.length >= FILTER_MIN_FILES}
-					<div class="min-w-48 flex-1">
+					<div class="relative min-w-48 flex-1">
+						<SearchIcon class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
 						<Input
-							type="search"
+							type="text"
+							role="searchbox"
+							enterkeyhint="search"
 							bind:value={query}
 							placeholder={`Filter ${videos(files.length)}`}
 							aria-label="Filter videos by name"
+							autocomplete="off"
+							spellcheck={false}
+							class="pl-8"
 						/>
 					</div>
 				{/if}
 				{#if hasFolders && !filtering}
-					<div class="ml-auto flex shrink-0 gap-1">
+					<div class="ml-auto flex shrink-0 gap-1 pointer-coarse:gap-3.5">
 						<Button variant="ghost" size="sm" onclick={() => (open = new Set(allFolderIds(tree)))}>Expand all</Button>
 						<Button variant="ghost" size="sm" onclick={() => (open = new Set())}>Collapse all</Button>
 					</div>
@@ -89,71 +97,59 @@
 		</div>
 	{/if}
 
-	<ul class="text-sm">
-		{#each rows as row (row.node.id)}
-			{@const node = row.node}
-			<li class="flex">
-				{#each row.guides as through, i (i)}
-					<span class="relative w-5 shrink-0" aria-hidden="true">
-						{#if through}<span class="bg-border absolute inset-y-0 left-3 w-px"></span>{/if}
-					</span>
-				{/each}
-				{#if row.depth > 0}
-					<span class="relative w-5 shrink-0" aria-hidden="true">
-						<span class={cn("bg-border absolute top-0 left-3 w-px", row.last ? "h-4" : "bottom-0")}></span>
-						<span class="bg-border absolute top-4 left-3 h-px w-2"></span>
-					</span>
-				{/if}
-				{#if node.kind === "folder"}
-					<button
-						type="button"
-						aria-expanded={row.open}
-						disabled={filtering}
-						onclick={() => toggle(node.id)}
-						class="hover:bg-accent hover:text-accent-foreground flex min-w-0 flex-1 items-start gap-1 rounded-md py-1.5 pr-2 pl-1 text-left transition-colors disabled:hover:bg-transparent"
-					>
-						<ChevronRightIcon
-							class={cn("text-muted-foreground mt-0.5 size-4 shrink-0 transition-transform", row.open && "rotate-90")}
-						/>
-						{#if row.open}
-							<FolderOpenIcon class="text-muted-foreground mt-0.5 size-4 shrink-0" />
-						{:else}
-							<FolderIcon class="text-muted-foreground mt-0.5 size-4 shrink-0" />
-						{/if}
-						<span class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 sm:flex-nowrap">
-							<FileName name={node.name} class="min-w-0 font-medium" />
-							<span class="text-muted-foreground ml-auto shrink-0 text-xs whitespace-nowrap tabular-nums">
-								{videos(node.fileCount)} · {formatBytes(node.size)}
-							</span>
+	{#if rows.length > 0}
+		<ul class={LIST_CLASS}>
+			{#each rows as row (row.node.id)}
+				{@const node = row.node}
+				<!-- The tree's lines: one column (w-6) per level, its line under the parent's chevron (left-2). -->
+				{#snippet leading()}
+					{#each row.guides as through, i (i)}
+						<span class="relative w-6 shrink-0" aria-hidden="true">
+							{#if through}<span class="bg-border absolute -inset-y-3 left-2 w-px"></span>{/if}
 						</span>
-					</button>
+					{/each}
+					{#if row.depth > 0}
+						<span class="relative w-6 shrink-0" aria-hidden="true">
+							<span class={cn("bg-border absolute -top-3 left-2 w-px", row.last ? "h-5.5" : "-bottom-3")}></span>
+							<span class="bg-border absolute top-2.5 left-2 h-px w-3"></span>
+						</span>
+					{/if}
+					{#if node.kind === "folder"}
+						<span class="relative flex shrink-0 gap-1">
+							<ChevronRightIcon class={cn("text-muted-foreground mt-0.5 size-4 transition-transform", row.open && "rotate-90")} />
+							{#if row.open}
+								<span class="bg-border absolute top-5 -bottom-3 left-2 w-px" aria-hidden="true"></span>
+								<FolderOpenIcon class="text-muted-foreground mt-0.5 size-4" />
+							{:else}
+								<FolderIcon class="text-muted-foreground mt-0.5 size-4" />
+							{/if}
+						</span>
+					{:else}
+						<FilmIcon class="text-muted-foreground mt-0.5 size-4 shrink-0" />
+					{/if}
+				{/snippet}
+				{#if node.kind === "folder"}
+					<ListRow name={node.name} {leading} expanded={row.open} disabled={filtering} onclick={() => toggle(node.id)}>
+						{#snippet meta()}{videos(node.fileCount)} · {formatBytes(node.size)}{/snippet}
+					</ListRow>
 				{:else}
 					{@const progress = saved.get(node.index)}
-					<button
-						type="button"
-						aria-current={node.index === current ? "true" : undefined}
+					{@const isCurrent = node.index === current}
+					{#snippet badges()}
+						{#if isCurrent}<Badge variant="outline">Current</Badge>{/if}
+						{#if progress}<SavedBadge {progress} />{/if}
+					{/snippet}
+					<ListRow
+						name={node.name}
+						{leading}
+						current={isCurrent}
+						badge={isCurrent || progress ? badges : undefined}
 						onclick={() => onSelect(node.index)}
-						class={cn(
-							"hover:bg-accent hover:text-accent-foreground flex min-w-0 flex-1 items-start gap-1.5 rounded-md py-1.5 pr-2 pl-1 text-left transition-colors",
-							node.index === current && "bg-accent text-accent-foreground",
-						)}
 					>
-						<FilmIcon class="text-muted-foreground mt-0.5 size-4 shrink-0" />
-						<span class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 sm:flex-nowrap">
-							<FileName name={node.name} class="min-w-0" />
-							<span class="ml-auto flex shrink-0 items-center gap-2 text-xs whitespace-nowrap">
-								{#if node.index === current}
-									<span class="font-medium">Current</span>
-								{/if}
-								{#if progress}
-									<SavedBadge {progress} />
-								{/if}
-								<span class="text-muted-foreground tabular-nums">{formatBytes(node.size)}</span>
-							</span>
-						</span>
-					</button>
+						{#snippet meta()}{formatBytes(node.size)}{/snippet}
+					</ListRow>
 				{/if}
-			</li>
-		{/each}
-	</ul>
+			{/each}
+		</ul>
+	{/if}
 </div>

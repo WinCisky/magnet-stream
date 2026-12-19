@@ -81,7 +81,9 @@ features open, and lists the inconsistencies found so far.
   | Secondary lines, badges, hints | `text-xs text-muted-foreground` |
 
   The large "% recovered" number (`text-2xl font-semibold`) is the one
-  exception, and it is listed here.
+  exception, and it is listed here. The home prompt's textarea is
+  `text-base` below `md` (16 px keeps iOS from zooming on focus): an
+  exception too (U5, Q7).
 - **Spacing:** a 4 px grid. Between page sections `gap-5`, inside a group
   `gap-2`, inside a row `gap-1` or `gap-2`.
 - **Icons:** lucide. `size-4` in buttons, rows and menus. `size-5` in the
@@ -93,14 +95,14 @@ features open, and lists the inconsistencies found so far.
 
 | primitive | variants in use | rule |
 |---|---|---|
-| `Button` | `default` (the primary action, one per screen), `outline` (top bar, secondary actions), `ghost` (row actions, inline actions), `destructive` (the confirm step of a delete only) | Sizes: `sm` with a label, `icon-sm` icon-only. Nothing else outside the player. On mobile a labelled button may become `icon-sm` (`max-sm:` label `sr-only`). It keeps an `aria-label`. |
-| `Input` / `Textarea` | default | Search and filter fields use `Input` with a leading search icon. |
+| `Button` | `default` (the primary action, one per screen), `outline` (top bar, secondary actions), `ghost` (row actions, inline actions), `destructive` (the confirm step of a delete only) | Sizes: `sm` with a label, `icon-sm` icon-only, `sm-collapse` (a labelled top-bar button that is `sm` from `sm` up and `icon-sm` below it, its label in `max-sm:sr-only`). Nothing else outside the player. It keeps an `aria-label`. |
+| `Input` / `Textarea` | default | Search and filter fields use `Input` with a leading search icon. 44 px tall on touch (`pointer: coarse`), 36 px otherwise. |
 | `Switch` (new) | default | Every on/off preference or filter: preferences menu, "Complete only". There are no bare checkboxes. |
 | `Slider` (new) | default | The playback speed and volume. |
 | `Tabs` (new) | default (underline or segmented, one style app-wide) | Saved / History. |
-| `Badge` (new) | `secondary` (Saved ✓), `outline` dashed (Partial · NN %), `status` (speed tag) | Replaces the hand-rolled spans of `saved-badge.svelte`. |
+| `Badge` (new) | `secondary` (Saved ✓), `dashed` (Partial · NN %), `outline` (Current, the file playing, in the file tree), `status` (speed tag) | Replaces the hand-rolled spans of `saved-badge.svelte`. |
 | `DropdownMenu` | default; checkbox, radio and switch items | Every menu: theme, diagnostics, preferences, audio, subtitles, player settings. |
-| `Tooltip` (new) | default | Disabled controls explain why (the download button). Detail on the speed tag. It is never the only place where information lives on mobile: a tap opens the tooltip there. |
+| `Tooltip` (new) | default | Disabled controls explain why (the download button). Detail on the speed tag. It is never the only place where information lives on mobile: a tap opens the tooltip there. Inside the player frame (dark whatever the theme) tooltips look as they do on the page in the dark theme, and stay inside the frame. |
 | `Dialog` | one style: border, `rounded-lg`, header with title, subtitle and close `ghost icon-sm` | "Other videos". Use bits-ui `Dialog` or the native `<dialog>` with this exact anatomy, not both. |
 
 ### 4.2 Composites (`src/lib/components/`)
@@ -108,7 +110,7 @@ features open, and lists the inconsistencies found so far.
 | composite | used by | anatomy |
 |---|---|---|
 | `PageShell` (TopBar) | every page | Left: navigation (Home `outline icon-sm`, or Back `outline sm` with label) and page actions. Right: page-level tools, then the theme toggle. Height 32 px. |
-| `ListRow` (new) | Saved, History, file tree, "Other videos" | One clickable area (`hover:bg-accent rounded-md px-2 py-1.5`): line 1 is the name (`text-sm font-medium`, `FileName` truncation) with an optional badge right-aligned; line 2 is the meta (`text-xs text-muted-foreground tabular-nums`). Trailing actions are `ghost icon-sm`, vertically centred, in a fixed-width slot so rows align. The list is `divide-y rounded-md border`. |
+| `ListRow` (new) | Saved, History, file tree, "Other videos" | One clickable area (`hover:bg-accent rounded-md px-2 py-1.5`): line 1 is the name (`text-sm font-medium`, `FileName` truncation) with an optional badge right-aligned (at every width: a long name wraps beside the badge, the badge never takes a line of its own); line 2 is the meta (`text-xs text-muted-foreground tabular-nums`). Trailing actions are `ghost icon-sm`, vertically centred, in a fixed-width slot so rows align. The list is `divide-y rounded-md border`. |
 | `ConfirmDelete` (new, out of `saved-step`) | Saved row, "Delete all", History row, "Clear history" | Trash `ghost icon-sm` (in toolbars `ghost sm` with its label), then on click a `destructive sm` confirm for 4 s ("Delete" in rows; in toolbars it repeats the action: "Delete all", "Clear history"), then a spinner while working. Same timings everywhere; one confirm armed per page; a click within 400 ms of arming is ignored. |
 | `StatusLine` | lookup progress, errors, player status | One line of `text-xs` or `text-sm`: muted for progress, `text-destructive` for errors, with an optional spinner `size-4` on the left. Inside the player frame: white 80 %. |
 | `EmptyState` | Saved, History, no search match | One muted `text-sm` sentence, left-aligned, plus an action only if one helps. |
@@ -124,7 +126,7 @@ features open, and lists the inconsistencies found so far.
 - **Top bars:**
   - every navigation button sits on the left: Home `outline icon-sm`, Back `outline sm` with label
   - page tools sit on the right
-  - labelled top-bar buttons collapse to icons on mobile, the same way everywhere
+  - labelled top-bar buttons collapse to icons on mobile, the same way everywhere (`sm-collapse`); Back is the one exception: it keeps its label
 - **Titles:** pages without a player (Library, file select) have a
   left-aligned `text-lg` title. The player page centres the file name over
   the video. Home has the headline.
@@ -282,8 +284,9 @@ Controls: C cast, v download, S subtitles, A audio, * settings, F fullscreen.
 - **"Other videos":** one dialog, header (title, torrent name, close),
   then a scrolling file tree with a sticky filter. Width
   `min(42rem, 100vw - 2rem)`, height at most `85dvh`.
-- **Menus:** item height and padding from the `DropdownMenu` defaults. A
-  label (`DropdownMenu.Label`) heads a group. Switch rows and radio rows
+- **Menus:** item height and padding from the `DropdownMenu` defaults,
+  44 px tall on touch (`pointer: coarse`, §7). A label
+  (`DropdownMenu.Label`) heads a group. Switch rows and radio rows
   don't mix in one group.
 
 ## 6. Player controls
@@ -315,7 +318,9 @@ ordered left to right:
   - While saving, a spinner replaces the icon. A failed save shows the icon
     in red with the error in the tooltip.
   - When the video can't be played, the error overlay keeps the Download
-    control under its message (same states and tooltip).
+    control under its message (same states and tooltip). The message is a
+    plain sentence ("This video can't be played here", then why in words);
+    the player's raw error text goes to the Diagnostics report only.
 - **Mute + volume:** while casting they are disabled, not hidden: §6.3.
 - **Cast:** see §6.3.
 
@@ -326,6 +331,11 @@ It is a `DropdownMenu` inside the frame (`portalProps={{ to: frame }}`,
 "Speed · 1.25×", plus "Subtitles · English" and "Audio · Track 2" on
 mobile. A row opens its panel in the same menu (a sub-menu on desktop, the
 panel replacing the list on mobile, with a back row).
+
+Below `sm` and outside fullscreen the frame is too short for 44 px rows
+(about 190 px at 375), so there the menu opens over the page, upward from
+⚙, still `dark` (decided by the human, 2026-12-18, U5). In fullscreen
+and from `sm` up it stays inside the frame.
 
 ### 6.2 Playback speed panel
 
@@ -446,9 +456,9 @@ machine to what shows; `cast-button.svelte`, `cast-overlay.svelte`):
   - focus rings come from the primitives (`ring-3 ring-ring/50`)
   - inside the player, a 2 px white outline
   - every icon-only control has an `aria-label`; disabled ones explain why in a tooltip
-- **Touch targets:** at least 44 × 44 px on mobile, for top-bar buttons
-  too. This can come from the hit area (padding or `::after`) while the
-  visual size stays 32 px.
+- **Touch targets:** at least 44 × 44 px on mobile, for top-bar buttons,
+  menu items and text inputs too. This can come from the hit area
+  (padding or `::after`) while the visual size stays 32 px.
 - **Motion:** transitions under 200 ms, colour and opacity only. Spinners
   only while work is happening. `prefers-reduced-motion` turns off the
   pulse animations.

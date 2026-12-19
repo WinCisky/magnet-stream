@@ -1,5 +1,7 @@
 <script lang="ts">
+	// Saved ✓ / Partial · NN % (docs/design.md §4.1 Badge).
 	import CheckIcon from "@lucide/svelte/icons/check";
+	import { Badge } from "$lib/components/ui/badge/index.js";
 	import { partialPercent } from "$lib/magnet/files";
 	import type { SavedProgress } from "$lib/torrent/library";
 
@@ -7,11 +9,7 @@
 </script>
 
 {#if progress.complete}
-	<span class="bg-secondary text-secondary-foreground inline-flex items-center gap-1 rounded-sm px-1.5 text-xs leading-5">
-		<CheckIcon class="size-3" />Saved
-	</span>
+	<Badge variant="secondary"><CheckIcon />Saved</Badge>
 {:else}
-	<span class="text-muted-foreground rounded-sm border border-dashed px-1.5 text-xs leading-[18px] tabular-nums">
-		Partial · {partialPercent(progress.savedBytes, progress.size)}
-	</span>
+	<Badge variant="dashed" class="tabular-nums">Partial · {partialPercent(progress.savedBytes, progress.size)}</Badge>
 {/if}

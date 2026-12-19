@@ -19,10 +19,11 @@ describe("nameParts", () => {
 });
 
 describe("partialPercent", () => {
-	it("never shows a partial file as 0% or 100%", () => {
-		expect(partialPercent(1, 1000)).toBe("<1%");
-		expect(partialPercent(370, 1000)).toBe("37%");
-		expect(partialPercent(999, 1000)).toBe("99%");
+	it("never shows a partial file as 0 % or 100 %", () => {
+		expect(partialPercent(1, 1000)).toBe("<1 %");
+		expect(partialPercent(370, 1000)).toBe("37 %");
+		expect(partialPercent(999, 1000)).toBe("99 %");
+		expect(partialPercent(0, 0)).toBe("<1 %");
 	});
 });
 

@@ -30,20 +30,18 @@
 		name,
 		size,
 		open,
-		iconOnly = false,
 		inPlayer,
 	}: {
 		/** The file name to save as. */
 		name: string;
 		size: number;
 		open: () => ReadableStream<Uint8Array> | Promise<ReadableStream<Uint8Array>>;
-		/** Just the icon (in lists); otherwise the icon and "Download". */
-		iconOnly?: boolean;
 		/**
 		 * The player's control (design §6): a `.control` icon button, always
 		 * shown, `aria-disabled` until the file is complete, with a tooltip
 		 * portaled into `portal` (the player frame, so it shows in full screen).
-		 * With an `href` it is the service worker's attachment link.
+		 * With an `href` it is the service worker's attachment link. Without
+		 * `inPlayer`: the list row's `ghost icon-sm` icon button.
 		 */
 		inPlayer?: { state: PlayerDownload["state"]; percent: number; href: string | null; portal?: HTMLElement; hidden?: boolean };
 	} = $props();
@@ -62,7 +60,7 @@
 	});
 
 	const percent = $derived(saved !== null && size > 0 ? Math.floor((100 * saved) / size) : 0);
-	const title = $derived(error ? `Download failed: ${error}` : saved !== null ? `Saving… ${percent}%` : `Download ${name}`);
+	const title = $derived(error ? `Download failed: ${error}` : saved !== null ? `Saving… ${percent} %` : `Download ${name}`);
 
 	const ready = $derived(inPlayer?.state === "ready" && saved === null);
 	const tip = $derived(
@@ -124,7 +122,7 @@
 	{#if saved !== null}
 		<LoaderCircleIcon class="size-5 animate-spin" />
 	{:else}
-		<DownloadIcon class={["size-5", error && "text-red-400"]} />
+		<DownloadIcon class={["size-5", error && "text-destructive"]} />
 	{/if}
 {/snippet}
 
@@ -160,25 +158,18 @@
 					{/if}
 				{/snippet}
 			</Tooltip.Trigger>
-			<Tooltip.Content portalProps={{ to: inPlayer.portal }} sideOffset={8} role="tooltip" class="dark">{tip}</Tooltip.Content>
+			<!-- Inside the frame, and kept inside it (design §4.1 Tooltip): never cut by its edges. -->
+			<Tooltip.Content portalProps={{ to: inPlayer.portal }} collisionBoundary={inPlayer.portal} collisionPadding={8} sideOffset={8} role="tooltip" class="dark">
+				{tip}
+			</Tooltip.Content>
 		</Tooltip.Root>
 	</Tooltip.Provider>
 {:else}
-	<Button
-		variant={iconOnly ? "ghost" : "outline"}
-		size={iconOnly ? "icon-sm" : "sm"}
-		onclick={download}
-		disabled={saved !== null}
-		aria-label={title}
-		{title}
-		class={[error && "text-destructive", !iconOnly && "max-sm:w-8 max-sm:px-0"]}
-	>
+	<Button variant="ghost" size="icon-sm" onclick={download} disabled={saved !== null} aria-label={title} {title} class={[error && "text-destructive"]}>
 		{#if saved !== null}
 			<LoaderCircleIcon class="animate-spin" />
-			{#if !iconOnly}<span class="tabular-nums max-sm:sr-only">{percent}%</span>{/if}
 		{:else}
 			<DownloadIcon />
-			{#if !iconOnly}<span class="max-sm:sr-only">{error ? "Retry download" : "Download"}</span>{/if}
 		{/if}
 	</Button>
 {/if}

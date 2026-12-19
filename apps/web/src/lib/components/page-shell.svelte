@@ -32,9 +32,10 @@
 
 <div class={cn("flex min-h-dvh flex-col", className)}>
 	<div class={cn(PAGE_WIDTH, "flex flex-1 flex-col gap-5 pt-4 pb-8")}>
-		<header class="flex min-h-8 items-center gap-2">
+		<!-- 14 px apart on touch: the buttons' 44 px hit areas (docs/design.md §7) don't overlap. -->
+		<header class="flex min-h-8 items-center gap-2 pointer-coarse:gap-3.5">
 			{@render actions?.()}
-			<div class="ml-auto flex items-center gap-2">
+			<div class="ml-auto flex items-center gap-2 pointer-coarse:gap-3.5">
 				{@render end?.()}
 				{#if themeToggle}
 					<ModeToggle />

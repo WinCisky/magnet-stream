@@ -534,6 +534,17 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 				check(ok, `${where}: a settings menu lies outside the player frame: ${JSON.stringify(b)} in ${JSON.stringify(frameBox)}`);
 			}
 		};
+		/** Below `sm`, out of full screen, the frame (about 190 px tall) can't hold the menu's 44 px rows: it opens over the page, whole in the viewport. */
+		const inViewport = async (where: string) => {
+			const size = page.viewportSize();
+			const menus = page.locator('[data-slot="dropdown-menu-content"]');
+			for (let i = 0; i < (await menus.count()); i++) {
+				const b = await menus.nth(i).boundingBox();
+				const whole = await menus.nth(i).evaluate((el) => el.scrollHeight <= el.clientHeight + 1);
+				const ok = !!size && !!b && whole && b.x >= -1 && b.y >= -1 && b.x + b.width <= size.width + 1 && b.y + b.height <= size.height + 1;
+				check(ok, `${where}: the settings menu isn't whole in the viewport: ${JSON.stringify(b)} (scrolls: ${!whole})`);
+			}
+		};
 
 		// The bitrate is known once the browser read the index: 1×.
 		await windowAt(1, 40_000);
@@ -571,7 +582,7 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 		await atRate(3, "+ to 3×");
 		check((await focused()) !== "BODY", "focus fell to the page when + reached 3×");
 		// Back: to the Speed row, focused.
-		await page.getByRole("button", { name: "Back to settings" }).click();
+		await page.getByRole("menuitem", { name: "Back to settings" }).click();
 		await panel.waitFor({ state: "detached", timeout: 5_000 });
 		check((await speedRow.evaluate((el) => el === el.ownerDocument.activeElement)), "Back didn't focus the Speed row");
 		await page.keyboard.press("Escape");
@@ -586,9 +597,9 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 		check((await speedRow.count()) === 0, "on mobile the speed panel didn't replace the list");
 		await page.getByRole("radio", { name: "2", exact: true }).click();
 		await atRate(2, "the preset 2 on mobile");
-		await inFrame("375x667");
+		await inViewport("375x667");
 		await shoot("speed-panel-375x667.png");
-		await page.getByRole("button", { name: "Back to settings" }).click();
+		await page.getByRole("menuitem", { name: "Back to settings" }).click();
 		await speedRow.waitFor({ timeout: 5_000 });
 		check((await speedRow.innerText()).replace(/\s+/g, " ").trim() === "Speed 2×", "the back row doesn't lead to the list with 2×");
 		check((await speedRow.evaluate((el) => el === el.ownerDocument.activeElement)), "Back didn't focus the Speed row on mobile");

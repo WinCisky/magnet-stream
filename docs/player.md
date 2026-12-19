@@ -189,6 +189,15 @@ are serialised (`subtitleQueue`); off stays off across libmedia's renderer
 restarts (seek, replay). libmedia needs cross-origin isolation for
 subtitles (`subtitlesBlocked`).
 
+While the control bar shows, subtitles move up so the bar never covers
+them, and go back down when it hides (`video-player.svelte`, U5-05):
+libmedia's renderer (`.ASS-box`) is drawn above the bar's gradient and
+lifted past the seek bar (`--cue-lift`: the bar's height minus its
+see-through top, plus 8 px); native `<track>` cues live inside the
+`<video>`, under the bar, so Chromium's cue container is lifted by the
+whole bar (`--bar-lift`). No transition (design.md §7). While the cast
+still shows, libmedia's cues are hidden (they would draw over it).
+
 ## Native player (`NativePlayer`)
 
 - `<video preload=metadata src=/stream/<ih>/<file>>`. Chromium issues range
@@ -344,11 +353,38 @@ the native player reloads (above).
 ## The UI (`video-player.svelte`)
 
 - Centre button: play (`pressed`), "Play again" at the end (seek to 0).
+  It sits above the control bar (`z-10`): at 375 px the bar's touch areas
+  reach under it.
 - Click on the picture: play/pause; while the first play waits for its
   buffer, a click takes it back.
 - Seek bar / ←→ (10 s): a seek before the first play picks where it
-  starts and starts it.
-- Settings ⚙ (speed) and Shift+> / Shift+< (above).
+  starts and starts it. On touch the bar has a 44 px hit area (`::before`).
+- **The control bar** (design §6; `narrow` is `max-width: 639.98px`, the
+  `sm` breakpoint). Controls are `.control`, 36 × 36 px, 44 × 44 px on
+  touch (`pointer: coarse`).
+  - From `sm` up: play/pause, Back and Forward 10 s (as ← and →; the
+    receiver's position while casting), mute and the volume `Slider`
+    (both `aria-disabled` while casting, with the tooltip "Volume is set
+    on the TV"), the time, then Cast, Download, Subtitles (when there are
+    tracks), Audio (when more than one), Settings ⚙, Full screen.
+  - Below `sm`: play/pause, the time, Cast, Download, ⚙, Full screen. No
+    Back/Forward (the seek bar) and no mute or volume (the device's
+    volume).
+- **Settings ⚙** (design §6.1): from `sm` up, Speed opens its panel as a
+  sub-menu. Below `sm` the list has the rows "Speed · 1.25×", "Subtitles ·
+  <track or Off>" (when there are tracks) and "Audio · <track>" (when more
+  than one); a row opens its panel in place of the list, headed by a "Back
+  to settings" item (focus goes into the panel, and back to the row). The
+  menu stays in the frame from `sm` up and in full screen; below `sm`
+  outside full screen it opens over the page (portaled to `body`), upward
+  from ⚙, still `dark`: the frame (about 190 px tall at 375) can't hold its
+  44 px rows. Shift+> / Shift+< step the speed (above).
+- **Can't play** (design §6): the overlay says "This video can't be played
+  here" and why in a plain sentence (`player/errors.ts` `cantPlayReason`:
+  the browser can't play its format, the file looks damaged, or a generic
+  one), then "Recovery carries on." and the Download control. The
+  player's raw error text goes to the Diagnostics report only
+  (`diagnostics/recorder.ts` › playback, scrubbed; no file names).
 - `data-player` (native | libmedia), `data-buffered` (holds let go:
   `start:10.1`, `resume:5.0`, `…:end`), `data-rate` (the playback rate
   the player reports) and `data-current-ms` (the player's clock in ms,
@@ -838,3 +874,11 @@ Known limitations (not changed):
   "joining" lasts milliseconds on loopback and is only reported), goes red
   (ratio < 0.8, judged only from 15 s after its first rate on), its
   detail reads the rates and "Relay joined · 1 peer", then "Complete".
+- `e2e:layout` (`tools/e2e/src/layout/`, docs/design-audit.md): the
+  player's states (loading, playing, complete, can't play, the speed tag
+  and Download tooltips, ⚙ and its speed panel, subtitles, the cast
+  states) at 375×667 (touch) and 1920×1080, light and dark: every control
+  reachable at its centre and, on touch, 44 × 44 px (the seek bar by its
+  `::before`, the speed tag by its `::after`); at 375 the ⚙ menu over the
+  page with its "Subtitles · …" row and the Subtitles panel; no text
+  clipped or covered.

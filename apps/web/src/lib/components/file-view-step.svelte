@@ -485,7 +485,7 @@
 				<div class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 max-sm:flex-col" data-testid="progress-headline">
 					<p class="text-2xl font-semibold tabular-nums">
 						{view.percent}&nbsp;%
-						<span class="text-base font-normal text-muted-foreground">recovered</span>
+						<span class="text-sm font-normal text-muted-foreground">recovered</span>
 					</p>
 					<SpeedTag health={textHealth} swarm={textSnapshot?.phase === "recovering" ? textSnapshot.health : null} {playbackRate} />
 				</div>
@@ -556,7 +556,7 @@
 							<span class="truncate">{error}</span>
 						{/each}
 					{:else if view.status}
-						<LoaderCircleIcon class="size-3.5 shrink-0 animate-spin" />
+						<LoaderCircleIcon class="size-4 shrink-0 animate-spin" />
 						<span class="truncate">{view.status}</span>
 					{:else}
 						&nbsp;
@@ -592,7 +592,7 @@
 	<div class="flex max-h-[85dvh] flex-col">
 		<div class="flex items-start gap-2 border-b p-4">
 			<div class="min-w-0 flex-1">
-				<h2 class="font-medium">Choose another video</h2>
+				<h2 class="text-lg font-medium">Choose another video</h2>
 				<p class="text-muted-foreground text-sm"><FileName name={torrentName} /></p>
 			</div>
 			<Button variant="ghost" size="icon-sm" aria-label="Close" onclick={() => picker?.close()}>

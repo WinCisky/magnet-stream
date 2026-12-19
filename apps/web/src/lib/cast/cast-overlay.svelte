@@ -18,9 +18,17 @@
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import FramePill from "$lib/components/frame-pill.svelte";
 	import type { Snippet } from "svelte";
-	import type { CastView } from "./view";
+	import { lineParts, type CastView } from "./view";
 
 	let { view, children }: { view: CastView; children?: Snippet } = $props();
+
+	const parts = $derived(view.line ? lineParts(view.line) : null);
+	/**
+	 * What follows the name. Its leading space stays in the text (the line reads whole)
+	 * but isn't drawn (`whitespace-nowrap` drops it at the start of the item): the flex
+	 * gap stands in for it, and is gone when the rest wraps.
+	 */
+	const rest = $derived({ text: parts?.rest ?? "", spaced: /^\s/.test(parts?.rest ?? "") });
 </script>
 
 {#if view.frame}
@@ -28,7 +36,7 @@
 		<!-- Above the control bar (seek bar + buttons: 4.25rem from the bottom), whatever the frame's height. -->
 		<div class="absolute inset-x-0 top-0 bottom-[4.25rem] flex flex-col items-center justify-center gap-1 overflow-hidden px-6 py-2 text-center sm:gap-2" data-testid="cast-column">
 			<CastIcon class="size-8 shrink-0 text-white/60 max-sm:hidden" />
-			<p class="line-clamp-2 max-w-md text-sm font-medium wrap-anywhere text-white sm:text-base" data-testid="cast-title" title={view.frame.title}>{view.frame.title}</p>
+			<p class="line-clamp-2 max-w-md text-sm font-medium wrap-anywhere text-white sm:text-base" data-testid="cast-title" data-cut="cast-title" title={view.frame.title}>{view.frame.title}</p>
 			<p class="flex min-h-5 shrink-0 items-center gap-1.5 text-xs text-white/60 sm:text-sm" data-testid="cast-detail">
 				{#if view.frame.detail}
 					{#if view.frame.spinner}<LoaderCircleIcon class="size-4 animate-spin" />{/if}
@@ -54,8 +62,16 @@
 				data-kind={view.line.kind}
 				title={view.line.text + (view.line.tail ?? "")}
 			>
-				<!-- A long device name is cut, never what follows it ("playing here"). -->
-				<span class="flex min-w-0"><span class="truncate">{view.line.text}</span>{#if view.line.tail}<span class="shrink-0 whitespace-pre">{view.line.tail}</span>{/if}</span>
+				<!--
+					Only a long device name is cut, never what happened nor "playing here" (`data-cut`:
+					the layout e2e allows this cut and the title's two lines only). Below `sm` the rest may take a second line, never a third: what comes before the name and the
+					name are one item (the name shrinks), the rest the other. The space between them is
+					the flex gap, so a wrapped rest doesn't start with one (`rest`).
+				-->
+				<span class={["flex min-w-0 justify-center max-sm:flex-wrap", rest.spaced && "gap-x-1"]}
+					><span class="flex min-w-0">{#if parts?.lead}<span class="shrink-0 whitespace-pre">{parts.lead}</span>{/if}<span class="min-w-0 truncate" data-cut="device-name">{parts?.name}</span></span
+					>{#if rest.text}<span class="shrink-0 whitespace-nowrap">{rest.text}</span>{/if}</span
+				>
 			</FramePill>
 		{/if}
 	</div>

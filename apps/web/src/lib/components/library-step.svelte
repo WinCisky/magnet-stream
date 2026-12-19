@@ -11,15 +11,13 @@
 	// shown, never logged.
 	import { onMount, untrack } from "svelte";
 	import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
-	import CheckIcon from "@lucide/svelte/icons/check";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import SearchIcon from "@lucide/svelte/icons/search";
-	import { Badge } from "$lib/components/ui/badge/index.js";
 	import { Button } from "$lib/components/ui/button/index.js";
 	import { Input } from "$lib/components/ui/input/index.js";
 	import { Switch } from "$lib/components/ui/switch/index.js";
 	import * as Tabs from "$lib/components/ui/tabs/index.js";
-	import { formatBytes, partialPercent } from "$lib/magnet/files";
+	import { formatBytes } from "$lib/magnet/files";
 	import {
 		deleteAllSaved,
 		deleteSavedFile,
@@ -40,6 +38,7 @@
 	import FileName from "./file-name.svelte";
 	import ListRow, { LIST_CLASS } from "./list-row.svelte";
 	import PageShell from "./page-shell.svelte";
+	import SavedBadge from "./saved-badge.svelte";
 
 	let {
 		tab,
@@ -107,10 +106,16 @@
 		return path.split("/").at(-1) ?? path;
 	}
 
-	/** "Show / Season 1": the torrent and the folders the file sits in. */
+	/** "Show / Season 1": the torrent and the folders the file sits in. Empty when the torrent is the file itself. */
 	function where(f: SavedFile): string {
+		if (f.path === f.torrentName) return "";
 		const folders = f.path.split("/").slice(0, -1);
 		return [f.torrentName, ...folders].join(" / ");
+	}
+
+	/** "Show / S1 · 1.4 GB" (the size alone for a one-file torrent), "896.00 KB of 2.50 MB" while partial. */
+	function sizeText(f: SavedFile): string {
+		return f.complete ? formatBytes(f.size) : `${formatBytes(f.savedBytes)} of ${formatBytes(f.size)}`;
 	}
 
 	// --- History ---
@@ -214,7 +219,8 @@
 	function historyMeta(entry: HistoryEntry): string {
 		const parts = [`opened ${openedAgo(entry.lastOpenedAt, now)}`];
 		const last = entry.lastFile === null ? undefined : savedNames.get(`${entry.infoHash}:${entry.lastFile}`);
-		if (last) parts.push(`last: ${last}`);
+		// A one-file torrent's last file is the row's own name.
+		if (last && last !== entryName(entry)) parts.push(`last: ${last}`);
 		return parts.join(" · ");
 	}
 
@@ -311,18 +317,14 @@
 								{#each shownFiles as f (fileKey(f))}
 									<ListRow name={baseName(f.path)} onclick={() => onOpen(f.magnet, f.index, "saved")} slots={2}>
 										{#snippet badge()}
-											{#if f.complete}
-												<Badge variant="secondary"><CheckIcon />Saved</Badge>
-											{:else}
-												<Badge variant="dashed" class="tabular-nums">Partial · {partialPercent(f.savedBytes, f.size)}</Badge>
-											{/if}
+											<SavedBadge progress={f} />
 										{/snippet}
 										{#snippet meta()}
-											<FileName name={where(f)} /> · {#if f.complete}{formatBytes(f.size)}{:else}{formatBytes(f.savedBytes)} of {formatBytes(f.size)}{/if}
+											{#if where(f)}<FileName name={where(f)} /> · {/if}{sizeText(f)}
 										{/snippet}
 										{#snippet actions()}
 											{#if f.complete}
-												<DownloadButton name={baseName(f.path)} size={f.size} open={() => savedFileBytes(f.infoHash, f.index)} iconOnly />
+												<DownloadButton name={baseName(f.path)} size={f.size} open={() => savedFileBytes(f.infoHash, f.index)} />
 											{/if}
 											<ConfirmDelete
 												label={`Delete ${f.path}`}

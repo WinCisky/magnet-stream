@@ -1213,7 +1213,7 @@ gateway configuration: …`).
 | `PUBLIC_LOOKUP_CAP_SECONDS` | hard cap on one file-list lookup (a non-positive or non-numeric value: the default) | `120` | no |
 | `PUBLIC_WEBRTC_ICE_SERVERS` | WebRTC ICE servers: `stun:`/`stuns:` URLs (at most 4), `none`, or `off` (no WebRTC) | `stun:stun.l.google.com:19302` | no |
 | `PUBLIC_CAST_APP_ID` | the Cast App ID (8 hex digits) of the custom receiver at `<SITE_URL>/receiver/` (*Chromecast*); unset or malformed: no Cast, nothing loaded (the build does not fail; the deploy workflow rejects a malformed one) | unset | no (the App ID is public by design) |
-| `PUBLIC_CAST_TEST_HOOK` | **tests only** (`e2e:cast`, `e2e:cast:libmedia`): `1` makes the player take its Cast adapter and timeouts from the page (`window.__mwCastTestAdapter`, `cast/test-hook.ts`) instead of the Cast SDK. Never set for a deploy: `check:dist` fails a build that contains the hook | unset (no hook in the bundle) | no |
+| `PUBLIC_CAST_TEST_HOOK` | **tests only** (`e2e:cast`, `e2e:cast:libmedia`, `e2e:layout`): `1` makes the player take its Cast adapter and timeouts from the page (`window.__mwCastTestAdapter`, `cast/test-hook.ts`) instead of the Cast SDK. Never set for a deploy: `check:dist` fails a build that contains the hook | unset (no hook in the bundle) | no |
 
 ### Deploy workflow (GitHub environment `production`)
 

@@ -9,6 +9,7 @@
 	import PlayIcon from "@lucide/svelte/icons/play";
 	import PauseIcon from "@lucide/svelte/icons/pause";
 	import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
+	import RotateCwIcon from "@lucide/svelte/icons/rotate-cw";
 	import Volume2Icon from "@lucide/svelte/icons/volume-2";
 	import VolumeXIcon from "@lucide/svelte/icons/volume-x";
 	import MaximizeIcon from "@lucide/svelte/icons/maximize";
@@ -23,8 +24,9 @@
 	import { mergeProps } from "bits-ui";
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
 	import * as Tooltip from "$lib/components/ui/tooltip/index.js";
+	import { Slider } from "$lib/components/ui/slider/index.js";
 	import DownloadButton, { type PlayerDownload } from "$lib/components/download-button.svelte";
-	import PlaybackSpeed from "$lib/components/playback-speed.svelte";
+	import PlaybackSpeed, { panelHeader } from "$lib/components/playback-speed.svelte";
 	import FramePill from "$lib/components/frame-pill.svelte";
 	import CastButton from "$lib/cast/cast-button.svelte";
 	import CastOverlay from "$lib/cast/cast-overlay.svelte";
@@ -42,6 +44,7 @@
 	import { probeCodecs } from "./probe";
 	import type { ByteSource, SubtitleSource } from "./source";
 	import { formatTime } from "./time";
+	import { cantPlayReason } from "./errors";
 	import { formatRate, loadRate, normalizeRate, rateForKey, saveRate } from "./speed";
 
 	let {
@@ -97,7 +100,11 @@
 	let pressed = $state(false);
 	let fullscreen = $state(false);
 	let active = $state(true);
-	let menuOpen = $state(false);
+	/** Which of the player's menus is open: while one is, the bar stays up. */
+	let settingsOpen = $state(false);
+	let castOpen = $state(false);
+	let audioOpen = $state(false);
+	let subtitlesOpen = $state(false);
 	/** The pointer rests on the control bar: keep it up. */
 	let overControls = $state(false);
 	/** Seek bar position while dragging (fraction), else null. */
@@ -114,13 +121,26 @@
 	let wantedRate = 1;
 	/** The rate in force, as the player reports it (shown, stepped from, and told to the page). */
 	let rate = $state(1);
-	/** Settings menu: the speed sub-menu (desktop), or the speed panel in place of the list (mobile). */
+	/**
+	 * Settings menu: the speed sub-menu (desktop), or on mobile a panel in
+	 * place of the list (speed; subtitles and audio, whose own controls are
+	 * left out of the bar there: design §6, §6.1).
+	 */
 	let speedOpen = $state(false);
-	let settingsPanel: "speed" | null = $state(null);
+	type SettingsPanel = "speed" | "subtitles" | "audio";
+	let settingsPanel: SettingsPanel | null = $state(null);
 	let settingsContent: HTMLElement | null = $state(null);
 	let speedContent: HTMLElement | null = $state(null);
-	/** Design §6.1: below 640 px the panel replaces the menu's list. */
+	/**
+	 * Below `sm` (640 px): the mobile control set (design §6: no back /
+	 * forward, no mute and volume, subtitles and audio in the ⚙ menu), whose
+	 * panels replace the menu's list (§6.1).
+	 */
 	const narrow = new MediaQuery("(max-width: 639.98px)");
+	/** The ⚙ menu stays inside the frame, except below `sm` out of full screen (the frame is too short for its rows there). */
+	const settingsInFrame = $derived(!narrow.current || fullscreen);
+	/** The volume slider (the Slider primitive): its thumb is named and turned off here. */
+	let volumeSlider: HTMLElement | null = $state(null);
 
 	/**
 	 * Casting (U4-05, docs/player.md › Casting › The UI): the machine's host
@@ -153,7 +173,48 @@
 		// Controls gone, or the cast over: the tooltip mustn't stay over the picture.
 		if (!remote || !showControls) volumeTip = null;
 	});
+	// Below `sm` the desktop-only menus and the volume controls unmount without a close event: nothing stays open for when they come back.
+	$effect(() => {
+		if (!narrow.current) return;
+		audioOpen = false;
+		subtitlesOpen = false;
+		volumeTip = null;
+	});
+	/**
+	 * A menu is open. The audio and subtitles menus are desktop only: crossing
+	 * below `sm` unmounts them without a close event, so they don't count then
+	 * (and are reset, below).
+	 */
+	const menuOpen = $derived(settingsOpen || castOpen || (!narrow.current && (audioOpen || subtitlesOpen)));
 	const showControls = $derived(remote || !playing || active || overControls || menuOpen || dragging !== null);
+	/** The control bar's height (gradient included), to lift subtitles above it while it shows. */
+	let barHeight = $state(0);
+	/** How far subtitles move up while the bar shows: past the seek bar, not the see-through top of the gradient (`pt-8`), plus 8 px. */
+	const cueLift = $derived(showControls && barHeight > 0 ? Math.max(0, barHeight - 24) : 0);
+	/** Before the first play, while the header is read: said in the frame's top slot (design §6.3). */
+	const readingHeader = $derived(!remote && !pressed && (!s || s.status === "loading"));
+	/** The page's volume as the slider shows it. */
+	const volume = $derived(s?.muted ? 0 : (s?.volume ?? 1));
+
+	// The slider primitive names neither its thumb nor its state: the thumb is what assistive tech reads.
+	$effect(() => {
+		const thumb = volumeSlider?.querySelector('[role="slider"]');
+		if (!thumb) return;
+		thumb.setAttribute("aria-label", "Volume");
+		thumb.setAttribute("aria-valuetext", `${Math.round(volume * 100)} %`);
+		if (remote) thumb.setAttribute("aria-disabled", "true");
+		else thumb.removeAttribute("aria-disabled");
+	});
+
+	/** The volume slider moved: the page's volume, unless casting (the TV's: the slider stays where it was). */
+	function setVolume(v: number) {
+		if (remote) {
+			volumeTip = "slider";
+			return;
+		}
+		player?.setMuted(v === 0);
+		player?.setVolume(v);
+	}
 
 	onMount(() => {
 		const container = stage;
@@ -355,18 +416,35 @@
 		onRate?.(next);
 	}
 
-	async function openSpeedPanel() {
-		settingsPanel = "speed";
-		await tick();
-		settingsContent?.querySelector<HTMLElement>('[role="slider"]')?.focus();
+	/** The ⚙ menu's Subtitles row (mobile): the track shown, or "Off". */
+	function subtitleValue(st: PlayerState): string {
+		return st.subtitleTracks.find((t) => t.key === st.subtitle)?.label ?? "Off";
 	}
 
-	/** Back from the speed panel to the settings list: focus goes to its Speed row (not lost to the page). */
-	async function closeSpeedPanel() {
+	/** The ⚙ menu's Audio row (mobile): the track playing. */
+	function audioValue(st: PlayerState): string {
+		return st.audioTracks.find((t) => t.id === st.audioId)?.label ?? "—";
+	}
+
+	/** Mobile: a row of the settings list opens its panel in place of the list; focus goes into it. */
+	async function openPanel(panel: SettingsPanel) {
+		settingsPanel = panel;
+		await tick();
+		const into =
+			panel === "speed"
+				? settingsContent?.querySelector<HTMLElement>('[role="slider"]')
+				: (settingsContent?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]') ??
+					settingsContent?.querySelector<HTMLElement>('[role="menuitemradio"]'));
+		into?.focus();
+	}
+
+	/** Back from a panel to the settings list: focus goes to the row that opened it (not lost to the page). */
+	async function closePanel() {
+		const from = settingsPanel ?? "speed";
 		settingsPanel = null;
 		speedOpen = false;
 		await tick();
-		settingsContent?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+		settingsContent?.querySelector<HTMLElement>(`[data-settings-row="${from}"]`)?.focus();
 	}
 
 	/** A tap on the picture shows hidden controls first (touch screens have no hover). */
@@ -442,7 +520,8 @@
 		// While casting the keys drive the receiver, even if the page's (paused) player failed meanwhile.
 		if (!s || (s.status === "error" && !remote) || e.metaKey || ((e.ctrlKey || e.altKey) && !altGraph)) return;
 		const target = e.target as HTMLElement | null;
-		if (target?.closest("input, textarea, select, [contenteditable], dialog, [role=menu]")) return;
+		// A slider (the volume) takes its own arrows.
+		if (target?.closest("input, textarea, select, [contenteditable], dialog, [role=menu], [role=slider]:not([tabindex='-1'])")) return;
 		if (document.querySelector("dialog[open]")) return;
 		// Shift+> / Shift+<: 0.25 faster / slower, like YouTube.
 		const stepped = rateForKey(e.key, shownRate);
@@ -485,10 +564,74 @@
 
 <svelte:window onkeydown={onKey} />
 
+{#snippet volumeNote()}
+	<!-- In the frame (dark whatever the theme) and kept inside it (design §4.1 Tooltip). -->
+	<Tooltip.Content portalProps={{ to: frame }} collisionBoundary={frame} collisionPadding={8} sideOffset={8} role="tooltip" class="dark">{VOLUME_NOTE}</Tooltip.Content>
+{/snippet}
+
+<!-- The audio and subtitle lists: in their own menus on desktop, in the ⚙ menu's panels on mobile (design §6.1). -->
+{#snippet audioList(st: PlayerState)}
+	{#if castUi.audioNote}
+		<!-- Casting to a TV that plays only the file's default track (its hello): said, not pretended. -->
+		<p id={audioNoteId} class="text-muted-foreground px-2 pb-1.5 text-xs" data-testid="cast-audio-note">{castUi.audioNote}</p>
+	{/if}
+	<DropdownMenu.RadioGroup
+		aria-label="Audio"
+		aria-describedby={castUi.audioNote ? audioNoteId : undefined}
+		value={String(st.audioId)}
+		onValueChange={(v) => selectAudio(Number(v))}
+	>
+		{#each st.audioTracks as track (track.id)}
+			<DropdownMenu.RadioItem value={String(track.id)} disabled={castUi.audioNote !== null}>
+				<span class="min-w-0 flex-1 wrap-anywhere">{track.label}</span>
+				<span class="text-muted-foreground shrink-0 text-xs">{track.detail}</span>
+			</DropdownMenu.RadioItem>
+		{/each}
+	</DropdownMenu.RadioGroup>
+{/snippet}
+
+{#snippet subtitleList(st: PlayerState)}
+	{@const own = st.subtitleTracks.filter((t) => !t.external)}
+	{@const files = st.subtitleTracks.filter((t) => t.external)}
+	{#if st.subtitlesBlocked}
+		<p class="text-muted-foreground px-2 pb-1.5 text-xs">Subtitles can't show until the page is reloaded.</p>
+	{/if}
+	{#if st.subtitleError}
+		<p class="text-destructive px-2 pb-1.5 text-xs wrap-anywhere">{st.subtitleError}</p>
+	{/if}
+	<DropdownMenu.RadioGroup aria-label="Subtitles" value={st.subtitle ?? "off"} onValueChange={(v) => player?.selectSubtitle(v === "off" ? null : v)}>
+		<DropdownMenu.RadioItem value="off">Off</DropdownMenu.RadioItem>
+		{#each own as track (track.key)}
+			<DropdownMenu.RadioItem value={track.key} disabled={!track.supported}>
+				<span class="min-w-0 flex-1 wrap-anywhere">{track.label}</span>
+				<span class="text-muted-foreground shrink-0 text-xs">{track.detail}</span>
+			</DropdownMenu.RadioItem>
+		{/each}
+		{#if files.length > 0}
+			<DropdownMenu.Separator />
+			<DropdownMenu.Label class="text-muted-foreground text-xs font-normal">Subtitle files</DropdownMenu.Label>
+			{#each files as track (track.key)}
+				<DropdownMenu.RadioItem value={track.key}>
+					<span class="min-w-0 flex-1 wrap-anywhere">{track.label}</span>
+					{#if st.subtitleLoading === track.key}
+						<LoaderCircleIcon class="text-muted-foreground size-4 shrink-0 animate-spin" />
+					{:else}
+						<span class="text-muted-foreground shrink-0 text-xs">{track.detail}</span>
+					{/if}
+				</DropdownMenu.RadioItem>
+			{/each}
+		{/if}
+	</DropdownMenu.RadioGroup>
+{/snippet}
+
+
 <div
 	bind:this={frame}
-	class="player-frame group relative w-full overflow-hidden bg-black select-none {fullscreen ? 'h-full' : 'aspect-video rounded-lg'}"
+	class="player-frame dark group relative w-full overflow-hidden bg-black text-white select-none {fullscreen ? 'h-full' : 'aspect-video rounded-lg'}"
 	class:cursor-none={!showControls}
+	style:--cue-lift="{cueLift}px"
+	style:--bar-lift="{showControls ? barHeight : 0}px"
+	data-cast-still={castUi.frame ? "" : undefined}
 	role="region"
 	aria-label="Video player"
 	data-player={chosen}
@@ -523,7 +666,10 @@
 
 	<!-- Casting: the dark frame while the receiver plays, and the one status line (design §6.3). -->
 	<CastOverlay view={castUi}>
-		<!-- Under the cast line, in the same slot: the two never overlap (a failed cast whose local restart was refused sound shows both). -->
+		<!-- Under the cast line, in the same slot: they never overlap (a failed cast whose local restart was refused sound shows both). -->
+		{#if readingHeader}
+			<FramePill icon="spinner">Reading the video's header…</FramePill>
+		{/if}
 		{#if askSound}
 			<FramePill onclick={() => void player?.resumeSound()}>
 				<VolumeXIcon class="size-4 shrink-0" />
@@ -536,10 +682,12 @@
 		<!-- The receiver has playback: nothing of the page's player shows over the frame. -->
 	{:else if s?.status === "error"}
 		<div class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 p-6 text-center">
-			<CircleAlertIcon class="size-8 text-red-400" />
+			<!-- Below `sm` the icon is left out, as on the cast still: the frame is about 190 px tall there. -->
+			<CircleAlertIcon class="size-8 shrink-0 text-destructive max-sm:hidden" />
 			<p class="font-medium">This video can't be played here</p>
-			<p class="max-w-md text-sm text-white/60 wrap-anywhere">{s.error}</p>
-			<p class="text-xs text-white/50">Recovery carries on.</p>
+			<!-- Why, in words (design §6): the player's raw error is in the Diagnostics report only. -->
+			<p class="max-w-md text-sm text-white/80" data-testid="cant-play-reason">{cantPlayReason(s.error)}</p>
+			<p class="text-xs text-white/60">Recovery carries on.</p>
 			{#if download}
 				<!-- The same control as in the bar: the file can still be saved once it is complete. -->
 				<div class="text-white">
@@ -557,9 +705,10 @@
 			<FramePill icon="spinner">{s?.waiting ? "Waiting for data…" : "Loading…"}</FramePill>
 		</div>
 	{:else if !pressed || s?.status === "ended"}
+		<!-- Above the control bar: on a phone the bar (44 px controls, the seek bar's touch area) reaches under it. -->
 		<button
 			type="button"
-			class="absolute top-1/2 left-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-white/90 text-black shadow-lg transition-transform hover:scale-105 disabled:opacity-60"
+			class="absolute top-1/2 left-1/2 z-10 flex size-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-white/90 text-black shadow-lg transition-transform hover:scale-105 disabled:opacity-60"
 			aria-label={s?.status === "ended" ? "Play again" : "Play"}
 			onclick={() => (s?.status === "ended" ? seekTo(0) : play())}
 		>
@@ -569,17 +718,13 @@
 				<PlayIcon class="ml-1 size-7 fill-current" />
 			{/if}
 		</button>
-		{#if !s || s.status === "loading"}
-			<p class="pointer-events-none absolute right-0 bottom-16 left-0 text-center text-xs text-white/60">
-				Reading the video's header…
-			</p>
-		{/if}
 	{/if}
 
 	<!-- While casting the controls stay: they drive the receiver even if the page's (paused) player failed. -->
 	{#if s && (s.status !== "error" || remote)}
 		<div
-			class="absolute right-0 bottom-0 left-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-3 pt-8 pb-2 transition-opacity duration-200"
+			bind:clientHeight={barHeight}
+			class="absolute right-0 bottom-0 left-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-3 pt-8 pb-2 pointer-coarse:px-2 transition-opacity duration-200"
 			class:opacity-0={!showControls}
 			class:pointer-events-none={!showControls}
 			onpointerenter={(e) => (overControls = e.pointerType === "mouse")}
@@ -588,7 +733,7 @@
 			<!-- Seek bar: what's in (approximate: bytes mapped to time), played, and the hover time. -->
 			<div
 				bind:this={bar}
-				class="relative flex h-4 cursor-pointer touch-none items-center"
+				class="relative flex h-4 cursor-pointer touch-none items-center pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-top-7 pointer-coarse:before:bottom-0 pointer-coarse:before:content-['']"
 				role="slider"
 				tabindex="-1"
 				aria-label="Seek"
@@ -621,7 +766,11 @@
 				{/if}
 			</div>
 
-			<div class="flex items-center gap-1 text-white">
+			<!--
+				The bar (design §6). Below `sm`, the mobile set: play, time, spacer, cast,
+				download, ⚙ (speed, subtitles, audio), full screen; 44 px controls on touch.
+			-->
+			<div class="flex items-center gap-1 pointer-coarse:gap-0">
 				<button type="button" class="control" aria-label={playing ? "Pause" : "Play"} onclick={toggle}>
 					{#if playing}
 						<PauseIcon class="size-5 fill-current" />
@@ -629,73 +778,74 @@
 						<PlayIcon class="size-5 fill-current" />
 					{/if}
 				</button>
-				<!-- Casting: both stay (no layout shift) but are off, aria-disabled as the Download control is, with a tooltip (a tap shows it too). -->
-				<Tooltip.Provider>
-					<Tooltip.Root open={volumeTip === "mute"} onOpenChange={(o) => (volumeTip = o ? "mute" : volumeTip === "mute" ? null : volumeTip)} disabled={!remote}>
-						<Tooltip.Trigger>
-							{#snippet child({ props })}
-								<button
-									{...mergeProps(props, {
-										onclick: (e: MouseEvent) => {
-											if (remote) {
+				{#if !narrow.current}
+					<!-- As ← and → (the receiver's position while casting). -->
+					<button type="button" class="control" aria-label="Back 10 seconds" onclick={() => seekTo(position - SKIP_MS)}>
+						<RotateCcwIcon class="size-5" />
+					</button>
+					<button type="button" class="control" aria-label="Forward 10 seconds" onclick={() => seekTo(position + SKIP_MS)}>
+						<RotateCwIcon class="size-5" />
+					</button>
+					<!-- Casting: both stay (no layout shift) but are off, aria-disabled as the Download control is, with a tooltip (a tap shows it too). -->
+					<Tooltip.Provider>
+						<Tooltip.Root open={volumeTip === "mute"} onOpenChange={(o) => (volumeTip = o ? "mute" : volumeTip === "mute" ? null : volumeTip)} disabled={!remote}>
+							<Tooltip.Trigger>
+								{#snippet child({ props })}
+									<button
+										{...mergeProps(props, {
+											onclick: (e: MouseEvent) => {
+												if (remote) {
+													e.preventDefault();
+													volumeTip = "mute";
+												} else player?.setMuted(!s?.muted);
+											},
+										})}
+										type="button"
+										class="control"
+										aria-label={s?.muted ? "Unmute" : "Mute"}
+										aria-disabled={remote ? "true" : undefined}
+										data-testid="mute"
+									>
+										{#if s?.muted || s?.volume === 0}
+											<VolumeXIcon class="size-5" />
+										{:else}
+											<Volume2Icon class="size-5" />
+										{/if}
+									</button>
+								{/snippet}
+							</Tooltip.Trigger>
+							{@render volumeNote()}
+						</Tooltip.Root>
+						<Tooltip.Root open={volumeTip === "slider"} onOpenChange={(o) => (volumeTip = o ? "slider" : volumeTip === "slider" ? null : volumeTip)} disabled={!remote}>
+							<!-- The thumb inside takes focus: the slider's root is no tab stop of its own. -->
+							<Tooltip.Trigger tabindex={-1}>
+								{#snippet child({ props })}
+									<Slider
+										{...mergeProps(props, {
+											// Casting: the slider's keys do nothing (the thumb would move the page's volume).
+											onkeydowncapture: (e: KeyboardEvent) => {
+												if (!remote || e.key === "Tab") return;
 												e.preventDefault();
-												volumeTip = "mute";
-											} else player?.setMuted(!s?.muted);
-										},
-									})}
-									type="button"
-									class="control"
-									aria-label={s?.muted ? "Unmute" : "Mute"}
-									aria-disabled={remote ? "true" : undefined}
-									data-testid="mute"
-								>
-									{#if s?.muted || s?.volume === 0}
-										<VolumeXIcon class="size-5" />
-									{:else}
-										<Volume2Icon class="size-5" />
-									{/if}
-								</button>
-							{/snippet}
-						</Tooltip.Trigger>
-						<Tooltip.Content portalProps={{ to: frame }} sideOffset={8} role="tooltip" class="dark">{VOLUME_NOTE}</Tooltip.Content>
-					</Tooltip.Root>
-					<Tooltip.Root open={volumeTip === "slider"} onOpenChange={(o) => (volumeTip = o ? "slider" : volumeTip === "slider" ? null : volumeTip)} disabled={!remote}>
-						<Tooltip.Trigger>
-							{#snippet child({ props })}
-								<input
-									{...mergeProps(props, {
-										oninput: (e: Event & { currentTarget: HTMLInputElement }) => {
-											const el = e.currentTarget;
-											if (remote) {
-												// Not the page's volume: back to where it was.
-												el.value = String(s?.muted ? 0 : (s?.volume ?? 0));
+												e.stopPropagation();
 												volumeTip = "slider";
-												return;
-											}
-											const v = Number(el.value);
-											player?.setMuted(v === 0);
-											player?.setVolume(v);
-										},
-										onkeydown: (e: KeyboardEvent) => {
-											if (remote && e.key !== "Tab") e.preventDefault();
-										},
-									})}
-									type="range"
-									min="0"
-									max="1"
-									step="0.05"
-									value={s?.muted ? 0 : (s?.volume ?? 1)}
-									aria-label="Volume"
-									aria-disabled={remote ? "true" : undefined}
-									class="hidden w-20 accent-white sm:block {remote ? 'opacity-50' : ''}"
-									data-testid="volume"
-								/>
-							{/snippet}
-						</Tooltip.Trigger>
-						<Tooltip.Content portalProps={{ to: frame }} sideOffset={8} role="tooltip" class="dark">{VOLUME_NOTE}</Tooltip.Content>
-					</Tooltip.Root>
-				</Tooltip.Provider>
-				<span class="ml-1 text-xs text-white/80 tabular-nums">
+											},
+										})}
+										bind:ref={volumeSlider}
+										type="single"
+										bind:value={() => volume, setVolume}
+										min={0}
+										max={1}
+										step={0.05}
+										class={["w-20", remote && "opacity-50"]}
+										data-testid="volume"
+									/>
+								{/snippet}
+							</Tooltip.Trigger>
+							{@render volumeNote()}
+						</Tooltip.Root>
+					</Tooltip.Provider>
+				{/if}
+				<span class="ml-1 text-xs whitespace-nowrap text-white/80 tabular-nums pointer-coarse:ml-0">
 					{formatTime(shown * duration)} / {formatTime(duration)}
 				</span>
 				<span class="flex-1"></span>
@@ -706,7 +856,7 @@
 					{frame}
 					onCast={startCast}
 					onStop={() => cast?.send({ type: "stop" })}
-					onOpenChange={(open) => (menuOpen = open)}
+					onOpenChange={(open) => (castOpen = open)}
 					onFocusLost={() => frame?.querySelector<HTMLElement>("button.control")?.focus()}
 				/>
 
@@ -719,8 +869,9 @@
 					/>
 				{/if}
 
-				{#if s.audioTracks.length > 1}
-					<DropdownMenu.Root onOpenChange={(open) => (menuOpen = open)}>
+				<!-- Desktop only: below `sm` both are rows of the ⚙ menu. Menus open upward and stay in the frame (also in full screen). -->
+				{#if !narrow.current && s.audioTracks.length > 1}
+					<DropdownMenu.Root bind:open={audioOpen}>
 						<DropdownMenu.Trigger>
 							{#snippet child({ props })}
 								<button {...props} type="button" class="control" aria-label="Audio track">
@@ -729,36 +880,22 @@
 							{/snippet}
 						</DropdownMenu.Trigger>
 						<DropdownMenu.Content
+							side="top"
 							align="end"
+							collisionBoundary={frame}
+							collisionPadding={8}
 							portalProps={{ to: frame }}
 							class="dark [color-scheme:dark] max-h-72 w-64"
 							aria-describedby={castUi.audioNote ? audioNoteId : undefined}
 						>
 							<DropdownMenu.Label>Audio</DropdownMenu.Label>
-							{#if castUi.audioNote}
-								<!-- Casting to a TV that plays only the file's default track (its hello): said, not pretended. -->
-								<p id={audioNoteId} class="px-2 pb-1.5 text-xs text-amber-300" data-testid="cast-audio-note">{castUi.audioNote}</p>
-							{/if}
-							<DropdownMenu.RadioGroup
-								aria-describedby={castUi.audioNote ? audioNoteId : undefined}
-								value={String(s.audioId)}
-								onValueChange={(v) => selectAudio(Number(v))}
-							>
-								{#each s.audioTracks as track (track.id)}
-									<DropdownMenu.RadioItem value={String(track.id)} disabled={castUi.audioNote !== null}>
-										<span class="min-w-0 flex-1 wrap-anywhere">{track.label}</span>
-										<span class="text-muted-foreground shrink-0 text-xs">{track.detail}</span>
-									</DropdownMenu.RadioItem>
-								{/each}
-							</DropdownMenu.RadioGroup>
+							{@render audioList(s)}
 						</DropdownMenu.Content>
 					</DropdownMenu.Root>
 				{/if}
 
-				{#if s.subtitleTracks.length > 0}
-					{@const own = s.subtitleTracks.filter((t) => !t.external)}
-					{@const files = s.subtitleTracks.filter((t) => t.external)}
-					<DropdownMenu.Root onOpenChange={(open) => (menuOpen = open)}>
+				{#if !narrow.current && s.subtitleTracks.length > 0}
+					<DropdownMenu.Root bind:open={subtitlesOpen}>
 						<DropdownMenu.Trigger>
 							{#snippet child({ props })}
 								<button
@@ -778,50 +915,27 @@
 								</button>
 							{/snippet}
 						</DropdownMenu.Trigger>
-						<DropdownMenu.Content align="end" portalProps={{ to: frame }} class="dark [color-scheme:dark] max-h-80 w-72">
+						<DropdownMenu.Content
+							side="top"
+							align="end"
+							collisionBoundary={frame}
+							collisionPadding={8}
+							portalProps={{ to: frame }}
+							class="dark [color-scheme:dark] max-h-80 w-72"
+						>
 							<DropdownMenu.Label>Subtitles</DropdownMenu.Label>
-							{#if s.subtitlesBlocked}
-								<p class="px-2 pb-1.5 text-xs text-amber-300">
-									Subtitles can't show until the page is reloaded.
-								</p>
-							{/if}
-							{#if s.subtitleError}
-								<p class="px-2 pb-1.5 text-xs text-red-400 wrap-anywhere">{s.subtitleError}</p>
-							{/if}
-							<DropdownMenu.RadioGroup
-								value={s.subtitle ?? "off"}
-								onValueChange={(v) => player?.selectSubtitle(v === "off" ? null : v)}
-							>
-								<DropdownMenu.RadioItem value="off">Off</DropdownMenu.RadioItem>
-								{#each own as track (track.key)}
-									<DropdownMenu.RadioItem value={track.key} disabled={!track.supported}>
-										<span class="min-w-0 flex-1 wrap-anywhere">{track.label}</span>
-										<span class="text-muted-foreground shrink-0 text-xs">{track.detail}</span>
-									</DropdownMenu.RadioItem>
-								{/each}
-								{#if files.length > 0}
-									<DropdownMenu.Separator />
-									<DropdownMenu.Label class="text-muted-foreground text-xs font-normal">Subtitle files</DropdownMenu.Label>
-									{#each files as track (track.key)}
-										<DropdownMenu.RadioItem value={track.key}>
-											<span class="min-w-0 flex-1 wrap-anywhere">{track.label}</span>
-											{#if s.subtitleLoading === track.key}
-												<LoaderCircleIcon class="text-muted-foreground size-3.5 shrink-0 animate-spin" />
-											{:else}
-												<span class="text-muted-foreground shrink-0 text-xs">{track.detail}</span>
-											{/if}
-										</DropdownMenu.RadioItem>
-									{/each}
-								{/if}
-							</DropdownMenu.RadioGroup>
+							{@render subtitleList(s)}
 						</DropdownMenu.Content>
 					</DropdownMenu.Root>
 				{/if}
 
-				<!-- Settings (design §6.1): speed; a sub-menu on desktop, the panel in place of the list on mobile. -->
+				<!--
+					Settings (design §6.1): speed, a sub-menu on desktop; on mobile the rows
+					Speed, Subtitles and Audio, each opening its panel in place of the list.
+				-->
 				<DropdownMenu.Root
 					onOpenChange={(open) => {
-						menuOpen = open;
+						settingsOpen = open;
 						if (!open) {
 							settingsPanel = null;
 							speedOpen = false;
@@ -835,27 +949,52 @@
 							</button>
 						{/snippet}
 					</DropdownMenu.Trigger>
-					<!-- Opens upward and stays in the frame (also in full screen, where nothing else shows). -->
+					<!--
+						Opens upward and stays in the frame (also in full screen, where nothing else shows).
+						Below `sm`, out of full screen, the frame (about 190 px tall) can't hold its 44 px rows:
+						the menu opens over the page, upward from the button, still `dark`.
+					-->
 					<DropdownMenu.Content
 						bind:ref={settingsContent}
 						side="top"
 						align="end"
-						collisionBoundary={frame}
+						collisionBoundary={settingsInFrame ? frame : undefined}
 						collisionPadding={8}
-						portalProps={{ to: frame }}
+						portalProps={{ to: settingsInFrame ? frame : "body" }}
 						class="dark [color-scheme:dark] {settingsPanel ? 'w-72' : 'w-56'}"
+						aria-describedby={narrow.current && settingsPanel === "audio" && castUi.audioNote ? audioNoteId : undefined}
 					>
 						{#if narrow.current && settingsPanel === "speed"}
-							<PlaybackSpeed rate={shownRate} onRate={setRate} onBack={closeSpeedPanel} />
+							<PlaybackSpeed rate={shownRate} onRate={setRate} onBack={closePanel} />
+						{:else if narrow.current && settingsPanel === "subtitles" && s.subtitleTracks.length > 0}
+							{@render panelHeader("Subtitles", closePanel)}
+							{@render subtitleList(s)}
+						{:else if narrow.current && settingsPanel === "audio" && s.audioTracks.length > 1}
+							{@render panelHeader("Audio", closePanel)}
+							{@render audioList(s)}
 						{:else if narrow.current}
-							<DropdownMenu.Item closeOnSelect={false} onSelect={openSpeedPanel}>
+							<DropdownMenu.Item closeOnSelect={false} onSelect={() => openPanel("speed")} data-settings-row="speed">
 								<span class="flex-1">Speed</span>
 								<span class="text-muted-foreground text-xs tabular-nums">{formatRate(shownRate)}×</span>
 								<ChevronRightIcon />
 							</DropdownMenu.Item>
+							{#if s.subtitleTracks.length > 0}
+								<DropdownMenu.Item closeOnSelect={false} onSelect={() => openPanel("subtitles")} data-settings-row="subtitles">
+									<span class="shrink-0 flex-1">Subtitles</span>
+									<span class="text-muted-foreground min-w-0 truncate text-xs">{subtitleValue(s)}</span>
+									<ChevronRightIcon />
+								</DropdownMenu.Item>
+							{/if}
+							{#if s.audioTracks.length > 1}
+								<DropdownMenu.Item closeOnSelect={false} onSelect={() => openPanel("audio")} data-settings-row="audio">
+									<span class="shrink-0 flex-1">Audio</span>
+									<span class="text-muted-foreground min-w-0 truncate text-xs">{audioValue(s)}</span>
+									<ChevronRightIcon />
+								</DropdownMenu.Item>
+							{/if}
 						{:else}
 							<DropdownMenu.Sub bind:open={speedOpen}>
-								<DropdownMenu.SubTrigger>
+								<DropdownMenu.SubTrigger data-settings-row="speed">
 									<span class="flex-1">Speed</span>
 									<span class="text-muted-foreground text-xs tabular-nums">{formatRate(shownRate)}×</span>
 								</DropdownMenu.SubTrigger>
@@ -873,7 +1012,7 @@
 										speedContent?.querySelector<HTMLElement>('[role="slider"]')?.focus();
 									}}
 								>
-									<PlaybackSpeed rate={shownRate} onRate={setRate} onBack={closeSpeedPanel} />
+									<PlaybackSpeed rate={shownRate} onRate={setRate} onBack={closePanel} />
 								</DropdownMenu.SubContent>
 							</DropdownMenu.Sub>
 						{/if}
@@ -898,7 +1037,26 @@
 </div>
 
 <style>
-	/* :global, so the download button (its own component) looks like the controls here. */
+	/*
+	 * Subtitles clear the control bar while it shows, and go back down when it
+	 * hides. libmedia's renderer (`.ASS-box`, over the canvas or video) is drawn
+	 * above the bar's gradient and lifted past the seek bar (--cue-lift); the
+	 * native <track> cues live inside the <video>, under the bar, so they are
+	 * lifted past the whole bar, gradient included (--bar-lift). No transition:
+	 * design.md §7 animates colour and opacity only.
+	 */
+	.player-frame :global(.ASS-box) {
+		z-index: 1;
+		transform: translateY(calc(-1 * var(--cue-lift, 0px)));
+	}
+	/* Above the bar, the cues would also draw over the cast still: none while it shows. */
+	.player-frame[data-cast-still] :global(.ASS-box) {
+		visibility: hidden;
+	}
+	.player-frame :global(video::-webkit-media-text-track-container) {
+		transform: translateY(calc(-1 * var(--bar-lift, 0px)));
+	}
+	/* :global, so the download button and the cast button (their own components) look like the controls here. */
 	.player-frame :global(.control) {
 		display: inline-flex;
 		align-items: center;
@@ -917,5 +1075,12 @@
 	.player-frame :global(.control:focus-visible) {
 		outline: 2px solid white;
 		outline-offset: -2px;
+	}
+	/* 44 × 44 px on touch (design §6, §7); the mobile control set fits the bar at 375 px. */
+	@media (pointer: coarse) {
+		.player-frame :global(.control) {
+			width: 2.75rem;
+			height: 2.75rem;
+		}
 	}
 </style>

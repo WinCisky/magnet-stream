@@ -12,6 +12,10 @@
 </script>
 
 <!--
+On touch a horizontal slider's root is 44 px tall (`min-h-11`, the track
+centred in it; docs/design.md §7): a press anywhere in it moves the thumb. The
+track and the 16 px thumb keep their size.
+
 Discriminated Unions + Destructing (required for bindable) do not
 get along, so we shut typescript up by casting `value` to `never`.
 -->
@@ -21,7 +25,7 @@ get along, so we shut typescript up by casting `value` to `never`.
 	data-slot="slider"
 	{orientation}
 	class={cn(
-		"data-vertical:min-h-40 relative flex w-full touch-none items-center select-none data-disabled:opacity-50 data-vertical:h-full data-vertical:w-auto data-vertical:flex-col",
+		"data-vertical:min-h-40 relative flex w-full touch-none items-center select-none pointer-coarse:data-[orientation=horizontal]:min-h-11 data-disabled:opacity-50 data-vertical:h-full data-vertical:w-auto data-vertical:flex-col",
 		className
 	)}
 	{...restProps}

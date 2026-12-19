@@ -15,6 +15,8 @@ export default tseslint.config(
 			"target/**",
 			"**/worker-configuration.d.ts",
 			"apps/web/public/**",
+			// e2e output: the sessions build the site in here (git-ignored)
+			"tools/e2e/results/**",
 		],
 	},
 	js.configs.recommended,

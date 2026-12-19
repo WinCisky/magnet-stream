@@ -2,13 +2,16 @@
 	import ActivityIcon from "@lucide/svelte/icons/activity";
 	import CopyIcon from "@lucide/svelte/icons/copy";
 	import DownloadIcon from "@lucide/svelte/icons/download";
+	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import TrashIcon from "@lucide/svelte/icons/trash";
+	import { onDestroy, tick } from "svelte";
 	import { Button } from "$lib/components/ui/button/index.js";
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
 	import { diagnostics, type LastEscalation } from "$lib/diagnostics/recorder";
 	import type { PhaseMetrics } from "$lib/diagnostics/phase";
 	import type { CastRecord } from "$lib/diagnostics/records";
 	import type { PathsDiag } from "$lib/torrent/session-protocol";
+	import { ConfirmState, type ConfirmPhase } from "./confirm-delete-state";
 
 	let visits: number | null = $state(null);
 	let metrics: PhaseMetrics | null = $state(null);
@@ -22,7 +25,10 @@
 	let error: string | null = $state(null);
 
 	async function refresh(open: boolean) {
-		if (!open) return;
+		if (!open) {
+			deletion.disarm();
+			return;
+		}
 		error = null;
 		copied = false;
 		visits = await diagnostics.visits();
@@ -76,19 +82,60 @@
 		}
 	}
 
-	async function clear() {
-		if (!confirm("Delete all diagnostics recorded in this browser?")) return;
-		await diagnostics.clear();
-		visits = 0;
+	// "Delete diagnostics" is a ConfirmDelete in menu form (docs/design.md §4.2,
+	// §4.3): the item stays open on select and turns into a destructive
+	// confirm item for CONFIRM_MS; same timings and guard (confirm-delete-state.ts).
+	let deletePhase = $state<ConfirmPhase>("idle");
+	let deleteItem: HTMLElement | null = $state(null);
+	let confirmItem: HTMLElement | null = $state(null);
+	let exportItem: HTMLElement | null = $state(null);
+	const deletion = new ConfirmState((next, previous) => {
+		const hadFocus = confirmItem !== null && confirmItem === document.activeElement;
+		deletePhase = next;
+		// Disarmed while the confirm item had focus: back to the first item.
+		if (previous === "confirm" && next === "idle" && hadFocus) void tick().then(() => deleteItem?.focus());
+	});
+	const nothingToDelete = $derived(!visits);
+
+	$effect(() => {
+		if (nothingToDelete) deletion.disarm();
+	});
+
+	async function askDelete() {
+		if (!deletion.ask(nothingToDelete)) return;
+		await tick();
+		confirmItem?.focus();
 	}
+
+	async function confirmDelete(event: MouseEvent) {
+		if (!deletion.accepts(nothingToDelete, event.detail > 1)) return;
+		error = null;
+		await deletion.confirm(async () => {
+			try {
+				await diagnostics.clear();
+				visits = 0;
+			} catch {
+				error = "Couldn't delete the diagnostics";
+			}
+		});
+		await tick();
+		(visits ? deleteItem : exportItem)?.focus();
+	}
+
+	/** A held key's repeat never reaches the confirm item. */
+	function holdRepeat(event: KeyboardEvent) {
+		if (event.repeat) event.preventDefault();
+	}
+
+	onDestroy(() => deletion.destroy());
 </script>
 
 <DropdownMenu.Root onOpenChange={refresh}>
 	<DropdownMenu.Trigger>
 		{#snippet child({ props })}
-			<Button {...props} variant="outline" size="sm" disabled={busy}>
+			<Button {...props} variant="outline" size="sm-collapse" disabled={busy} aria-label="Diagnostics">
 				<ActivityIcon />
-				Diagnostics
+				<span class="max-sm:sr-only">Diagnostics</span>
 			</Button>
 		{/snippet}
 	</DropdownMenu.Trigger>
@@ -184,7 +231,7 @@
 			{/if}
 		</DropdownMenu.Label>
 		<DropdownMenu.Separator />
-		<DropdownMenu.Item onclick={exportNow}>
+		<DropdownMenu.Item bind:ref={exportItem} onclick={exportNow}>
 			<DownloadIcon />
 			Export as JSON
 		</DropdownMenu.Item>
@@ -192,9 +239,26 @@
 			<CopyIcon />
 			{copied ? "Copied" : "Copy measurement row (last video)"}
 		</DropdownMenu.Item>
-		<DropdownMenu.Item variant="destructive" disabled={!visits} onclick={clear}>
-			<TrashIcon />
-			Delete diagnostics
-		</DropdownMenu.Item>
+		{#if deletePhase === "working"}
+			<DropdownMenu.Item disabled closeOnSelect={false}>
+				<LoaderCircleIcon class="animate-spin" />
+				Deleting…
+			</DropdownMenu.Item>
+		{:else if deletePhase === "confirm"}
+			<DropdownMenu.Item
+				bind:ref={confirmItem}
+				variant="destructive"
+				closeOnSelect={false}
+				onclick={confirmDelete}
+				onkeydown={holdRepeat}
+			>
+				Delete diagnostics
+			</DropdownMenu.Item>
+		{:else}
+			<DropdownMenu.Item bind:ref={deleteItem} disabled={nothingToDelete} closeOnSelect={false} onclick={askDelete}>
+				<TrashIcon />
+				Delete diagnostics
+			</DropdownMenu.Item>
+		{/if}
 	</DropdownMenu.Content>
 </DropdownMenu.Root>

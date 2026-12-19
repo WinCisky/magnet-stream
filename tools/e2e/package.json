@@ -21,6 +21,7 @@
 		"e2e:interop": "node src/utp-interop-session.ts",
 		"stack": "node src/stack.ts",
 		"typecheck": "tsc -p tsconfig.json",
+		"test": "vitest run src/layout",
 		"e2e:opfs": "node src/opfs-store.ts",
 		"e2e:resume": "node src/resume-session.ts",
 		"e2e:library": "node src/library-session.ts",
@@ -28,7 +29,8 @@
 		"e2e:libmedia": "node src/libmedia-session.ts",
 		"e2e:webrtc": "node src/webrtc-session.ts",
 		"e2e:cast": "node src/cast-session.ts",
-		"e2e:cast:libmedia": "node src/cast-libmedia-session.ts"
+		"e2e:cast:libmedia": "node src/cast-libmedia-session.ts",
+		"e2e:layout": "node src/layout/layout-session.ts"
 	},
 	"dependencies": {
 		"@magnet-stream/engine": "0.1.0",
@@ -40,6 +42,7 @@
 		"@types/node": "^24.19.2",
 		"esbuild": "^0.28.2",
 		"playwright-core": "^1.58.2",
-		"typescript": "^6.0.3"
+		"typescript": "^6.0.3",
+		"vitest": "^5.0.2"
 	}
 }

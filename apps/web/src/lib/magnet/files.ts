@@ -27,10 +27,10 @@ export function formatBytes(bytes: number): string {
 	return `${exponent === 0 ? value : value.toFixed(2)} ${units[exponent]}`;
 }
 
-/** "37%" for a partly saved file: "<1%" and "99%" rather than rounding to 0 or 100. */
+/** "37 %" for a partly saved file: "<1 %" and "99 %" rather than rounding to 0 or 100. */
 export function partialPercent(savedBytes: number, size: number): string {
 	const percent = size > 0 ? (100 * savedBytes) / size : 0;
-	return percent < 1 ? "<1%" : `${Math.min(99, Math.floor(percent))}%`;
+	return percent < 1 ? "<1 %" : `${Math.min(99, Math.floor(percent))} %`;
 }
 
 /**

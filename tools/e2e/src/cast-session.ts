@@ -17,16 +17,16 @@
 //      known to be castable, `setCastable(true)`);
 //   2. success: connecting (pulsing icon, "Connecting to <device>…"), loading,
 //      playing ("Playing on <device>" over a dark frame); the local player
-//      stays paused while the controls (play/pause, seek, speed, a click on
-//      the picture) go to the adapter and the recovery goes on; the TV's own
+//      stays paused while the controls (play/pause, seek, back / forward
+//      10 s, speed, a click on the picture) go to the adapter and the recovery goes on; the TV's own
 //      remote (a pause and a seek made on the receiver, its statuses with the
 //      current ack) moves the page's play button and time; the load names
 //      no audio track for a file without a track menu; "Stop
 //      casting": local playback resumes at the receiver's position, focus on
 //      the play control; while casting, mute and the volume slider stay, in
 //      place and the same size, aria-disabled with the tooltip "Volume is
-//      set on the TV" (a click, `m` and the slider's keys do nothing), at
-//      1280 and 375 px;
+//      set on the TV" (a click, `m` and the slider's keys do nothing) at
+//      1280 px; at 375 px neither is in the bar (device volume);
 //   3. connect timeout, 4. load failure: one status line for 5 s, playing
 //      here from where the cast started; with the browser refusing sound
 //      (the test hook), "Turn on sound" alone sits at the line's place, and
@@ -259,6 +259,8 @@ async function main(): Promise<void> {
 		// Mute and the volume slider: where they sit before casting (they must not move while casting).
 		const mute = region.getByTestId("mute");
 		const volume = region.getByTestId("volume");
+		/** The volume Slider's thumb: what takes focus and keys, and carries the state. */
+		const volumeThumb = region.getByRole("slider", { name: "Volume" });
 		await region.hover();
 		type Box = { x: number; y: number; width: number; height: number };
 		/** Where a control sits in the frame (the page may scroll between the two measures). */
@@ -270,7 +272,7 @@ async function main(): Promise<void> {
 		const volumeBefore = await inFrame(volume);
 		const bar = region.locator("div.bg-gradient-to-t");
 		const barBefore = await inFrame(bar);
-		check((await mute.getAttribute("aria-disabled")) === null && (await volume.getAttribute("aria-disabled")) === null, "mute or the volume is disabled while not casting");
+		check((await mute.getAttribute("aria-disabled")) === null && (await volumeThumb.getAttribute("aria-disabled")) === null, "mute or the volume is disabled while not casting");
 		await clickCast();
 		check((await fake.calls("connect")).length === 1 && (await fake.view()).cast === 1, "the click didn't ask the adapter for a session (cast 1)");
 		await waitState("connecting");
@@ -307,48 +309,48 @@ async function main(): Promise<void> {
 		await shoot(page, "cast-playing");
 		// Casting: mute and the volume stay, in place and the same size, but are off, with a tooltip (design §6.3).
 		await region.hover();
-		check((await mute.getAttribute("aria-disabled")) === "true" && (await volume.getAttribute("aria-disabled")) === "true", "mute or the volume isn't aria-disabled while casting");
+		check((await mute.getAttribute("aria-disabled")) === "true" && (await volumeThumb.getAttribute("aria-disabled")) === "true", "mute or the volume isn't aria-disabled while casting");
 		const sameBox = (a: Box | null, b: Box | null) => !!a && !!b && ["x", "y", "width", "height"].every((k) => Math.abs(a[k as "x"] - b[k as "x"]) <= 0.5);
 		const [muteNow, volumeNow, barNow] = [await inFrame(mute), await inFrame(volume), await inFrame(bar)];
 		check(sameBox(muteBefore, muteNow) && sameBox(volumeBefore, volumeNow), `the controls moved while casting: mute ${JSON.stringify(muteBefore)} → ${JSON.stringify(muteNow)}, volume ${JSON.stringify(volumeBefore)} → ${JSON.stringify(volumeNow)}`);
 		check(sameBox(barBefore, barNow), `the control bar changed while casting: ${JSON.stringify(barBefore)} → ${JSON.stringify(barNow)}`);
 		const muteName = await mute.getAttribute("aria-label");
-		const volumeValue = await volume.inputValue();
+		const volumeValue = await volumeThumb.getAttribute("aria-valuenow");
 		await mute.click({ force: true });
 		await page.getByRole("tooltip").filter({ hasText: "Volume is set on the TV" }).first().waitFor({ timeout: 3_000 });
 		check((await mute.getAttribute("aria-label")) === muteName, "a click on mute changed the page's mute while casting");
 		await page.mouse.move(0, 0);
 		await page.keyboard.press("m");
-		await volume.focus();
+		await volumeThumb.focus();
 		await page.keyboard.press("ArrowLeft");
 		await page.keyboard.press("Home");
-		check((await volume.inputValue()) === volumeValue && (await mute.getAttribute("aria-label")) === muteName, `the volume or mute moved while casting (${volumeValue} → ${await volume.inputValue()}, ${muteName} → ${await mute.getAttribute("aria-label")})`);
+		check((await volumeThumb.getAttribute("aria-valuenow")) === volumeValue && (await mute.getAttribute("aria-label")) === muteName, `the volume or mute moved while casting (${volumeValue} → ${await volumeThumb.getAttribute("aria-valuenow")}, ${muteName} → ${await mute.getAttribute("aria-label")})`);
 		await volume.hover();
 		await page.getByRole("tooltip").filter({ hasText: "Volume is set on the TV" }).first().waitFor({ timeout: 3_000 });
 		if (SHOTS) await page.screenshot({ path: join(SHOTS, "cast-volume-off-1280.png") });
 		await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { blur(): void } } }).document.activeElement.blur());
 		await page.mouse.move(0, 0);
-		// The same at 375×667: the slider is left out of the bar there; mute stays, off, its tooltip on a tap.
+		// At 375×667 the bar has the mobile set (design §6): no mute and no slider (the device's volume).
 		await page.setViewportSize({ width: 375, height: 667 });
 		await page.waitForTimeout(300);
 		await region.hover();
-		check((await mute.getAttribute("aria-disabled")) === "true" && (await volume.isHidden()), "at 375px: mute isn't off, or the slider shows");
-		await mute.click({ force: true });
-		await page.getByRole("tooltip").filter({ hasText: "Volume is set on the TV" }).first().waitFor({ timeout: 3_000 });
-		if (SHOTS) await page.screenshot({ path: join(SHOTS, "cast-volume-off-375.png") });
+		check((await mute.isHidden()) && (await volume.isHidden()), "at 375px: mute or the volume slider is in the bar");
+		if (SHOTS) await page.screenshot({ path: join(SHOTS, "cast-bar-375.png") });
 		await page.setViewportSize(DEFAULT_VIEWPORT);
 		await page.mouse.move(0, 0);
 		await page.waitForTimeout(300);
-		// The controls drive the receiver: pause, +10 s, Shift+> (1.25×), a click on the picture (play).
+		// The controls drive the receiver: pause, +10 s (→), back and forward 10 s (the buttons), Shift+> (1.25×), a click on the picture (play).
 		await region.locator('button.control[aria-label="Pause"]').click();
 		await page.keyboard.press("ArrowRight");
+		await region.locator('button.control[aria-label="Back 10 seconds"]').click();
+		await region.locator('button.control[aria-label="Forward 10 seconds"]').click();
 		await page.keyboard.press("Shift+Period");
 		const box = await region.boundingBox();
 		if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 3);
 		await waitUntil(async () => (await fake.calls("play")).length === 1, 5_000, "a click on the picture didn't reach the receiver");
 		const driven = (await fake.view()).calls.filter((c) => ["play", "pause", "seek", "setRate"].includes(c.type)).map((c) => ({ ...c, seq: undefined }));
 		check(
-			JSON.stringify(driven) === JSON.stringify([{ type: "pause" }, { type: "seek", at: 18_000 }, { type: "setRate", rate: 1.25 }, { type: "play" }].map((c) => ({ ...c, seq: undefined }))),
+			JSON.stringify(driven) === JSON.stringify([{ type: "pause" }, { type: "seek", at: 18_000 }, { type: "seek", at: 8_000 }, { type: "seek", at: 18_000 }, { type: "setRate", rate: 1.25 }, { type: "play" }].map((c) => ({ ...c, seq: undefined }))),
 			`the controls sent ${JSON.stringify(driven)}`,
 		);
 		await fake.session("mediaStatus", { state: "playing", at: 19_000, duration: 40_000, rate: 1.25, ack: 99 });
@@ -365,7 +367,7 @@ async function main(): Promise<void> {
 		await fake.session("mediaStatus", { state: "playing", at: 19_000, duration: 40_000, rate: 1.25, ack: 99 });
 		await waitState("playing");
 		await region.locator('button.control[aria-label="Pause"]').waitFor({ timeout: 5_000 });
-		check((await fake.view()).calls.filter((c) => ["play", "pause", "seek"].includes(c.type)).length === 3, "the TV's own pause or seek was sent back to it");
+		check((await fake.view()).calls.filter((c) => ["play", "pause", "seek"].includes(c.type)).length === 5, "the TV's own pause or seek was sent back to it");
 		check((await localMs()) === paused, `the page's player moved while casting (${paused} → ${await localMs()} ms)`);
 		check(await localStill(), "the page's player plays while casting");
 		// The recovery goes on.
