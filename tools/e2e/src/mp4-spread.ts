@@ -1,14 +1,3 @@
-// Spread an MP4's samples apart: each sample becomes its own chunk, with
-// `gap` zero bytes before it inside `mdat`, and the sample table points at
-// the new places. The video plays the same, but its bytes span far more of
-// the file, so a seek of a few seconds is a jump of megabytes. Chromium
-// then opens a new range request for it instead of waiting for the one in
-// flight (it waits when the target is within a few MiB), which is what the
-// stream e2e needs to show a seek to data not recovered yet.
-//
-// Handles what tools/e2e/fixtures holds: one track, `moov` after `mdat`,
-// 32-bit `stco` offsets and box sizes. Anything else throws.
-
 export type Box = { type: string; start: number; size: number; children?: Box[] };
 
 const CONTAINERS = new Set(["moov", "trak", "mdia", "minf", "stbl", "edts", "dinf"]);
@@ -59,7 +48,6 @@ export function concat(parts: Uint8Array[]): Uint8Array {
 	return out;
 }
 
-/** A box rebuilt with some leaves replaced (by their start offset), sizes recomputed. */
 function rebuild(d: Uint8Array, box: Box, replace: Map<number, Uint8Array>): Uint8Array {
 	const leaf = replace.get(box.start);
 	if (leaf) return leaf;
@@ -75,7 +63,6 @@ function fullBox(type: string, payload: Uint8Array): Uint8Array {
 	return concat([head, payload]);
 }
 
-/** Where each sample of the fixture's one track is, and how big. */
 export function sampleTable(mp4: Uint8Array): { top: Box[]; mdat: Box; moov: Box; table: Box[]; offsets: number[]; sizes: number[]; description: number } {
 	const top = parse(mp4, 0, mp4.length);
 	const mdat = find(top, ["mdat"]);
@@ -88,11 +75,9 @@ export function sampleTable(mp4: Uint8Array): { top: Box[]; mdat: Box; moov: Box
 	const stsc = find(table, ["stsc"]);
 	const stco = find(table, ["stco"]);
 
-	// Sample sizes.
 	const fixed = u32(mp4, stsz.start + 12);
 	const count = u32(mp4, stsz.start + 16);
 	const sizes = Array.from({ length: count }, (_, i) => (fixed !== 0 ? fixed : u32(mp4, stsz.start + 20 + 4 * i)));
-	// Sample offsets, from the chunks and how many samples each holds.
 	const chunks = Array.from({ length: u32(mp4, stco.start + 12) }, (_, i) => u32(mp4, stco.start + 16 + 4 * i));
 	const runs = Array.from({ length: u32(mp4, stsc.start + 12) }, (_, i) => ({
 		first: u32(mp4, stsc.start + 16 + 12 * i),
@@ -119,7 +104,6 @@ export function spreadSamples(mp4: Uint8Array, gap: number): Uint8Array {
 	const stsc = find(table, ["stsc"]);
 	const stco = find(table, ["stco"]);
 
-	// New mdat: a gap, then the sample, for each sample.
 	const parts: Uint8Array[] = [];
 	const placed: number[] = [];
 	let at = mdat.start + 8;
@@ -134,7 +118,6 @@ export function spreadSamples(mp4: Uint8Array, gap: number): Uint8Array {
 	const body = concat(parts);
 	const newMdat = concat([be32(body.length + 8), new TextEncoder().encode("mdat"), body]);
 
-	// One sample per chunk, at its new place.
 	const stscBody = concat([new Uint8Array(4), be32(1), be32(1), be32(1), be32(description)]);
 	const stcoBody = concat([new Uint8Array(4), be32(count), ...placed.map(be32)]);
 	const replace = new Map([

@@ -1,29 +1,10 @@
-// History of looked-up magnets in IndexedDB (UX round, decision UX-01,
-// docs/storage.md › History): one entry per info-hash with the magnet, the
-// torrent's name, when it was last opened and the file last opened. At most
-// HISTORY_CAP entries, the least recently opened leaving first.
-//
-// The database is separate from the session memory (memory-db.ts): it holds
-// what the user did, not what a session needs. This store is pure storage:
-// whether to write at all (Incognito) is decided by the caller
-// (history-recorder.ts). Everything read back is untrusted: a row that is
-// not exactly what `record` writes (shape, record version, info-hash, magnet
-// that re-parses to the same info-hash, name length) reads as missing.
-// Nothing here leaves the browser, and nothing is logged. Usable from the
-// page and from workers.
-
 import { decodeBtih, parseMagnet } from "@magnet-stream/engine/magnet";
 
 export const DB_NAME = "magnet-stream-history";
-/** Schema version: one migration step per version (see MIGRATIONS). */
 export const DB_VERSION = 1;
-/** Entries kept at most. */
 export const HISTORY_CAP = 500;
-/** Longest torrent name kept (characters; longer names are cut when written, rows with a longer one read as missing). */
 export const MAX_NAME_LENGTH = 512;
-/** Highest file index accepted. */
 export const MAX_FILE_INDEX = 1_000_000;
-/** Longest search query used (characters). */
 export const MAX_QUERY_LENGTH = 200;
 
 const STORE = "history";
@@ -32,46 +13,28 @@ const RECORD_V = 1;
 const HEX = /^[0-9a-f]{40}$/;
 
 export interface HistoryEntry {
-	/** Lowercase hex of the 20-byte info-hash the magnet names on the wire. */
 	infoHash: string;
-	/** A magnet link that reopens the torrent (a .torrent file's included: its own magnet). */
 	magnet: string;
-	/** The torrent's name (untrusted text, at most MAX_NAME_LENGTH characters; may be empty). */
 	name: string;
-	/** When it was last opened (ms since the epoch). */
 	lastOpenedAt: number;
-	/** The file last opened, or null. */
 	lastFile: number | null;
 }
 
 export interface HistoryInput {
-	/**
-	 * Not used as the key: the entry is keyed by the info-hash the magnet
-	 * names on the wire. They differ for a hybrid torrent opened from a magnet
-	 * with only its v2 hash (the session's info-hash is then the v1 one).
-	 */
 	infoHash?: string;
-	/** Must parse; its wire info-hash keys the entry. */
 	magnet: string;
 	name: string;
-	/** The file opened. Absent or null: keep the file already known for this torrent. */
 	file?: number | null;
 }
 
 interface Row extends HistoryEntry {
 	v: number;
-	/** Breaks ties between rows of the same millisecond: higher is more recent. */
 	seq: number;
 }
 
-/**
- * Schema steps: MIGRATIONS[n] takes a database from version n to n + 1.
- * A database at an older version runs the steps it misses, in order.
- */
 export const MIGRATIONS: ReadonlyArray<(db: IDBDatabase, tx: IDBTransaction) => void> = [
 	(db) => {
 		const store = db.createObjectStore(STORE, { keyPath: "infoHash" });
-		// Most recent last: by time, then by sequence for the same millisecond.
 		store.createIndex(RECENT, ["lastOpenedAt", "seq"]);
 	},
 ];
@@ -79,7 +42,6 @@ export const MIGRATIONS: ReadonlyArray<(db: IDBDatabase, tx: IDBTransaction) => 
 type MagnetModule = { parseMagnet: typeof parseMagnet; decodeBtih: typeof decodeBtih };
 const MAGNET: MagnetModule = { parseMagnet, decodeBtih };
 
-/** The engine's magnet parser (its own small module, not the engine). */
 function magnets(): Promise<MagnetModule> {
 	return Promise.resolve(MAGNET);
 }
@@ -103,14 +65,12 @@ function count(x: unknown): x is number {
 	return typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
 }
 
-/** An info-hash as given (40 hex or 32 base32, any case) as lowercase hex; throws on anything else. */
 function normalizeHash(infoHash: unknown, m: MagnetModule): string {
 	const hex = typeof infoHash === "string" ? m.decodeBtih(infoHash) : undefined;
 	if (!hex) throw new Error("bad info-hash");
 	return hex;
 }
 
-/** The info-hash a magnet names on the wire (lowercase hex); throws if it doesn't parse. */
 function wireHash(magnet: unknown, m: MagnetModule): string {
 	if (typeof magnet !== "string") throw new Error("bad magnet");
 	try {
@@ -120,7 +80,6 @@ function wireHash(magnet: unknown, m: MagnetModule): string {
 	}
 }
 
-/** The magnet as given, if it parses and names `infoHash` on the wire. */
 function magnetNames(magnet: unknown, infoHash: string, m: MagnetModule): magnet is string {
 	if (typeof magnet !== "string") return false;
 	try {
@@ -130,7 +89,6 @@ function magnetNames(magnet: unknown, infoHash: string, m: MagnetModule): magnet
 	}
 }
 
-/** A row read back, validated; null if it is not exactly what `record` writes. */
 function validRow(value: unknown, m: MagnetModule): Row | null {
 	if (!value || typeof value !== "object") return null;
 	const r = value as Partial<Row>;
@@ -146,17 +104,10 @@ function entry(row: Row): HistoryEntry {
 	return { infoHash: row.infoHash, magnet: row.magnet, name: row.name, lastOpenedAt: row.lastOpenedAt, lastFile: row.lastFile };
 }
 
-/** Rows from most to least recently opened. */
 function byRecency(a: Row, b: Row): number {
 	return b.lastOpenedAt - a.lastOpenedAt || b.seq - a.seq;
 }
 
-/**
- * Open (and create or migrate) the database; null where IndexedDB is
- * unavailable or refuses. A database from another schema version of the
- * site (newer than this code, or without the expected store) is deleted
- * and created again.
- */
 export async function openHistory(factory: IDBFactory | undefined = globalThis.indexedDB, name = DB_NAME): Promise<HistoryStore | null> {
 	if (!factory) return null;
 	try {
@@ -186,7 +137,6 @@ function openDb(factory: IDBFactory, name: string): Promise<IDBDatabase> {
 		};
 		req.onsuccess = () => {
 			const db = req.result;
-			// Another tab upgrades: let it (the store reads as closed and is opened again).
 			db.onversionchange = () => {
 				db.close();
 				closedDbs.add(db);
@@ -194,18 +144,12 @@ function openDb(factory: IDBFactory, name: string): Promise<IDBDatabase> {
 			resolve(db);
 		};
 		req.onerror = () => reject(req.error);
-		// Blocked: another tab's older connection closes on `versionchange`; wait for it.
 	});
 }
 
 let shared: Promise<HistoryStore | null> | undefined;
-/** Connections closed for another tab's upgrade. */
 const closedDbs = new WeakSet<IDBDatabase>();
 
-/**
- * This context's handle on the history. Opened again after a failure, or
- * after another tab's upgrade closed it.
- */
 export function historyStore(): Promise<HistoryStore | null> {
 	const current = shared;
 	if (current) {
@@ -234,7 +178,6 @@ export class HistoryStore {
 		this.now = now;
 	}
 
-	/** Closed by `close()` or for another tab's upgrade: open it again. */
 	get closed(): boolean {
 		return closedDbs.has(this.db);
 	}
@@ -244,13 +187,6 @@ export class HistoryStore {
 		closedDbs.add(this.db);
 	}
 
-	/**
-	 * Add or update the entry of this info-hash: its magnet, name and
-	 * `lastOpenedAt` become the new ones; `lastFile` becomes `file` if one
-	 * is given, else stays what it was. Beyond HISTORY_CAP entries the least
-	 * recently opened leave. The entry is keyed by the info-hash the magnet
-	 * names on the wire. Throws on a bad magnet or file index.
-	 */
 	async record(input: HistoryInput): Promise<void> {
 		const m = await magnets();
 		const infoHash = wireHash(input?.magnet, m);
@@ -262,7 +198,6 @@ export class HistoryStore {
 		const store = tx.objectStore(STORE);
 		const previous = validRow(await request(store.get(infoHash)), m);
 		const newest = await this.newest(store, m);
-		// Never behind the newest row, so the order is that of the calls even if the clock stands still or steps back.
 		const at = Math.max(this.now(), newest?.lastOpenedAt ?? 0);
 		const seq = newest && newest.lastOpenedAt >= at ? newest.seq + 1 : 0;
 		store.put({
@@ -278,7 +213,6 @@ export class HistoryStore {
 		await done(tx);
 	}
 
-	/** Entries from most to least recently opened (equal times: the later call first). */
 	async list(): Promise<HistoryEntry[]> {
 		const m = await magnets();
 		const tx = this.db.transaction(STORE, "readonly");
@@ -287,7 +221,6 @@ export class HistoryStore {
 		return this.valid(rows, m).map(entry);
 	}
 
-	/** Entries whose name or info-hash contains `query` (case-insensitive), most recent first. An empty query lists everything. */
 	async search(query: string): Promise<HistoryEntry[]> {
 		const needle = String(query ?? "").trim().toLowerCase().slice(0, MAX_QUERY_LENGTH);
 		const all = await this.list();
@@ -295,7 +228,6 @@ export class HistoryStore {
 		return all.filter((e) => e.name.toLowerCase().includes(needle) || e.infoHash.includes(needle));
 	}
 
-	/** Forget one torrent (any spelling of its info-hash; unknown ones are ignored). */
 	async remove(infoHash: string): Promise<void> {
 		const m = await magnets();
 		const key = normalizeHash(infoHash, m);
@@ -304,7 +236,6 @@ export class HistoryStore {
 		await done(tx);
 	}
 
-	/** Forget everything. */
 	async clear(): Promise<void> {
 		const tx = this.db.transaction(STORE, "readwrite");
 		tx.objectStore(STORE).clear();
@@ -320,7 +251,6 @@ export class HistoryStore {
 		return out.sort(byRecency);
 	}
 
-	/** The most recent valid row (rows that fail validation are skipped). */
 	private async newest(store: IDBObjectStore, m: MagnetModule): Promise<Row | null> {
 		const req = store.index(RECENT).openCursor(null, "prev");
 		for (;;) {
@@ -332,7 +262,6 @@ export class HistoryStore {
 		}
 	}
 
-	/** Keep at most HISTORY_CAP rows: unreadable ones go first, then the least recently opened. */
 	private async evict(store: IDBObjectStore, m: MagnetModule): Promise<void> {
 		if ((await request(store.count())) <= HISTORY_CAP) return;
 		const rows = (await request(store.getAll())) as unknown[];

@@ -1,11 +1,3 @@
-//! Minimal BitTorrent peer-wire client (BEP 3), with just enough of the
-//! extension protocol (BEP 10) and the fast extension (BEP 6) to probe a peer
-//! and fetch metadata (BEP 9). It never requests or serves piece data.
-//!
-//! Peers are untrusted: every read has a deadline and every message has a
-//! size cap. After a `Timeout` the connection may be mid-message, so callers
-//! must drop it rather than keep reading.
-
 use crate::bencode::{self, Value};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -17,12 +9,8 @@ use tokio::time::timeout;
 pub const HANDSHAKE_LEN: usize = 68;
 pub const PROTOCOL: &[u8; 19] = b"BitTorrent protocol";
 
-/// Fits the bitfield of any sane torrent and a 16 KiB ut_metadata block;
-/// anything bigger is a broken or hostile peer.
 pub const MAX_MESSAGE_LEN: usize = 1 << 20;
 
-/// The message id we ask peers to use for ut_metadata (our extension
-/// handshake's `m` dict).
 pub const UT_METADATA_LOCAL_ID: u8 = 1;
 
 pub mod id {
@@ -57,7 +45,6 @@ pub enum WireError {
 }
 
 impl WireError {
-    /// Short, stable code (tests).
     #[cfg(test)]
     pub fn code(&self) -> &'static str {
         match self {
@@ -91,13 +78,11 @@ impl Handshake {
 
 pub fn encode_handshake(info_hash: &[u8; 20], peer_id: &[u8; 20]) -> [u8; HANDSHAKE_LEN] {
     let mut reserved = [0u8; 8];
-    reserved[5] |= 0x10; // extension protocol (BEP 10)
-    reserved[7] |= 0x04; // fast extension (BEP 6)
+    reserved[5] |= 0x10;
+    reserved[7] |= 0x04;
     encode_handshake_with(&reserved, info_hash, peer_id)
 }
 
-/// A handshake with the caller's reserved bytes (the tunnel gateway writes
-/// the browser's, which knows which extensions it speaks).
 pub fn encode_handshake_with(
     reserved: &[u8; 8],
     info_hash: &[u8; 20],
@@ -142,12 +127,7 @@ pub enum Message {
     Bitfield(Vec<u8>),
     HaveAll,
     HaveNone,
-    Extended {
-        id: u8,
-        payload: Vec<u8>,
-    },
-    /// Anything else (requests, pieces, reject, allowed-fast, ...): nothing
-    /// a probe or metadata fetch needs.
+    Extended { id: u8, payload: Vec<u8> },
     Other(u8),
 }
 
@@ -174,7 +154,6 @@ impl Message {
     }
 }
 
-/// A length-prefixed message: `<len><id><payload>`.
 pub fn frame(id: u8, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(5 + payload.len());
     out.extend_from_slice(&((payload.len() + 1) as u32).to_be_bytes());
@@ -187,8 +166,6 @@ pub fn interested() -> Vec<u8> {
     frame(id::INTERESTED, &[])
 }
 
-/// With the fast extension on both sides, BEP 6 requires the first message
-/// after the handshake to be bitfield, have-all or have-none.
 pub fn have_none() -> Vec<u8> {
     frame(id::HAVE_NONE, &[])
 }
@@ -200,7 +177,6 @@ pub fn extended(ext_id: u8, payload: &[u8]) -> Vec<u8> {
     frame(id::EXTENDED, &body)
 }
 
-/// Our BEP 10 handshake: the only extension we speak is ut_metadata.
 pub fn our_extension_handshake() -> Vec<u8> {
     let client = concat!("magnet-seeders/", env!("CARGO_PKG_VERSION"));
     bencode::encode(&Value::Dict(vec![
@@ -215,7 +191,6 @@ pub fn our_extension_handshake() -> Vec<u8> {
     ]))
 }
 
-/// The fields we care about from a peer's BEP 10 handshake.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExtensionHandshake {
     pub client: Option<String>,
@@ -244,7 +219,6 @@ impl ExtensionHandshake {
                     .collect()
             }),
             reqq: positive_u32("reqq"),
-            // An id of 0 means the peer disabled the extension.
             ut_metadata: value
                 .get("m")
                 .and_then(|m| m.get("ut_metadata"))
@@ -256,7 +230,6 @@ impl ExtensionHandshake {
     }
 }
 
-/// An open, handshaken connection to one peer.
 pub struct PeerConn {
     stream: BufReader<TcpStream>,
     pub handshake: Handshake,
@@ -264,8 +237,6 @@ pub struct PeerConn {
 }
 
 impl PeerConn {
-    /// Connect, send our handshake, and read and check the peer's, which
-    /// must arrive before `deadline`.
     pub async fn open(
         addr: SocketAddr,
         info_hash: [u8; 20],
@@ -318,7 +289,6 @@ impl PeerConn {
             .map_err(io_error)
     }
 
-    /// The next message, or `Timeout` once `deadline` passes.
     pub async fn next_message(&mut self, deadline: Instant) -> Result<Message, WireError> {
         match timeout(
             deadline.saturating_duration_since(Instant::now()),
@@ -412,7 +382,6 @@ mod tests {
             }
         );
         assert_eq!(Message::decode(7, vec![0; 20]), Message::Other(7));
-        // A malformed have is not trusted as one.
         assert_eq!(Message::decode(4, vec![1]), Message::Other(4));
     }
 

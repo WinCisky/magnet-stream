@@ -1,13 +1,3 @@
-// Devices that come late (issue seen on the Chromecast HD, Chrome 140): the
-// page opens before Chrome's discovery has found the TV. The browser's
-// `getAvailability()` first says false, then flaps (true, false, true,
-// false, true) over a few seconds before it settles on true, and the SDK,
-// set up in the middle of that, may keep reporting NO_DEVICES_AVAILABLE.
-// The Cast button must still come, stay through the flaps, and go only on a
-// real loss. Replayed through the real adapter (fake SDK and page) and the
-// controller (the machine and the view), with the file given before the
-// devices come and after.
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCastAdapter, DEVICES_LOSS_MS, SDK_ATTEMPTS, SDK_RETRY_MS, type AdapterEvent } from "./adapter";
 import { createCastController } from "./controller";
@@ -20,7 +10,6 @@ const run = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 afterEach(() => vi.useRealTimers());
 
-/** What the device showed: false first, then true/false/true/false/true, a few hundred ms apart. */
 async function flap(page: ReturnType<typeof fakePage>): Promise<void> {
 	for (const value of [true, false, true, false, true]) {
 		page.availability.set(value);
@@ -58,11 +47,9 @@ describe("a device that comes after the page (Chrome's discovery flapping)", () 
 		expect(button()).toBe("hidden");
 		await flap(page);
 		expect(page.scripts).toHaveLength(1);
-		// The SDK never left NO_DEVICES_AVAILABLE: the browser's watch is enough.
 		expect(tv.context.castState).toBe(NO_DEVICES);
 		expect(controller.state.name).toBe("available");
 		expect(button()).toBe("idle");
-		// The SDK catches up later: nothing changes.
 		tv.context.setCastState(FRAMEWORK_CONSTANTS.CastState.NOT_CONNECTED);
 		await run(10);
 		expect(button()).toBe("idle");
@@ -73,7 +60,6 @@ describe("a device that comes after the page (Chrome's discovery flapping)", () 
 		const { tv, page } = setup();
 		const { controller, button } = controllerOn(page, tv);
 		controller.setFile(file(null));
-		// Chrome flaps while the player still reads the file's header: nothing is watched yet.
 		page.availability.set(true);
 		page.availability.set(false);
 		page.availability.set(true);
@@ -113,7 +99,6 @@ describe("a device that comes after the page (Chrome's discovery flapping)", () 
 		page.availability.set(true);
 		await run(DEVICES_LOSS_MS * 2);
 		expect(seen).toEqual([{ type: "devices", available: true }]);
-		// The TV goes for real: both sources say none.
 		page.availability.set(false);
 		await run(DEVICES_LOSS_MS - 10);
 		expect(adapter.available).toBe(true);
@@ -123,7 +108,6 @@ describe("a device that comes after the page (Chrome's discovery flapping)", () 
 		page.availability.set(true);
 		await run(0);
 		expect(seen.at(-1)).toEqual({ type: "devices", available: true });
-		// The SDK alone also keeps the button (the browser's watch says none).
 		tv.context.setCastState(FRAMEWORK_CONSTANTS.CastState.NOT_CONNECTED);
 		page.availability.set(false);
 		await run(DEVICES_LOSS_MS * 2);
@@ -152,12 +136,10 @@ describe("a device that comes after the page (Chrome's discovery flapping)", () 
 		await run(50);
 		expect(page.scripts).toHaveLength(1);
 		expect(button()).toBe("hidden");
-		// Again after a while (or at the next flap to true), the device still around.
 		await run(SDK_RETRY_MS + 50);
 		expect(page.scripts).toHaveLength(2);
 		expect(button()).toBe("idle");
 		controller.dispose();
-		// A script that never loads: SDK_ATTEMPTS tries, then no more.
 		const broken = setup({ failScripts: 99 });
 		const adapter = createCastAdapter({ appId: APP, env: broken.page.env, castable: true });
 		await flap(broken.page);

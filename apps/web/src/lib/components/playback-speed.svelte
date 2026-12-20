@@ -2,15 +2,9 @@
 	import ChevronLeftIcon from "@lucide/svelte/icons/chevron-left";
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
 
-	// The one header of the player's settings panels (design §6.1, §1.3): this
-	// one, and on mobile the subtitles and audio panels (video-player.svelte).
 	export { panelHeader };
 </script>
 
-<!--
-	A panel's header: a menu row back to the settings list (or out of the
-	desktop sub-menu), with the panel's title and, optionally, its value.
--->
 {#snippet panelHeader(title: string, onBack: () => void, value: string | null = null, valueTestId: string | undefined = undefined)}
 	<DropdownMenu.Item closeOnSelect={false} onSelect={onBack} aria-label="Back to settings">
 		<ChevronLeftIcon />
@@ -21,10 +15,6 @@
 {/snippet}
 
 <script lang="ts">
-	// The playback speed panel (docs/design.md §6.2, UX-04), inside the
-	// player's settings menu: the current value, a slider from 1× to 3× in
-	// steps of 0.05 between − and +, and the presets (highlighted only on an
-	// exact match). The rate itself lives in the player (video-player.svelte).
 	import MinusIcon from "@lucide/svelte/icons/minus";
 	import PlusIcon from "@lucide/svelte/icons/plus";
 	import { Button } from "$lib/components/ui/button/index.js";
@@ -37,37 +27,28 @@
 		onRate,
 		onBack,
 	}: {
-		/** The rate in force (normalized: speed.ts). */
 		rate: number;
 		onRate: (rate: number) => void;
-		/** The header's back arrow: to the settings list (mobile) or out of the sub-menu (desktop). */
 		onBack?: () => void;
 	} = $props();
 
 	let slider: HTMLElement | null = $state(null);
 	let panel: HTMLElement | undefined = $state();
 
-	// The slider primitive names neither its thumb nor its value: the thumb is what assistive tech reads.
 	$effect(() => {
 		const thumb = slider?.querySelector('[role="slider"]');
 		thumb?.setAttribute("aria-label", "Playback speed");
 		thumb?.setAttribute("aria-valuetext", `${formatRate(rate)}×`);
 	});
 
-	/**
-	 * − / + by one step. The button is disabled at the end it reaches: focus
-	 * moves to the slider first, so it isn't lost to the page.
-	 */
 	function step(delta: number) {
 		const next = stepRate(rate, delta);
 		if (next <= MIN_RATE || next >= MAX_RATE) slider?.querySelector<HTMLElement>('[role="slider"]')?.focus();
 		onRate(next);
 	}
 
-	/** Keys inside the panel are its own: the menu around it would move between items, close a sub-menu (←) or the menu (Tab). */
 	function onKeydown(e: KeyboardEvent) {
 		if (e.key === "Tab" && panel) {
-			// The header's back row is a menu item (roving tabindex -1): a stop all the same.
 			const stops = [...panel.querySelectorAll<HTMLElement>("[role='menuitem'], button, [role='slider']")].filter(
 				(el) => !el.hasAttribute("disabled") && (el.tabIndex >= 0 || el.getAttribute("role") === "menuitem"),
 			);

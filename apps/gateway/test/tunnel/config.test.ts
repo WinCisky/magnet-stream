@@ -37,7 +37,6 @@ describe("ALLOW_PRIVATE_PEERS", () => {
 
 	it("is not set anywhere in wrangler.jsonc", () => {
 		const config = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../wrangler.jsonc"), "utf8");
-		// Strip comments (which mention it), then look at the actual config.
 		const code = config.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"])\/\/.*$/gm, "$1");
 		expect(code).not.toContain("ALLOW_PRIVATE_PEERS");
 		expect(code).toContain("ALLOWED_ORIGINS");

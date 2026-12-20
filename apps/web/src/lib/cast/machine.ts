@@ -1,56 +1,14 @@
-// Casting (U4-03; UX-Q1 path B: Cast Web Sender SDK + our receiver, the
-// bytes over a WebRTC data channel; docs/player.md › Casting): the state
-// machine between the player UI and the Cast adapter.
-//
-// Pure and sans-IO. `step(state, event)` returns the next state and the
-// commands the host runs, in order; the input state is never changed. The
-// machine never reads a clock (timers are commands, `startTimer` /
-// `cancelTimer`, and come back as `timeout` events), never touches the
-// network, the DOM or storage, and never logs.
-//
-// - Every (state, event) pair is in `TABLE`: a handler, or `IGNORE` (the
-//   state comes back as it was, with no command). Before the table, an
-//   adapter event from another cast (`cast` ≠ `ctx.castId`) is dropped the
-//   same way (`fromOtherCast`): a late answer to a cast that is over can't
-//   act on the next one.
-// - Every state but `unavailable` and `available` arms exactly one timer
-//   (`TIMER_OF`), so nothing waits forever for an event that never comes.
-// - Every way out of a cast gives playback back to the page
-//   (`resumeLocal`) at the last known position: the receiver's last media
-//   status, or a seek asked for since, or where the cast started.
-// - A lost session gets `maxRejoins` (1) rejoin attempts per cast
-//   (`reconnecting`); after that, or on any fatal error or timeout, the
-//   cast ends (`error`: one status line) and the page plays on.
-// - A file that can't be cast (`canCast` false, or one the receiver
-//   refused: every file is tried first) never leaves `available`: `cast` is ignored there.
-// - Device names are opaque (`DeviceLabel`): they stringify and serialise
-//   as "[device]", so neither the state nor a command can log one. Only
-//   `deviceName` reads it, for the "Playing on <device>" line.
-
 import { audioChoice, sameAudio, type AudioChoice } from "./audio.ts";
 
-// ---------------------------------------------------------------------------
-// Timeouts (ms) and the configuration
-
-/** `connecting`, until a device is picked (the browser's device picker is open). */
 export const PICK_TIMEOUT_MS = 60_000;
-/** `connecting`, from the pick (`sessionStarting`) until the session is ready (receiver launched, data channel open). */
 export const CONNECT_TIMEOUT_MS = 30_000;
-/** `loading`: from `load` until the receiver's first playback status (a `loading` status doesn't count). */
 export const LOAD_TIMEOUT_MS = 30_000;
-/** `playing`, `paused`, `buffering`, `ended`: no playback status for this long means the receiver is lost (it reports about once a second). */
 export const STATUS_TIMEOUT_MS = 10_000;
-/** `reconnecting`: the one rejoin attempt. */
 export const REJOIN_TIMEOUT_MS = 15_000;
-/** `disconnecting`: waiting for the session to end after `stop` (local playback is already back). */
 export const DISCONNECT_TIMEOUT_MS = 5_000;
-/** `error`: how long the status line shows (docs/design.md §6.3) before casting can start again. */
 export const ERROR_TIMEOUT_MS = 5_000;
-/** Rejoin attempts per cast for a lost session. */
 export const MAX_REJOINS = 1;
-/** Positions and durations are kept under this (ms; about 115 days, the receiver protocol's bound). */
 export const MAX_POSITION_MS = 10_000_000_000;
-/** The longest file key `format` takes. */
 export const MAX_KEY_LENGTH = 256;
 
 export interface CastConfig {
@@ -75,7 +33,6 @@ export const CAST_DEFAULTS: Readonly<CastConfig> = Object.freeze({
 	maxRejoins: MAX_REJOINS,
 });
 
-/** Clamp a configured value into a sane range (a bad value falls back to the default). */
 function sane(value: number | undefined, fallback: number, min: number, max: number): number {
 	if (value === undefined || !Number.isFinite(value)) return fallback;
 	return Math.min(max, Math.max(min, Math.round(value)));
@@ -83,7 +40,6 @@ function sane(value: number | undefined, fallback: number, min: number, max: num
 
 const MAX_TIMEOUT_MS = 3_600_000;
 
-/** The defaults, overridden by `over` (each value clamped: 1 ms … 1 h, 0 … 5 rejoins). */
 export function castConfig(over: Partial<CastConfig> = {}): CastConfig {
 	const ms = (key: Exclude<keyof CastConfig, "maxRejoins">) => sane(over[key], CAST_DEFAULTS[key], 1, MAX_TIMEOUT_MS);
 	return {
@@ -98,26 +54,15 @@ export function castConfig(over: Partial<CastConfig> = {}): CastConfig {
 	};
 }
 
-// ---------------------------------------------------------------------------
-// Device labels: opaque, never logged
-
 const names = new WeakMap<object, string>();
 const MAX_NAME = 64;
-// C0/C1 controls; invisible, zero-width and blank-looking characters (soft
-// hyphen, combining grapheme joiner, Hangul fillers, Mongolian vowel
-// separator, interlinear annotation marks, tags); bidi marks, overrides and
-// isolates. A name must not hide text or reorder the text around it. (The
-// combining grapheme joiner stays out of the class: lint reads a combining
-// mark there as joined to the character before it.)
 // eslint-disable-next-line no-control-regex
 const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f-\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u3164\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}]|\u034f/gu;
 
-/** A Cast device's name, held opaquely: `String(label)` and `JSON.stringify(label)` give "[device]". */
 export interface DeviceLabel {
 	readonly kind: "device";
 }
 
-/** A label for the name the SDK reports (`friendlyName`); null when it isn't a usable string. */
 export function deviceLabel(name: unknown): DeviceLabel | null {
 	if (typeof name !== "string") return null;
 	const clean = [...name.normalize("NFC").replace(UNSAFE, " ").replace(/\s+/g, " ").trim()].slice(0, MAX_NAME).join("").trim();
@@ -131,7 +76,6 @@ export function deviceLabel(name: unknown): DeviceLabel | null {
 	return label;
 }
 
-/** The name behind a label, for display only (never for logs or diagnostics). */
 export function deviceName(label: DeviceLabel | null | undefined): string | null {
 	return label ? (names.get(label) ?? null) : null;
 }
@@ -139,9 +83,6 @@ export function deviceName(label: DeviceLabel | null | undefined): string | null
 function isLabel(value: unknown): value is DeviceLabel {
 	return typeof value === "object" && value !== null && names.has(value);
 }
-
-// ---------------------------------------------------------------------------
-// States, events, commands
 
 export type StateName =
 	| "unavailable"
@@ -172,7 +113,6 @@ export const STATE_NAMES: readonly StateName[] = Object.freeze([
 
 export type TimerName = "connect" | "load" | "status" | "rejoin" | "disconnect" | "error";
 
-/** The one timer each state arms (null: none). */
 export const TIMER_OF: Readonly<Record<StateName, TimerName | null>> = Object.freeze({
 	unavailable: null,
 	available: null,
@@ -187,27 +127,10 @@ export const TIMER_OF: Readonly<Record<StateName, TimerName | null>> = Object.fr
 	error: "error",
 });
 
-/**
- * The receiver's media state. `loading`: the file isn't loaded yet (not a
- * playback report: it moves no position and feeds no watchdog).
- * `buffering`: it wants to play and waits for data (a paused receiver
- * reports `paused`).
- */
 export type RemoteMediaState = "loading" | "playing" | "paused" | "buffering" | "ended";
 
-/** The states that follow the receiver's playback. */
 export type PlaybackState = Exclude<RemoteMediaState, "loading">;
 
-/**
- * Why a cast ended on its own (`showError`):
- * - `connect_failed`: the session couldn't start (SDK error, receiver gone before it was up)
- * - `connect_timeout`: no session within `pickMs` / `connectMs`
- * - `load_failed`: the receiver couldn't play the file (load or later)
- * - `unsupported`: the receiver can't play this file (every file is tried first: this file isn't offered again)
- * - `load_timeout`: no playback status within `loadMs` of `load`
- * - `receiver_lost`: the session was lost and the rejoin didn't bring it back
- * - `session_ended`: the session was ended elsewhere (Chrome's Cast menu, another sender, the TV)
- */
 export type CastErrorCode =
 	| "connect_failed"
 	| "connect_timeout"
@@ -217,45 +140,20 @@ export type CastErrorCode =
 	| "receiver_lost"
 	| "session_ended";
 
-/**
- * Events. UI: cast … format. Adapter: devices … receiverGone. Host:
- * timeout. Positions are in ms. Adapter events but `devices` carry `cast`,
- * the `cast` of the `connect` or `rejoin` that made their session: one from
- * another cast is dropped.
- */
 export type CastEvent =
-	/** The viewer asks to cast; the local player's position, play state, rate and audio track (null: the file's default) at that moment. */
 	| { readonly type: "cast"; readonly at: number; readonly playing: boolean; readonly rate: number; readonly audio?: AudioChoice | null }
-	/** Stop casting (also "Cancel" while connecting). */
 	| { readonly type: "stop" }
 	| { readonly type: "play" }
 	| { readonly type: "pause" }
 	| { readonly type: "seek"; readonly at: number }
 	| { readonly type: "rate"; readonly rate: number }
-	/** The viewer picked another audio track (null: the file's default). */
 	| { readonly type: "audio"; readonly audio: AudioChoice | null }
-	/** The current file (`key`: an opaque identity, never the info-hash or the name) and whether its format can be cast. */
 	| { readonly type: "format"; readonly key: string; readonly canCast: boolean }
-	/** Whether any Cast device is available (no names). */
 	| { readonly type: "devices"; readonly available: boolean }
-	/** A device was picked; the session is starting. Optional: re-arms the connect timer with `connectMs`. */
 	| { readonly type: "sessionStarting"; readonly cast: number; readonly device: DeviceLabel | null }
-	/**
-	 * The session is ready to load: the receiver is up and the data channel
-	 * open (or, in `reconnecting`, rejoined without its media).
-	 * `audioTracks`: whether the receiver can play the audio track asked for
-	 * (its hello); absent: not known.
-	 */
 	| { readonly type: "sessionStarted"; readonly cast: number; readonly device: DeviceLabel | null; readonly audioTracks?: boolean }
-	/** The session couldn't start (or rejoin). `cancelled`: the viewer closed the picker. */
 	| { readonly type: "sessionFailed"; readonly cast: number; readonly reason: "cancelled" | "error" }
-	/** The session ended: after `disconnect`, or elsewhere. */
 	| { readonly type: "sessionEnded"; readonly cast: number }
-	/**
-	 * The receiver's media status (about once a second, and on every change).
-	 * `rate`: the rate in force (the receiver may clamp what it was asked).
-	 * `ack`: the `seq` of the last command it applied.
-	 */
 	| {
 			readonly type: "mediaStatus";
 			readonly cast: number;
@@ -265,16 +163,12 @@ export type CastEvent =
 			readonly rate?: number;
 			readonly ack?: number;
 	  }
-	/** The receiver can't play the media (at load, or a fatal error later). */
 	| { readonly type: "loadFailed"; readonly cast: number; readonly reason: "unsupported" | "error" }
-	/** The receiver, or the connection to it, is lost (data channel closed, SDK reports the session dropped). */
 	| { readonly type: "receiverGone"; readonly cast: number }
-	/** A timer started by `startTimer` fired. */
 	| { readonly type: "timeout"; readonly timer: TimerName; readonly id: number };
 
 export type CastEventType = CastEvent["type"];
 export type CastEventOf<T extends CastEventType> = Extract<CastEvent, { type: T }>;
-/** The adapter's events that belong to one cast. */
 export type SessionEvent = Extract<CastEvent, { cast: number }>;
 
 const EVENT_TYPE_SET: Readonly<Record<CastEventType, true>> = {
@@ -309,41 +203,20 @@ const SESSION_EVENT_SET: Readonly<Record<SessionEvent["type"], true>> = {
 	receiverGone: true,
 };
 
-/** The event types that carry `cast`. */
 export const SESSION_EVENT_TYPES: readonly SessionEvent["type"][] = Object.freeze(Object.keys(SESSION_EVENT_SET) as SessionEvent["type"][]);
 
-/**
- * Commands, run in order. Adapter: connect … disconnect (`cast` numbers the
- * cast, for the adapter to put on its events; `seq` numbers the commands to
- * the receiver, which echoes the last applied one as `ack`). UI:
- * pauseLocal, resumeLocal, showError. Host: startTimer (replaces a timer of
- * the same name), cancelTimer.
- */
 export type CastCommand =
-	/** Ask for a session (opens the device picker). */
 	| { readonly type: "connect"; readonly cast: number }
-	/** Load the file on the receiver at `at` ms, playing or paused, at `rate`, with the audio track `audio` (null: the file's default). */
 	| { readonly type: "load"; readonly at: number; readonly play: boolean; readonly rate: number; readonly audio: AudioChoice | null; readonly seq: number }
 	| { readonly type: "play"; readonly seq: number }
 	| { readonly type: "pause"; readonly seq: number }
 	| { readonly type: "seek"; readonly at: number; readonly seq: number }
 	| { readonly type: "setRate"; readonly rate: number; readonly seq: number }
 	| { readonly type: "setAudio"; readonly audio: AudioChoice | null; readonly seq: number }
-	/** Try once to get the lost session back: then `sessionStarted` (media gone: reload), `mediaStatus` (media intact) or `sessionFailed`. */
 	| { readonly type: "rejoin"; readonly cast: number }
-	/** End the session, or give up the pending request (and end its session if it starts later). Idempotent; `sessionEnded` follows (at once if there is none). */
 	| { readonly type: "disconnect" }
-	/** The remote takes over: pause the page's player. */
 	| { readonly type: "pauseLocal" }
-	/**
-	 * The page takes playback back at `at` ms, playing or paused. `file`: the
-	 * file `at` belongs to: `current`, the file the page has open; or
-	 * `previous`, when the cast ended because the page opened another file
-	 * (`format` with a new key): then `at` and `play` are the old file's, not
-	 * a place to seek the new one to.
-	 */
 	| { readonly type: "resumeLocal"; readonly at: number; readonly play: boolean; readonly file: "current" | "previous" }
-	/** One status line in the frame, while the machine is in `error`. */
 	| { readonly type: "showError"; readonly code: CastErrorCode }
 	| { readonly type: "startTimer"; readonly timer: TimerName; readonly ms: number; readonly id: number }
 	| { readonly type: "cancelTimer"; readonly timer: TimerName };
@@ -355,55 +228,30 @@ export interface ArmedTimer {
 
 export interface CastContext {
 	readonly config: CastConfig;
-	/** A Cast device is available (`devices`). */
 	readonly devices: boolean;
-	/** The current file (`format`), opaque; null: none given yet. */
 	readonly fileKey: string | null;
-	/** The current file's format can be cast (`format`). */
 	readonly canCast: boolean;
-	/** The receiver refused this file (`loadFailed` `unsupported`): kept until `format` names another file. */
 	readonly rejected: boolean;
-	/** The current cast (0: none yet); adapter events from another are dropped. */
 	readonly castId: number;
-	/** The device of this cast (opaque). */
 	readonly device: DeviceLabel | null;
-	/** A device was picked in this cast (`connecting` waits `connectMs`, not `pickMs`). */
 	readonly picked: boolean;
-	/** The last known position (ms): where the cast started, then each seek asked for and each playback status. */
 	readonly position: number;
-	/** The file's duration on the receiver (ms), once a media status gives it. */
 	readonly duration: number | null;
-	/** Play or pause, as asked (and as the receiver reports once it has applied what was asked). */
 	readonly playing: boolean;
-	/** The playback rate: as asked, or as the receiver reports it in force. */
 	readonly rate: number;
-	/** Rejoin attempts used in this cast. */
 	readonly rejoins: number;
-	/** A seek was asked for while the receiver had no media (`loading`, `reconnecting`): sent with its first status. */
 	readonly pendingSeek: boolean;
-	/** The rate last sent to (or reported by) the receiver (null: none in this cast). */
 	readonly sentRate: number | null;
-	/** The audio track asked for (null: the file's default)… */
 	readonly audio: AudioChoice | null;
-	/** …and the one last sent to the receiver. */
 	readonly sentAudio: AudioChoice | null;
-	/** The receiver can play the audio track asked for (its hello); null: not known (no session yet). */
 	readonly receiverAudio: boolean | null;
-	/** The `seq` of the last command sent to the receiver… */
 	readonly seq: number;
-	/** …of the last `seek` (0: none since the load): statuses with an older `ack` don't move `position`… */
 	readonly seekSeq: number;
-	/** …of the last `play`/`pause` (0: none since the load): statuses with an older `ack` don't change `playing`… */
 	readonly playSeq: number;
-	/** …of the last `setRate` (0: none since the load): statuses with an older `ack` don't change `rate`… */
 	readonly rateSeq: number;
-	/** …and of the last `load` (0: none in this cast): in `loading` and `reconnecting`, a status with an older `ack` is not of the loaded media yet. */
 	readonly loadSeq: number;
-	/** The armed timer (one at most). */
 	readonly timer: ArmedTimer | null;
-	/** The id of the last timer started. */
 	readonly timerSeq: number;
-	/** Why the cast ended, while in `error`. */
 	readonly error: CastErrorCode | null;
 }
 
@@ -419,7 +267,6 @@ export interface CastStep {
 
 export interface CastInit {
 	config?: Partial<CastConfig>;
-	/** The current file's key and whether it can be cast (as a first `format` event; a key over `MAX_KEY_LENGTH` is no key). */
 	key?: string;
 	canCast?: boolean;
 	devices?: boolean;
@@ -460,23 +307,15 @@ export function initialState(init: CastInit = {}): CastState {
 	};
 }
 
-// ---------------------------------------------------------------------------
-// Selectors for the UI
-
-/** States where the receiver has playback (the page's player is paused) and the controls go to the machine. */
 export const REMOTE_STATES: readonly StateName[] = Object.freeze(["connecting", "loading", "playing", "paused", "buffering", "ended", "reconnecting"] as const);
 
 export function isRemote(state: CastState): boolean {
 	return REMOTE_STATES.includes(state.name);
 }
 
-/** The Cast button works: a device is available, the file can be cast (and wasn't refused) and no cast is starting or ending. */
 export function canStartCast(state: CastState): boolean {
 	return state.name === "available" && state.ctx.canCast && !state.ctx.rejected;
 }
-
-// ---------------------------------------------------------------------------
-// Event validation (events carry data from the SDK and the receiver)
 
 function isPosition(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0;
@@ -493,7 +332,6 @@ function isCount(value: unknown): value is number {
 const MEDIA_STATES: ReadonlySet<string> = new Set<RemoteMediaState>(["loading", "playing", "paused", "buffering", "ended"]);
 const TIMER_NAMES: ReadonlySet<string> = new Set<TimerName>(["connect", "load", "status", "rejoin", "disconnect", "error"]);
 
-/** The event with its fields checked and normalised; null: malformed (ignored). */
 export function validEvent(event: unknown): CastEvent | null {
 	if (typeof event !== "object" || event === null) return null;
 	const e = event as Record<string, unknown>;
@@ -523,7 +361,6 @@ export function validEvent(event: unknown): CastEvent | null {
 			if (typeof e.timer !== "string" || !TIMER_NAMES.has(e.timer) || !Number.isSafeInteger(e.id)) return null;
 			return { type: "timeout", timer: e.timer as TimerName, id: e.id as number };
 	}
-	// The adapter's events of one cast.
 	if (!isCount(e.cast)) return null;
 	const cast = e.cast;
 	switch (e.type) {
@@ -556,17 +393,12 @@ export function validEvent(event: unknown): CastEvent | null {
 	}
 }
 
-/** An adapter event of another cast than the current one (a late answer to a cast that is over): dropped. */
 export function fromOtherCast(state: CastState, event: CastEvent): boolean {
 	return "cast" in event && event.cast !== state.ctx.castId;
 }
 
-// ---------------------------------------------------------------------------
-// Transition helpers
-
 type Handler<T extends CastEventType> = (s: CastState, e: CastEventOf<T>) => CastStep;
 
-/** The pair is ignored: the state comes back unchanged, with no command. */
 export const IGNORE = "ignore";
 type Row = { readonly [T in CastEventType]: Handler<T> | typeof IGNORE };
 
@@ -576,10 +408,6 @@ function unchanged(s: CastState): CastStep {
 	return { state: s, commands: NONE };
 }
 
-/**
- * Stay (or move to `name`, a state with the same timer): the timer keeps
- * running, with a new context and commands.
- */
 function same(s: CastState, patch: Partial<CastContext>, commands: readonly CastCommand[] = NONE, name: StateName = s.name): CastStep {
 	return { state: { name, ctx: { ...s.ctx, ...patch } }, commands };
 }
@@ -602,11 +430,6 @@ function timerMs(ctx: CastContext, timer: TimerName): number {
 	}
 }
 
-/**
- * Enter `name` (or re-enter the same state): cancel the armed timer unless
- * the next state uses the same one, run `commands`, then (re)start the next
- * state's timer. Commands: [cancelTimer?, ...commands, startTimer?].
- */
 function go(s: CastState, name: StateName, patch: Partial<CastContext>, commands: readonly CastCommand[] = NONE): CastStep {
 	let ctx: CastContext = { ...s.ctx, ...patch };
 	const out: CastCommand[] = [];
@@ -628,7 +451,6 @@ function restOf(ctx: CastContext): StateName {
 	return ctx.devices ? "available" : "unavailable";
 }
 
-/** Back to rest: the cast is over. */
 function toRest(s: CastState, commands: readonly CastCommand[] = NONE): CastStep {
 	return go(s, restOf(s.ctx), { device: null, picked: false, pendingSeek: false, error: null }, commands);
 }
@@ -637,44 +459,32 @@ function resumeLocal(ctx: CastContext, file: "current" | "previous" = "current")
 	return { type: "resumeLocal", at: ctx.position, play: ctx.playing, file };
 }
 
-/** A fatal error or timeout: end the session, play on in the page, say why. */
 function fallback(s: CastState, code: CastErrorCode, patch: Partial<CastContext> = {}): CastStep {
 	return go(s, "error", { ...patch, error: code }, [{ type: "disconnect" }, resumeLocal(s.ctx), { type: "showError", code }]);
 }
 
-/** The viewer stops casting (or opens another file): the page plays on at once, the session ends meanwhile. */
 function leave(s: CastState, file: "current" | "previous" = "current"): CastStep {
 	return go(s, "disconnecting", {}, [{ type: "disconnect" }, resumeLocal(s.ctx, file)]);
 }
 
-/** The session is lost: one rejoin attempt per cast, then the fallback. */
 function lost(s: CastState): CastStep {
 	if (s.ctx.rejoins >= s.ctx.config.maxRejoins) return fallback(s, "receiver_lost");
 	return go(s, "reconnecting", { rejoins: s.ctx.rejoins + 1 }, [{ type: "rejoin", cast: s.ctx.castId }]);
 }
 
-/** Does this state say the receiver plays (or wants to)? */
 function plays(state: RemoteMediaState | StateName): boolean {
 	return state === "playing" || state === "buffering";
 }
 
-/**
- * The playback state to show: the receiver's, unless it doesn't match the
- * play state asked for yet (a status sent before a play or pause arrived),
- * in which case the one asked for. So `ctx.playing` is always
- * `plays(name)` in the four playback states.
- */
 function playbackName(reported: PlaybackState, playing: boolean): PlaybackState {
 	if (plays(reported) === playing) return reported;
 	return playing ? "playing" : "paused";
 }
 
-/** Seeking away from the end: waiting for data if play was asked, paused otherwise. */
 function seekingName(playing: boolean): PlaybackState {
 	return playing ? "buffering" : "paused";
 }
 
-/** A status reflects the command numbered `seq` (a receiver that sends no `ack` is always current). */
 function current(ack: number | undefined, seq: number): boolean {
 	return ack === undefined || ack >= seq;
 }
@@ -683,7 +493,6 @@ function clampAt(at: number, duration: number | null): number {
 	return Math.min(at, duration ?? MAX_POSITION_MS);
 }
 
-/** Only the armed timer counts: a stale or cancelled one is ignored. */
 function expire(onExpire: (s: CastState) => CastStep): Handler<"timeout"> {
 	return (s, e) => {
 		const armed = s.ctx.timer;
@@ -692,15 +501,6 @@ function expire(onExpire: (s: CastState) => CastStep): Handler<"timeout"> {
 	};
 }
 
-// ---------------------------------------------------------------------------
-// Handlers
-
-/**
- * The current file. Another file while casting ends the cast: the page
- * plays on, and the position it gets back is the old file's
- * (`file: "previous"`). Otherwise the file is only recorded. The
- * receiver's refusal holds for the same file only.
- */
 const setFormat: Handler<"format"> = (s, e) => {
 	const c = s.ctx;
 	const sameFile = e.key === c.fileKey;
@@ -712,7 +512,6 @@ const setFormat: Handler<"format"> = (s, e) => {
 const setDevices: Handler<"devices"> = (s, e) =>
 	s.name === "unavailable" || s.name === "available" ? go(s, e.available ? "available" : "unavailable", { devices: e.available }) : same(s, { devices: e.available });
 
-/** A session of this cast nobody waits for any more (a pick after the request was given up): end it. */
 const endStray: Handler<"sessionStarted"> = (s) => same(s, {}, [{ type: "disconnect" }]);
 
 const startCast: Handler<"cast"> = (s, e) => {
@@ -747,14 +546,12 @@ const startCast: Handler<"cast"> = (s, e) => {
 
 const stop: Handler<"stop"> = (s) => leave(s);
 
-// Intent only (no media on the receiver yet): the load, or the first status, carries it.
 const wantPlay: Handler<"play"> = (s) => same(s, { playing: true });
 const wantPause: Handler<"pause"> = (s) => same(s, { playing: false });
 const wantSeek: Handler<"seek"> = (s, e) => same(s, { position: clampAt(e.at, s.ctx.duration), pendingSeek: true });
 const wantRate: Handler<"rate"> = (s, e) => same(s, { rate: e.rate });
 const wantAudio: Handler<"audio"> = (s, e) => same(s, { audio: e.audio });
 
-// Sent to the receiver. Play and pause show at once (the playback state follows what was asked).
 const sendPlay: Handler<"play"> = (s) => {
 	const seq = s.ctx.seq + 1;
 	return same(s, { playing: true, seq, playSeq: seq }, [{ type: "play", seq }], playbackName(s.name as PlaybackState, true));
@@ -780,7 +577,6 @@ const sendAudio: Handler<"audio"> = (s, e) => {
 
 const picked: Handler<"sessionStarting"> = (s, e) => go(s, "connecting", { device: e.device ?? s.ctx.device, picked: true });
 
-/** The session is ready (or rejoined without its media): load at the last known position. */
 const load: Handler<"sessionStarted"> = (s, e) => {
 	const c = s.ctx;
 	const seq = c.seq + 1;
@@ -792,15 +588,6 @@ const load: Handler<"sessionStarted"> = (s, e) => {
 
 const connectFailed: Handler<"sessionFailed"> = (s, e) => (e.reason === "cancelled" ? toRest(s, [resumeLocal(s.ctx)]) : fallback(s, "connect_failed"));
 
-/**
- * In `loading` and `reconnecting`. A `loading` status, or one older than
- * the last `load` (`ack` < `loadSeq`: not the loaded media yet), changes
- * nothing (in `reconnecting` the media is coming back: wait for it as for a
- * load); the load timer is not restarted. The first playback status of the
- * loaded media means the receiver now plays it, so whatever was asked
- * meanwhile, or wasn't applied before a rejoin, is sent now (seek, play or
- * pause, rate).
- */
 const loaded: Handler<"mediaStatus"> = (s, e) => {
 	const c = s.ctx;
 	const ofLoad = current(e.ack, c.loadSeq);
@@ -824,18 +611,15 @@ const loaded: Handler<"mediaStatus"> = (s, e) => {
 	}
 	let { rate, sentRate } = c;
 	if (sentRate !== rate || !current(e.ack, c.rateSeq)) {
-		// Asked while there was no media, or not applied before the session was lost: send it.
 		seq += 1;
 		rateSeq = seq;
 		sentRate = rate;
 		commands.push({ type: "setRate", rate, seq });
 	} else if (e.rate !== undefined && current(e.ack, c.rateSeq)) {
-		// The rate in force (the receiver may have clamped it).
 		rate = sentRate = e.rate;
 	}
 	let { sentAudio } = c;
 	if (!sameAudio(sentAudio, c.audio)) {
-		// Another track was picked while the media loaded.
 		seq += 1;
 		sentAudio = c.audio;
 		commands.push({ type: "setAudio", audio: c.audio, seq });
@@ -848,18 +632,12 @@ const loaded: Handler<"mediaStatus"> = (s, e) => {
 	);
 };
 
-/**
- * A status while the media plays: follow the receiver, except what it
- * hasn't applied yet. A `loading` status moves no position and doesn't
- * restart the watchdog (it isn't playback).
- */
 const status: Handler<"mediaStatus"> = (s, e) => {
 	const c = s.ctx;
 	const duration = e.duration ?? c.duration;
 	if (e.state === "loading") return same(s, { duration }, NONE, c.playing ? "buffering" : "paused");
 	const playing = current(e.ack, c.playSeq) ? plays(e.state) : c.playing;
 	const adoptRate = e.rate !== undefined && current(e.ack, c.rateSeq);
-	// `ended` from before a seek: the receiver is leaving the end.
 	const name = e.state === "ended" && !current(e.ack, c.seekSeq) ? seekingName(playing) : playbackName(e.state, playing);
 	return go(s, name, {
 		position: current(e.ack, c.seekSeq) ? clampAt(e.at, duration) : c.position,
@@ -876,13 +654,9 @@ const gone: Handler<"receiverGone"> = (s) => lost(s);
 const rejoinFailed = (s: CastState): CastStep => fallback(s, "receiver_lost");
 const done = (s: CastState): CastStep => toRest(s);
 
-// ---------------------------------------------------------------------------
-// The transition table: every (state, event) pair
-
 const I = IGNORE;
 const row = (r: Row): Row => Object.freeze(r);
 
-/** The media plays on the receiver: `playing`, `paused`, `buffering`, `ended`. */
 const steady: Row = row({
 	cast: I,
 	stop,
@@ -1043,16 +817,10 @@ export const TABLE: Readonly<Record<StateName, Row>> = Object.freeze({
 	}),
 });
 
-/** Is (state, event type) ignored outright? (Adapter events of another cast are dropped too: `fromOtherCast`.) */
 export function ignores(state: StateName, type: CastEventType): boolean {
 	return TABLE[state][type] === IGNORE;
 }
 
-/**
- * The next state and the commands to run, in order. Malformed events,
- * adapter events of another cast and ignored pairs: the same state, no
- * command.
- */
 export function step(state: CastState, event: CastEvent): CastStep {
 	const e = validEvent(event);
 	if (!e || fromOtherCast(state, e)) return unchanged(state);

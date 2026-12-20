@@ -1,9 +1,3 @@
-// Regenerates fixtures/: one .bin per vector plus vectors.json describing
-// what each must decode to (or which error it must raise). The vectors are
-// the contract; regenerate only when the spec changes.
-//
-//   npm run fixtures -w packages/tunnel-protocol
-
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { encodeFrames, type Frame } from "../src/codec.ts";
 import { AnnounceStatus, CloseReason, FailReason, Transport } from "../src/constants.ts";

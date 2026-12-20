@@ -1,55 +1,3 @@
-//! uTP multiplexer on one UDP socket (M4-04d; docs/decisions/utp.md ›
-//! Split of M4-04).
-//!
-//! One [`UtpSocket`] owns one `tokio::net::UdpSocket` and every uTP
-//! connection on it, inbound and outbound alike, so they all share the local
-//! port (R2: BEP 55 needs our outbound packets to leave from the port the
-//! remote's NAT has seen). A background task (the driver) reads datagrams,
-//! routes each by `(remote address, connection id)` to its
-//! [`Connection`] (`super::conn`, sans-IO) and fires the connections'
-//! timers; the application side ([`UtpStream`], `AsyncRead + AsyncWrite`)
-//! reads and writes the same connections under one lock. Datagrams are sent
-//! with `try_send_to`: one the kernel cannot take now is dropped and
-//! counted, and uTP retransmits it like any other loss.
-//!
-//! **Accept gate, decided by the caller.** A `ST_SYN` that matches no
-//! connection is answered only when
-//!
-//! - an acceptor for its exact address is open ([`UtpSocket::expect`]: a
-//!   hole punch, M4-05), or
-//! - a [`UtpSocket::connect`] to its exact address is pending (simultaneous
-//!   open, R3: the first of the two connections to complete resolves the
-//!   connect and the other one is dropped without a reply), or
-//! - the listener is open ([`UtpSocket::listen`]: a session announces,
-//!   M4-02) and its optional address filter admits the address.
-//!
-//! Anything else gets no reply: a SYN outside a gate, a packet of any other
-//! type for an unknown connection, a datagram that does not decode (strict
-//! parsing, `super::packet`). No `ST_RESET` is ever sent to a stranger, and
-//! each SYN received draws at most one `ST_STATE` of the same size (the
-//! state machine never retransmits it): no reflection, no amplification.
-//!
-//! **Bounds.** Connections in total and per remote IP, inbound half-open
-//! connections (SYN answered, handshake not complete) in total and per
-//! remote IP, and connected streams waiting in an acceptor
-//! ([`SocketConfig`]). A SYN beyond any of them is ignored without a reply;
-//! a connect beyond them fails. Each connection bounds its own buffers and
-//! times out its handshake (10 s) and idleness (90 s) (`super::conn`). A
-//! stream dropped without reading to the end is closed gracefully (`ST_FIN`)
-//! and its incoming bytes discarded; it is aborted if it has not finished
-//! within [`SocketConfig::linger`].
-//!
-//! Nothing here logs; [`UtpSocket::stats`] counts datagrams, drops and
-//! connections by reason (no addresses, no payload).
-//!
-//! Simultaneous open between two endpoints that both [`UtpSocket::connect`]
-//! at once may leave each side holding a different one of the two
-//! connections when both handshakes complete at the same moment; telling
-//! the duplicates apart is the hole-punch layer's job (M4-05,
-//! `crate::tunnel::punch`), which holds an [`UtpSocket::expect`] acceptor
-//! to see every inbound connection from the address itself and keeps the
-//! connection on which the remote answers the BitTorrent handshake.
-
 use std::collections::{HashMap, VecDeque};
 use std::future::{pending, poll_fn};
 use std::io;
@@ -67,29 +15,17 @@ use tokio::task::AbortHandle;
 use super::conn::{self, accept_recv_id, CloseReason, Connection, State};
 use super::packet::{Packet, PacketType, SeqNr};
 
-/// Datagrams read in one go before timers are looked at again.
 const RECV_BATCH: usize = 256;
-/// Largest UDP payload.
 const MAX_DATAGRAM: usize = 65_535;
 
-/// Limits of one socket. Zero values are raised to 1 at bind time.
 #[derive(Debug, Clone)]
 pub struct SocketConfig {
-    /// Limits and timers of every connection.
     pub conn: conn::Config,
-    /// Connections of every kind, in total.
     pub max_connections: usize,
-    /// Connections of every kind with one remote IP.
     pub max_connections_per_ip: usize,
-    /// Inbound connections whose SYN was answered and whose handshake is
-    /// not complete, in total.
     pub max_half_open: usize,
-    /// The same, per remote IP.
     pub max_half_open_per_ip: usize,
-    /// Per acceptor: half-open connections plus connected streams not yet
-    /// taken by [`UtpAcceptor::accept`].
     pub accept_backlog: usize,
-    /// How long a dropped stream may take to finish its graceful close.
     pub linger: Duration,
 }
 
@@ -118,65 +54,42 @@ impl SocketConfig {
     }
 }
 
-/// Counters of one socket (no addresses, no payload).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SocketStats {
     pub datagrams_received: u64,
     pub datagrams_sent: u64,
-    /// The kernel did not take a datagram (dropped, uTP retransmits).
     pub send_errors: u64,
-    /// Not a uTP packet as `super::packet` parses it.
     pub dropped_malformed: u64,
-    /// A non-SYN packet for no known connection.
     pub dropped_unknown: u64,
-    /// A SYN for no connection with no gate open for its address.
     pub dropped_syn_no_gate: u64,
-    /// A SYN beyond a limit (connections, half-open, backlog).
     pub dropped_syn_limit: u64,
-    /// A SYN whose connection id collides with one in use.
     pub dropped_syn_collision: u64,
-    /// SYNs answered (a new inbound connection each).
     pub syn_accepted: u64,
-    /// Inbound connections that completed their handshake.
     pub inbound_connected: u64,
-    /// Outbound connections that completed their handshake.
     pub outbound_connected: u64,
-    /// Connects that failed (timeout, reset, limits).
     pub connect_failed: u64,
-    /// Inbound half-open connections dropped: handshake timeout, or the
-    /// connect or acceptor they were for went away.
     pub half_open_dropped: u64,
-    /// Dropped streams aborted after [`SocketConfig::linger`].
     pub linger_aborted: u64,
 }
 
-/// Admits (`true`) or ignores the SYN of an address, for the listener.
 pub type AddressFilter = Arc<dyn Fn(SocketAddr) -> bool + Send + Sync>;
 
 type Key = (SocketAddr, u16);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Owner {
-    /// Held by a [`UtpStream`].
     Stream,
-    /// Its stream was dropped: closing, incoming bytes discarded.
     Detached { until: Instant },
-    /// The outbound connection of a pending connect.
     Connect(u64),
-    /// An inbound connection from the address of a pending connect.
     ConnectAlt(u64),
-    /// Inbound, half-open, for an acceptor.
     Gate(u64),
-    /// Inbound, connected, waiting in an acceptor's queue.
     Queued(u64),
 }
 
 struct Entry {
     conn: Connection,
     owner: Owner,
-    /// Counted in the half-open totals (inbound, in `SynRecv`).
     half_open: bool,
-    /// The application shut down its sending side.
     shutdown: bool,
     read_waker: Option<Waker>,
     write_waker: Option<Waker>,
@@ -190,7 +103,6 @@ enum Scope {
 struct Gate {
     id: u64,
     scope: Scope,
-    /// Half-open connections for this acceptor.
     pending: usize,
     ready: VecDeque<Key>,
     waker: Option<Waker>,
@@ -199,7 +111,6 @@ struct Gate {
 struct PendingConnect {
     id: u64,
     addr: SocketAddr,
-    /// The outbound connection and the inbound alternatives.
     keys: Vec<Key>,
     result: Option<io::Result<Key>>,
     waker: Option<Waker>,
@@ -221,7 +132,6 @@ struct Inner {
     next_id: u64,
     stats: SocketStats,
     out: Vec<u8>,
-    /// Wakers to call once the lock is released.
     wake: Vec<Waker>,
 }
 
@@ -229,7 +139,6 @@ struct Shared {
     socket: Arc<UdpSocket>,
     local: SocketAddr,
     inner: Mutex<Inner>,
-    /// Wakes the driver: a timer may have moved.
     notify: Arc<Notify>,
     driver: Mutex<Option<AbortHandle>>,
 }
@@ -243,8 +152,6 @@ impl Drop for Shared {
     }
 }
 
-/// The guard of [`Shared::inner`]; wakes the collected wakers on drop,
-/// after the lock is released.
 struct Locked<'a> {
     guard: Option<MutexGuard<'a, Inner>>,
 }
@@ -326,7 +233,6 @@ impl Inner {
         self.next_id
     }
 
-    /// Sends every datagram `key`'s connection has due.
     fn flush(&mut self, now: Instant, key: Key, socket: &UdpSocket) {
         let Some(e) = self.conns.get_mut(&key) else {
             return;
@@ -373,7 +279,6 @@ impl Inner {
         }
     }
 
-    /// Forgets a connection (sends nothing).
     fn remove(&mut self, key: Key) {
         self.uncount_half_open(key);
         let Some(mut e) = self.conns.remove(&key) else {
@@ -394,9 +299,6 @@ impl Inner {
         self.gates.iter_mut().find(|g| g.id == id)
     }
 
-    /// Resolves a pending connect with `result`; every other connection it
-    /// started or admitted is dropped without a reply (an outbound one
-    /// still in `SynSent`, an inbound one still in `SynRecv`).
     fn resolve_connect(&mut self, id: u64, result: io::Result<Key>) {
         let Some(p) = self.connects.iter_mut().find(|p| p.id == id) else {
             return;
@@ -416,7 +318,6 @@ impl Inner {
         }
     }
 
-    /// Hands a connection on after its state may have changed.
     fn settle(&mut self, key: Key) {
         let Some(e) = self.conns.get_mut(&key) else {
             return;
@@ -494,7 +395,6 @@ impl Inner {
         }
     }
 
-    /// One datagram from `from`.
     fn on_datagram(&mut self, now: Instant, data: &[u8], from: SocketAddr, socket: &UdpSocket) {
         self.stats.datagrams_received += 1;
         let Ok(packet) = Packet::decode(data) else {
@@ -521,7 +421,6 @@ impl Inner {
         self.on_syn(now, key, &packet, socket);
     }
 
-    /// Where an unknown SYN from `from` would go, if anywhere.
     fn gate_for(&self, from: SocketAddr) -> Option<Owner> {
         if let Some(g) = self
             .gates
@@ -551,7 +450,6 @@ impl Inner {
             self.stats.dropped_syn_no_gate += 1;
             return;
         };
-        // Its id (or the one we would answer on) is one of ours already.
         if self
             .conns
             .contains_key(&(from, packet.header.connection_id))
@@ -597,11 +495,9 @@ impl Inner {
             }
             _ => {}
         }
-        // The one ST_STATE this SYN draws.
         self.flush(now, key, socket);
     }
 
-    /// The earliest timer of any connection.
     fn next_deadline(&self) -> Option<Instant> {
         self.conns
             .values()
@@ -618,7 +514,6 @@ impl Inner {
             .min()
     }
 
-    /// Fires every timer due at `now`.
     fn on_timers(&mut self, now: Instant, socket: &UdpSocket) {
         let due: Vec<(Key, bool)> = self
             .conns
@@ -644,7 +539,6 @@ impl Inner {
         }
     }
 
-    /// A free receive id for an outbound connection to `addr`.
     fn free_recv_id(&self, addr: SocketAddr) -> Option<u16> {
         (0..64).map(|_| rand::random::<u16>()).find(|&id| {
             !self.conns.contains_key(&(addr, id))
@@ -653,24 +547,17 @@ impl Inner {
     }
 }
 
-/// A uTP endpoint on one UDP socket: outbound connects and inbound
-/// connections through caller-decided gates share its port. Cloning gives
-/// another handle to the same socket; the socket (and its driver) lives as
-/// long as any handle, acceptor or stream.
 #[derive(Clone)]
 pub struct UtpSocket {
     shared: Arc<Shared>,
 }
 
 impl UtpSocket {
-    /// Binds a UDP socket at `addr` and starts the driver (needs a tokio
-    /// runtime).
     pub async fn bind(addr: SocketAddr, cfg: SocketConfig) -> io::Result<Self> {
         let socket = UdpSocket::bind(addr).await?;
         Self::from_socket(socket, cfg)
     }
 
-    /// Takes over an already bound socket.
     pub fn from_socket(socket: UdpSocket, cfg: SocketConfig) -> io::Result<Self> {
         let local = socket.local_addr()?;
         let socket = Arc::new(socket);
@@ -691,7 +578,6 @@ impl UtpSocket {
         self.shared.local
     }
 
-    /// A handle that does not keep the socket alive.
     pub fn downgrade(&self) -> WeakUtpSocket {
         WeakUtpSocket {
             shared: Arc::downgrade(&self.shared),
@@ -702,16 +588,11 @@ impl UtpSocket {
         self.shared.lock().stats
     }
 
-    /// Connections of every kind, and inbound half-open ones.
     pub fn connection_counts(&self) -> (usize, usize) {
         let inner = self.shared.lock();
         (inner.conns.len(), inner.half_open)
     }
 
-    /// Opens a uTP connection to `addr` from this socket's port. While it is
-    /// pending, a SYN from `addr` is answered too (simultaneous open): the
-    /// first of the two connections to complete is returned. Fails after
-    /// the connect timeout, on a reset, or beyond the connection limits.
     pub async fn connect(&self, addr: SocketAddr) -> io::Result<UtpStream> {
         let shared = &self.shared;
         let id = {
@@ -768,9 +649,6 @@ impl UtpSocket {
         })
     }
 
-    /// Opens the listener: SYNs from any address `filter` admits (all when
-    /// `None`) are answered, within the limits. One at a time; dropping the
-    /// acceptor closes the gate.
     pub fn listen(&self, filter: Option<AddressFilter>) -> io::Result<UtpAcceptor> {
         let mut inner = self.shared.lock();
         if inner.gates.iter().any(|g| matches!(g.scope, Scope::Any(_))) {
@@ -779,9 +657,6 @@ impl UtpSocket {
         Ok(self.open_gate(&mut inner, Scope::Any(filter)))
     }
 
-    /// Opens a gate for SYNs from `addr` only (a hole punch, or the inbound
-    /// side of a simultaneous open). One per address; dropping the acceptor
-    /// closes the gate.
     pub fn expect(&self, addr: SocketAddr) -> io::Result<UtpAcceptor> {
         let mut inner = self.shared.lock();
         if inner
@@ -810,8 +685,6 @@ impl UtpSocket {
     }
 }
 
-/// A [`UtpSocket`] that may be gone: the socket lives while any handle,
-/// acceptor or stream does.
 #[derive(Clone)]
 pub struct WeakUtpSocket {
     shared: Weak<Shared>,
@@ -823,8 +696,6 @@ impl WeakUtpSocket {
     }
 }
 
-/// Removes a pending connect when its future ends or is dropped; one
-/// dropped before taking its result also drops its connections.
 struct ConnectGuard {
     shared: Arc<Shared>,
     id: u64,
@@ -838,8 +709,6 @@ impl Drop for ConnectGuard {
         };
         let p = inner.connects.swap_remove(i);
         let now = Instant::now();
-        // Abandoned before the result was taken: forget the half-done
-        // connections, close a completed one like a dropped stream.
         for key in p.keys {
             inner.remove(key);
         }
@@ -851,17 +720,12 @@ impl Drop for ConnectGuard {
     }
 }
 
-/// A gate for inbound connections ([`UtpSocket::listen`],
-/// [`UtpSocket::expect`]). Dropping it closes the gate: half-open
-/// connections for it are dropped without a reply and connected ones not
-/// accepted yet are aborted.
 pub struct UtpAcceptor {
     shared: Arc<Shared>,
     id: u64,
 }
 
 impl UtpAcceptor {
-    /// The next inbound connection that completed its handshake.
     pub async fn accept(&self) -> io::Result<UtpStream> {
         poll_fn(|cx| self.poll_accept(cx)).await
     }
@@ -890,9 +754,6 @@ impl UtpAcceptor {
 }
 
 impl UtpAcceptor {
-    /// Closes the gate now (as dropping it does): half-open connections for
-    /// it are dropped without a reply, connected ones not accepted yet are
-    /// aborted, and [`UtpAcceptor::accept`] fails from then on.
     pub fn close(&self) {
         let mut inner = self.shared.lock();
         let Some(i) = inner.gates.iter().position(|g| g.id == self.id) else {
@@ -912,7 +773,6 @@ impl UtpAcceptor {
         let now = Instant::now();
         for (key, connected) in keys {
             if connected {
-                // An established remote: one ST_RESET.
                 if let Some(e) = inner.conns.get_mut(&key) {
                     e.conn.abort();
                 }
@@ -922,7 +782,6 @@ impl UtpAcceptor {
             }
             inner.remove(key);
         }
-        // Woken once the lock is released: accept() sees the gate gone.
         inner.wake.extend(waker);
     }
 }
@@ -933,8 +792,6 @@ impl Drop for UtpAcceptor {
     }
 }
 
-/// Closes a connection whose stream went away: `ST_FIN` after the bytes
-/// written, incoming bytes discarded, aborted after the linger time.
 fn detach(inner: &mut Inner, now: Instant, key: Key, socket: &UdpSocket) {
     let linger = inner.cfg.linger;
     let Some(e) = inner.conns.get_mut(&key) else {
@@ -954,9 +811,6 @@ fn detach(inner: &mut Inner, now: Instant, key: Key, socket: &UdpSocket) {
     inner.settle(key);
 }
 
-/// One uTP connection as a byte stream, like a `TcpStream`: reads return
-/// 0 at the remote's `ST_FIN`, [`AsyncWrite::poll_shutdown`] sends ours,
-/// dropping it closes gracefully.
 pub struct UtpStream {
     shared: Arc<Shared>,
     key: Key,
@@ -977,23 +831,9 @@ impl UtpStream {
         self.shared.local
     }
 
-    /// Forgets the connection without sending anything (no `ST_FIN`, no
-    /// `ST_RESET`): for a remote that is refused after the uTP handshake
-    /// (no reply to a stranger). Its later packets match no connection and
-    /// are dropped silently.
     pub fn abandon(self) {
         let mut inner = self.shared.lock();
         inner.remove(self.key);
-        // Drop finds nothing left to close.
-    }
-
-    /// The connection's own counters.
-    pub fn conn_stats(&self) -> Option<conn::Stats> {
-        self.shared
-            .lock()
-            .conns
-            .get(&self.key)
-            .map(|e| e.conn.stats())
     }
 }
 
@@ -1014,7 +854,6 @@ impl AsyncRead for UtpStream {
         let n = e.conn.read(buf.initialize_unfilled());
         if n > 0 {
             buf.advance(n);
-            // A reopened receive window is announced at once.
             inner.flush(Instant::now(), this.key, &this.shared.socket);
             return Poll::Ready(Ok(()));
         }
@@ -1059,7 +898,6 @@ impl AsyncWrite for UtpStream {
         }
         inner.flush(Instant::now(), this.key, &this.shared.socket);
         drop(inner);
-        // The retransmission timer may have started.
         this.shared.notify.notify_one();
         Poll::Ready(Ok(n))
     }
@@ -1094,8 +932,6 @@ impl Drop for UtpStream {
     }
 }
 
-/// The driver: reads datagrams and fires timers until the socket's last
-/// handle is gone.
 async fn drive(shared: Weak<Shared>, socket: Arc<UdpSocket>, notify: Arc<Notify>) {
     let mut buf = vec![0u8; MAX_DATAGRAM];
     loop {

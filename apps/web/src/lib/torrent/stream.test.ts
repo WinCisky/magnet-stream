@@ -4,7 +4,6 @@ import { FileStream, type StreamBackend } from "./stream";
 
 const PIECE = 256;
 
-/** A torrent of `pieces` pieces whose byte i is i % 251; the file starts mid-piece. */
 function setup({ offset = 100, size = 1_000, pieces = 5, verified = [] as number[], cache = 4 * PIECE, readAhead = 0 } = {}) {
 	const bytes = Uint8Array.from({ length: pieces * PIECE }, (_, i) => i % 251);
 	const have = new Set(verified);
@@ -30,7 +29,6 @@ function setup({ offset = 100, size = 1_000, pieces = 5, verified = [] as number
 	return {
 		stream,
 		calls,
-		/** What the file holds at `at`, `n` bytes. */
 		expected: (at: number, n: number) => bytes.slice(offset + at, offset + at + n),
 		verify: (p: number) => {
 			have.add(p);
@@ -57,16 +55,15 @@ describe("FileStream", () => {
 	});
 
 	it("counts the verified bytes in one run from an offset", () => {
-		// File bytes [0, 1000) are torrent bytes [100, 1100): piece 0 holds file bytes 0–155.
 		const { stream, verify } = setup({ verified: [0, 1, 3] });
-		expect(stream.available(0)).toBe(412); // pieces 0 and 1: up to torrent byte 512
+		expect(stream.available(0)).toBe(412);
 		expect(stream.available(200)).toBe(212);
-		expect(stream.available(500)).toBe(0); // piece 2 is missing
-		expect(stream.available(700)).toBe(224); // piece 3 only: torrent bytes 800–1023
-		expect(stream.available(0, 10)).toBe(156); // stops at the piece holding the limit
+		expect(stream.available(500)).toBe(0);
+		expect(stream.available(700)).toBe(224);
+		expect(stream.available(0, 10)).toBe(156);
 		verify(2);
 		verify(4);
-		expect(stream.available(0)).toBe(1_000); // to the end of the file, not of the piece
+		expect(stream.available(0)).toBe(1_000);
 		expect(stream.available(999)).toBe(1);
 		for (const bad of [1_000, -1, Number.NaN]) expect(stream.available(bad)).toBe(0);
 		stream.close();
@@ -77,7 +74,7 @@ describe("FileStream", () => {
 		const { stream, calls, verify, expected } = setup({ verified: [0] });
 		const into = new Uint8Array(100);
 		let done: number | null = null;
-		void stream.read(400, into).then((n) => (done = n)); // file byte 400 = torrent 500: piece 1
+		void stream.read(400, into).then((n) => (done = n));
 		await tick();
 		expect(done).toBeNull();
 		expect(calls.demand).toEqual([1]);
@@ -85,7 +82,7 @@ describe("FileStream", () => {
 		verify(1);
 		await tick();
 		await tick();
-		expect(done).toBe(12); // up to the end of piece 1 (torrent byte 512)
+		expect(done).toBe(12);
 		expect(into.subarray(0, 12)).toEqual(expected(400, 12));
 	});
 
@@ -101,16 +98,14 @@ describe("FileStream", () => {
 		const { stream, calls } = setup({ verified: [0, 1, 2, 3, 4], cache: 2 * PIECE });
 		const into = new Uint8Array(8);
 		for (const at of [0, 10, 200, 20, 500, 700, 30]) await stream.read(at, into);
-		// Pieces 0, 1, 2, 3 in turn; 0 was read again before 2, so 1 went first,
-		// then 0 made room for 3 and came back for the last read.
 		expect(calls.loads).toEqual([0, 1, 2, 3, 0]);
 	});
 
 	it("loads the pieces a read spans together, and reads ahead", async () => {
 		const { stream, calls } = setup({ verified: [0, 1, 2, 3, 4], cache: 8 * PIECE, readAhead: 2 * PIECE });
-		await stream.read(0, new Uint8Array(300)); // file 0–300: pieces 0 and 1, then 2 and 3 ahead
+		await stream.read(0, new Uint8Array(300));
 		expect(calls.loads).toEqual([0, 1, 2, 3]);
-		await stream.read(300, new Uint8Array(300)); // pieces 1–2 in memory; 4 ahead
+		await stream.read(300, new Uint8Array(300));
 		expect(calls.loads).toEqual([0, 1, 2, 3, 4]);
 	});
 
@@ -118,7 +113,7 @@ describe("FileStream", () => {
 		const { stream, calls, verify } = setup({ verified: [0] });
 		await stream.read(0, new Uint8Array(8));
 		verify(1);
-		verify(4); // too far ahead for a cache of 4 pieces
+		verify(4);
 		await stream.read(200, new Uint8Array(8));
 		await stream.read(990, new Uint8Array(8));
 		expect(calls.loads).toEqual([0, 4]);
@@ -150,7 +145,7 @@ describe("FileStream", () => {
 		const pending = stream.read(600, new Uint8Array(8));
 		stream.close();
 		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-		verify(2); // nothing left to wake
+		verify(2);
 		await expect(stream.read(0, new Uint8Array(8))).rejects.toMatchObject({ name: "AbortError" });
 	});
 

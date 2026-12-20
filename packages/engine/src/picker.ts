@@ -1,100 +1,30 @@
-// Deadline block picker (docs/architecture.md §Chunk recovery › Piece
-// picking). Requests are assigned per 16 KiB block, in five levels:
-//
-//   1. Container index: the head and the tail of each recovered file
-//      (MP4 `moov`, Matroska cues).
-//   2. Playback window: the next `windowBytes` from the playback position
-//      (30 s of video by default), strictly in order, from the fastest
-//      peers only. A block that is late is asked of a second peer, and the
-//      copy that arrives second is discarded (its request is cancelled).
-//   3. Read-ahead: sequential past the window, on every unchoked peer, each
-//      kept `readAheadSeconds` (4 s) of its own rate deep, within its `reqq`;
-//      the fastest peers at least `minQueueBytes` deep (see below).
-//      It runs up to `scarceAheadBytes` (120 s of video) past the position.
-//   4. Scarce pieces: once everything up to there is verified (the buffer is
-//      comfortably ahead), pieces that only one or two connected peers hold,
-//      rarest first. They may not be there later.
-//   5. Back-fill: the rest of the read-ahead, then the gaps before the
-//      playback position, last.
-//
-// A seek (`seek`) cancels the requests outside the new window and index;
-// connections are never closed here. Ported from the page scheduler of the
-// proof of concept (apps/web/src/lib/torrent/scheduler.ts): its urgent
-// region is levels 1–2, its hedges are the late-block duplicates, and its
-// steal is the same rule applied when a slow peer's read-ahead block enters
-// the window.
-//
-// Isolation (M3-02, attribution.ts): a piece that failed its check with
-// blocks from several peers is fetched again from a single peer (`isolate`):
-// the first peer given one of its blocks owns all of them, no other peer
-// is asked (no duplicates, no endgame), and peers proven to have corrupted
-// it are passed over while another holder is connected. If the owner
-// chokes, rejects or leaves, the blocks it sent are dropped (the caller gets
-// the pieces back) and another peer starts over.
-//
-// Hard limits, whatever peers do: at most two requests per block (one
-// duplicate), at most `maxHedgedBlocks` duplicated blocks at once, a peer's
-// queue never above min(`reqq`, its time depth), and the caller's byte
-// budget (the 16 MiB per socket cap) per call. Pure and deterministic: no
-// timers, no I/O, the clock is passed in.
-
 import { BLOCK_SIZE } from "./metainfo.ts";
 import { pieceSizeOf, type Geometry } from "./peer-wire.ts";
 
 export const PickLevel = { Index: 1, Window: 2, ReadAhead: 3, Scarce: 4, BackFill: 5 } as const;
 export type PickLevel = (typeof PickLevel)[keyof typeof PickLevel];
 
-/**
- * Bytes per second assumed for the video until the caller knows its bitrate
- * (M3-06): 5 Mbit/s, a typical 1080p stream.
- */
 export const DEFAULT_BITRATE = 625_000;
 
 export interface PickerConfig {
-	/** Video bytes per second: turns the time thresholds into bytes. */
 	bitrate: number;
-	/** Playback window, in seconds of video (default 30). */
 	windowSeconds: number;
-	/** Playback window in bytes; overrides windowSeconds × bitrate. */
 	windowBytes?: number;
-	/** Requests queued per peer, in seconds of that peer's rate (default 4). */
 	readAheadSeconds: number;
-	/** Verified video ahead of the position before scarce pieces are fetched (default 120 s). */
 	scarceAheadSeconds: number;
-	/** In bytes; overrides scarceAheadSeconds × bitrate. */
 	scarceAheadBytes?: number;
-	/** A piece is scarce when at most this many connected peers hold it (default 2). */
 	scarceHolders: number;
-	/** Container index: bytes at the head and at the tail of a file (default 2 MiB each). */
 	headBytes: number;
 	tailBytes: number;
-	/** Fast peers: rate at least this share of the best rate (default 0.5). */
 	fastRatio: number;
-	/** A request is late this long after the time its peer's rate says it is due (default 1.5 s). */
 	hedgeGraceMs: number;
-	/** When a request is due if its peer's rate is unknown (default 4 s). */
 	unknownRateDueMs: number;
-	/** Blocks requested twice at once, at most (default 64). */
 	maxHedgedBlocks: number;
-	/** Queue depth in blocks before a peer's rate is known (default 16). */
 	initialDepth: number;
-	/** Least queue depth of a peer that has a rate (default 2). */
 	minDepth: number;
-	/** A peer's queue is refilled once at most this share of it is left (default 0.5). */
 	refillAt: number;
-	/**
-	 * Least queue of a fast peer (rate at least `fastRatio` of the best),
-	 * in bytes, within its `reqq` and `maxQueueSeconds` of its rate
-	 * (default 4 MiB). Each refill is an upstream message (billed): on a
-	 * slow swarm, `readAheadSeconds` of a 70 KB/s peer is a message every
-	 * 2 s, about 440 billed requests per GB. With 4 MiB a refill asks for
-	 * 2 MiB, so refills stay under ~25 per GB (budget 40,
-	 * docs/measurements.md). Slower peers keep the time depth. 0 disables.
-	 */
 	minQueueBytes: number;
-	/** The `minQueueBytes` floor never exceeds this many seconds of the peer's rate (default 60). */
 	maxQueueSeconds: number;
-	/** A piece a peer rejected is not asked of it again for this long (default 30 s). */
 	refusedMs: number;
 }
 
@@ -118,22 +48,15 @@ export const DEFAULT_PICKER_CONFIG: Readonly<PickerConfig> = {
 	maxQueueSeconds: 60,
 };
 
-/** Hard cap on requests per block: the original and one duplicate. */
 export const MAX_REQUESTS_PER_BLOCK = 2;
-/** Pieces a peer refused that are remembered for it. */
 const MAX_REFUSED = 4096;
-/** Availability counts are reused for this long. */
 const AVAILABILITY_MS = 1_000;
 
-/** What the picker needs to know about a connected peer. */
 export interface PickerPeer {
 	id: string;
 	has(piece: number): boolean;
-	/** Bytes/second it delivers to us (0: not known yet). */
 	rate: number;
-	/** Queue depth it accepts. */
 	reqq: number;
-	/** It unchoked us. */
 	unchoked: boolean;
 }
 
@@ -142,11 +65,9 @@ export interface PickedBlock {
 	begin: number;
 	length: number;
 	level: PickLevel;
-	/** A second request for a late block. */
 	hedge: boolean;
 }
 
-/** A request to withdraw with a `cancel` message. */
 export interface BlockCancel {
 	peer: string;
 	piece: number;
@@ -155,49 +76,34 @@ export interface BlockCancel {
 }
 
 export interface TargetOptions {
-	/** Playback position, in bytes from the target's start (default 0). */
 	position?: number;
-	/** This target's window in bytes (default: the picker's). */
 	windowBytes?: number;
-	/** Only these pieces of the range are wanted (default: all). */
 	pieces?: Iterable<number>;
 }
 
 export interface PlanOptions {
-	/** Bytes this peer may still be asked for (the socket's in-flight cap). */
 	budget?(peer: string): number;
-	/** Bytes just assigned to this peer. */
 	spent?(peer: string, bytes: number): void;
-	/**
-	 * Top this peer's queue up even if it is not half drained: its socket
-	 * sends a message anyway, so more requests ride along for free.
-	 */
 	eager?(peer: string): boolean;
 }
 
 export interface BlockResult {
-	/** First copy of a block still wanted: keep it. Otherwise discard it. */
 	fresh: boolean;
-	/** Every block of the piece is in: verify it. */
 	complete: boolean;
-	/** Duplicate requests of this block to withdraw. */
 	cancels: BlockCancel[];
 }
 
 export interface SeekResult {
 	cancels: BlockCancel[];
-	/** Partly received pieces left behind: their bytes can be dropped. */
 	dropped: number[];
 }
 
 interface Target {
 	id: number;
-	/** Torrent byte range [start, end). */
 	start: number;
 	end: number;
 	first: number;
 	last: number;
-	/** Torrent byte of the playback position. */
 	position: number;
 	windowBytes: number | undefined;
 	headEnd: number;
@@ -209,7 +115,6 @@ interface Zones {
 	posPiece: number;
 	winLast: number;
 	horizonLast: number;
-	/** Everything from the position to the horizon is verified. */
 	ahead: boolean;
 	scarce: number[];
 }
@@ -231,7 +136,6 @@ interface Context {
 const OPEN = 0;
 const COMPLETE = 1;
 const VERIFIED = 2;
-/** Kept failing verification: no longer requested. */
 const ABANDONED = 3;
 
 export class Picker {
@@ -240,10 +144,8 @@ export class Picker {
 	private readonly bpp: number;
 	private readonly ready: (piece: number) => boolean;
 	private readonly state: Uint8Array;
-	/** Blocks neither received nor requested, per piece. */
 	private readonly free: Int32Array;
 	private readonly got: Int32Array;
-	/** Blocks per piece. */
 	private readonly counts: Int32Array;
 	private readonly received = new Map<number, Uint8Array>();
 	private readonly reqs = new Map<number, Req[]>();
@@ -253,9 +155,7 @@ export class Picker {
 	private nextTarget = 1;
 	private hedged = 0;
 	private availability: { at: number; peers: number; counts: Uint16Array } | undefined;
-	/** Pieces fetched from a single peer (isolating who corrupted a mixed piece). */
 	private readonly exclusive = new Map<number, { owner: string | undefined; avoid: Set<string> }>();
-	/** Duplicate requests sent, and duplicate copies discarded. */
 	hedgesSent = 0;
 	duplicatesDiscarded = 0;
 
@@ -271,14 +171,10 @@ export class Picker {
 		for (let p = 0; p < geometry.pieceCount; p++) {
 			this.counts[p] = Math.ceil(pieceSizeOf(geometry, p) / BLOCK_SIZE);
 			this.free[p] = this.counts[p];
-			// An empty piece (v2: none past a file's end) has nothing to fetch.
 			if (this.counts[p] === 0) this.state[p] = VERIFIED;
 		}
 	}
 
-	// --- targets -----------------------------------------------------------
-
-	/** Recover the torrent bytes [offset, offset + size). Returns the target id. */
 	addTarget(range: { offset: number; size: number }, opts: TargetOptions = {}): number {
 		const total = this.g.totalLength;
 		const start = clamp(Math.floor(range.offset), 0, total);
@@ -305,7 +201,6 @@ export class Picker {
 		return id;
 	}
 
-	/** Stop recovering a target: requests nobody else wants are withdrawn. */
 	removeTarget(id: number): SeekResult {
 		if (!this.targets.delete(id)) return { cancels: [], dropped: [] };
 		return this.withdraw((p) => this.wanted(p));
@@ -315,13 +210,11 @@ export class Picker {
 		return this.targets.size;
 	}
 
-	/** Pieces of a target, first and last. */
 	pieceRange(id: number): { first: number; last: number } | undefined {
 		const t = this.targets.get(id);
 		return t ? { first: t.first, last: t.last } : undefined;
 	}
 
-	/** Whether every wanted piece of a target is verified. */
 	targetDone(id: number): boolean {
 		const t = this.targets.get(id);
 		if (!t) return true;
@@ -329,17 +222,11 @@ export class Picker {
 		return true;
 	}
 
-	/** Playback moved on (no cancels): the window follows. */
 	setPosition(id: number, byte: number): void {
 		const t = this.targets.get(id);
 		if (t) t.position = clamp(t.start + Math.floor(byte), t.start, Math.max(t.start, t.end - 1));
 	}
 
-	/**
-	 * The viewer jumped to `byte` (from the target's start): requests outside
-	 * the new window and the container index are withdrawn, and pieces they
-	 * leave partly received are dropped.
-	 */
 	seek(id: number, byte: number): SeekResult {
 		const t = this.targets.get(id);
 		if (!t) return { cancels: [], dropped: [] };
@@ -359,7 +246,6 @@ export class Picker {
 		return t ? t.position - t.start : undefined;
 	}
 
-	/** Window of one target (undefined: every target), in bytes. */
 	setWindowBytes(bytes: number | undefined, id?: number): void {
 		if (id === undefined) this.config.windowBytes = positive(bytes);
 		else {
@@ -368,7 +254,6 @@ export class Picker {
 		}
 	}
 
-	/** Video bytes per second (M3-06): window and scarce threshold follow, unless set in bytes. */
 	setBitrate(bytesPerSecond: number): void {
 		if (bytesPerSecond > 0 && Number.isFinite(bytesPerSecond)) this.config.bitrate = bytesPerSecond;
 	}
@@ -382,17 +267,10 @@ export class Picker {
 		return this.config.scarceAheadBytes ?? Math.round(this.config.scarceAheadSeconds * this.config.bitrate);
 	}
 
-	// --- piece state -------------------------------------------------------
-
 	isVerified(piece: number): boolean {
 		return this.state[piece] === VERIFIED;
 	}
 
-	/**
-	 * Whether a peer holding `has` could serve a piece some target still
-	 * needs (not yet complete, verified or given up). Undefined when no
-	 * target needs anything: then no peer is useless.
-	 */
 	servesWanted(has: (piece: number) => boolean): boolean | undefined {
 		let needed = false;
 		for (const t of this.targets.values()) {
@@ -405,7 +283,6 @@ export class Picker {
 		return needed ? false : undefined;
 	}
 
-	/** A piece passed verification (or was already stored). Its requests are withdrawn. */
 	markVerified(piece: number): BlockCancel[] {
 		if (!this.valid(piece) || this.state[piece] === VERIFIED) return [];
 		const cancels = this.dropRequests(piece);
@@ -417,7 +294,6 @@ export class Picker {
 		return cancels;
 	}
 
-	/** Stop asking for a piece (it kept failing verification). */
 	abandon(piece: number): void {
 		if (!this.valid(piece) || this.state[piece] === VERIFIED) return;
 		this.dropRequests(piece);
@@ -428,7 +304,6 @@ export class Picker {
 		this.free[piece] = 0;
 	}
 
-	/** A piece failed verification, or a stored piece was lost: fetch it again. */
 	reset(piece: number): void {
 		if (!this.valid(piece)) return;
 		if (this.counts[piece] === 0) return;
@@ -441,11 +316,6 @@ export class Picker {
 		this.free[piece] = this.blocks(piece);
 	}
 
-	/**
-	 * Fetch `piece` from one peer only, and not from `avoid` (peers proven to
-	 * have corrupted it) while another holder is connected. Call it after
-	 * `reset`, before new requests; again to add peers to avoid.
-	 */
 	isolate(piece: number, avoid: Iterable<string> = []): void {
 		if (!this.valid(piece) || this.state[piece] === VERIFIED || this.state[piece] === ABANDONED) return;
 		let ex = this.exclusive.get(piece);
@@ -453,18 +323,15 @@ export class Picker {
 		for (const peer of avoid) ex.avoid.add(peer);
 	}
 
-	/** Any peer may serve `piece` again (its culprit was found another way). */
 	unisolate(piece: number): void {
 		this.exclusive.delete(piece);
 	}
 
-	/** Whether `piece` is fetched from a single peer, and which one (undefined: not chosen yet). */
 	isolation(piece: number): { owner: string | undefined } | undefined {
 		const ex = this.exclusive.get(piece);
 		return ex ? { owner: ex.owner } : undefined;
 	}
 
-	/** Throw away a received block of a piece being assembled (its sender was banned): it is wanted again. */
 	unreceive(piece: number, block: number): boolean {
 		if (!this.valid(piece) || this.state[piece] !== OPEN) return false;
 		const rec = this.received.get(piece);
@@ -475,7 +342,6 @@ export class Picker {
 		return true;
 	}
 
-	/** Blocks received of a piece being assembled (0 for verified pieces). */
 	receivedBlocks(piece: number): number {
 		return this.valid(piece) ? this.got[piece] : 0;
 	}
@@ -484,27 +350,18 @@ export class Picker {
 		return this.counts[piece] ?? 0;
 	}
 
-	// --- requests ----------------------------------------------------------
-
-	/** Requests a peer has outstanding from this picker. */
 	outstanding(peer: string): number {
 		return this.byPeer.get(peer)?.size ?? 0;
 	}
 
-	/** Blocks requested from more than one peer right now. */
 	get hedgedBlocks(): number {
 		return this.hedged;
 	}
 
-	/** Whether this block is asked of this peer. */
 	isRequested(peer: string, piece: number, begin: number): boolean {
 		return this.byPeer.get(peer)?.has(this.key(piece, begin / BLOCK_SIZE)) === true;
 	}
 
-	/**
-	 * Queue depth of a peer, in blocks: `readAheadSeconds` of its rate, at
-	 * least `minQueueBytes` if it is among the fast peers, within its `reqq`.
-	 */
 	depth(peer: Pick<PickerPeer, "rate" | "reqq">, fast = false): number {
 		const cap = Math.max(1, Math.floor(peer.reqq));
 		if (!(peer.rate > 0)) return Math.min(this.config.initialDepth, cap);
@@ -514,13 +371,6 @@ export class Picker {
 		return Math.min(cap, Math.max(Math.min(this.config.minDepth, cap), byTime, floor));
 	}
 
-	/**
-	 * Assign blocks to the unchoked peers, fastest first. Returns, per peer,
-	 * the blocks to request now (in order). A peer is topped up to its depth
-	 * once half its queue has drained (or when `eager`): upstream messages
-	 * are billed, so each one asks for seconds of data. Late index and
-	 * window blocks are duplicated at any time.
-	 */
 	plan(peers: readonly PickerPeer[], now: number, opts: PlanOptions = {}): Map<string, PickedBlock[]> {
 		const out = new Map<string, PickedBlock[]>();
 		if (this.targets.size === 0) return out;
@@ -545,7 +395,6 @@ export class Picker {
 		return out;
 	}
 
-	/** A block arrived from `peer`. */
 	onBlock(peer: string, piece: number, begin: number, length: number): BlockResult {
 		const none: BlockResult = { fresh: false, complete: false, cancels: [] };
 		if (!this.valid(piece) || begin % BLOCK_SIZE !== 0) return none;
@@ -572,10 +421,6 @@ export class Picker {
 		return { fresh: true, complete, cancels };
 	}
 
-	/**
-	 * The peer rejected a request (BEP 6): ask someone else, and not it for a
-	 * while. Returns the pieces dropped (an isolated piece it owned).
-	 */
 	onReject(peer: string, piece: number, begin: number, now: number): number[] {
 		if (!this.valid(piece) || begin % BLOCK_SIZE !== 0) return [];
 		this.unlink(this.key(piece, begin / BLOCK_SIZE), peer);
@@ -588,18 +433,12 @@ export class Picker {
 		return dropped;
 	}
 
-	/**
-	 * Every request of a peer is void (it choked without the fast extension,
-	 * or left). Returns the pieces dropped: isolated pieces it owned, whose
-	 * blocks are thrown away so another single peer starts over.
-	 */
 	releasePeer(peer: string): number[] {
 		const mine = this.byPeer.get(peer);
 		if (mine) for (const key of [...mine.keys()]) this.unlink(key, peer);
 		return this.disown(peer);
 	}
 
-	/** A peer left for good. Returns the pieces dropped (see releasePeer). */
 	removePeer(peer: string): number[] {
 		const dropped = this.releasePeer(peer);
 		this.byPeer.delete(peer);
@@ -607,7 +446,6 @@ export class Picker {
 		return dropped;
 	}
 
-	/** `peer` no longer owns its isolated pieces (or just `only`); those partly received are reset. */
 	private disown(peer: string, only?: number): number[] {
 		const dropped: number[] = [];
 		for (const [p, ex] of this.exclusive) {
@@ -620,12 +458,9 @@ export class Picker {
 		return dropped;
 	}
 
-	/** A request withdrawn by the caller (e.g. a cancel of its own). */
 	release(peer: string, piece: number, begin: number): void {
 		if (this.valid(piece) && begin % BLOCK_SIZE === 0) this.unlink(this.key(piece, begin / BLOCK_SIZE), peer);
 	}
-
-	// --- internals ---------------------------------------------------------
 
 	private context(peers: readonly PickerPeer[], now: number): Context {
 		const byId = new Map(peers.map((p) => [p.id, p]));
@@ -684,7 +519,6 @@ export class Picker {
 		return counts;
 	}
 
-	/** Scarce pieces of a target, rarest first, then in order from the horizon on. */
 	private scarceOf(t: Target, z: Zones, counts: Uint16Array): number[] {
 		const list: number[] = [];
 		for (let p = t.first; p <= t.last; p++) {
@@ -745,8 +579,6 @@ export class Picker {
 						refused!.delete(p);
 					}
 					const urgent = level <= PickLevel.Window;
-					// The window is served by the fastest peers, unless none of them has the piece.
-					// (An isolated piece: unless none of them may serve it.)
 					const allowed =
 						!urgent || level === PickLevel.Index || fast || !ctx.fast.some((f) => f.id !== peer.id && f.has(p) && (!ex || this.mayServeIsolated(ex, f, p, ctx)));
 					if (!allowed) continue;
@@ -758,7 +590,6 @@ export class Picker {
 		return out;
 	}
 
-	/** An isolated piece goes to its owner only; a peer to avoid gets it only if no other connected peer has it. */
 	private mayServeIsolated(ex: { owner: string | undefined; avoid: Set<string> }, peer: PickerPeer, p: number, ctx: Context): boolean {
 		if (ex.owner !== undefined) return ex.owner === peer.id;
 		if (!ex.avoid.has(peer.id)) return true;
@@ -780,9 +611,7 @@ export class Picker {
 		}
 	}
 
-	/** Late requests of others for this piece get a second request, from `peer`. */
 	private takeLate(peer: PickerPeer, p: number, level: PickLevel, room: number, out: PickedBlock[], ctx: Context): void {
-		// An isolated piece is never asked of a second peer.
 		if (this.hedged >= this.config.maxHedgedBlocks || this.exclusive.has(p)) return;
 		const rec = this.received.get(p);
 		const n = this.blocks(p);
@@ -794,8 +623,6 @@ export class Picker {
 			const first = reqs[0];
 			if (first.peer === peer.id) continue;
 			const holder = ctx.byId.get(first.peer);
-			// A window block held by a peer that is no longer among the fast
-			// ones (a fast peer's deep queue, minQueueBytes) is late for a fast peer.
 			const demoted = level <= PickLevel.Window && !ctx.fastIds.has(first.peer) && ctx.fastIds.has(peer.id);
 			const late = !holder || !holder.unchoked || demoted || ctx.now >= first.due + this.config.hedgeGraceMs;
 			if (!late) continue;
@@ -823,7 +650,6 @@ export class Picker {
 		}
 	}
 
-	/** Withdraw one peer's request of a block. */
 	private unlink(key: number, peer: string): void {
 		this.byPeer.get(peer)?.delete(key);
 		const reqs = this.reqs.get(key);
@@ -846,7 +672,6 @@ export class Picker {
 		this.reqs.delete(key);
 	}
 
-	/** Withdraw every request of a piece; returns the cancels. */
 	private dropRequests(piece: number): BlockCancel[] {
 		const cancels: BlockCancel[] = [];
 		const n = this.blocks(piece);
@@ -860,7 +685,6 @@ export class Picker {
 		return cancels;
 	}
 
-	/** Cancel every request of a piece that `keep` rejects, and drop such pieces partly received. */
 	private withdraw(keep: (piece: number) => boolean): SeekResult {
 		const cancels: BlockCancel[] = [];
 		for (const [peer, mine] of this.byPeer) {

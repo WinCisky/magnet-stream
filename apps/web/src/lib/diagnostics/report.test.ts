@@ -22,7 +22,6 @@ function visit(recoveries: RecoveryRecord[], tune: (v: VisitRecord) => void = ()
 	return v;
 }
 
-/** A session where the lookup, the tunnel and the scout went well. */
 function session(tune: (s: SessionRecord) => void = () => {}): SessionRecord {
 	const s = newSession();
 	s.lookup = "listed";
@@ -48,7 +47,6 @@ function report(visits: VisitRecord[]) {
 	});
 }
 
-/** A recovery where everything went well. */
 function healthy(r: RecoveryRecord) {
 	r.milestones = { ...r.milestones, recovering: 300, firstByte: 1_800, firstPiece: 2_000, ready4MiB: 3_500 };
 	for (let i = 0; i < 30; i++) add(r.transfer.windows, RATE_BOUNDS, 4.5 * MiB);
@@ -146,7 +144,6 @@ describe("buildReport", () => {
 			medianDelivering: 3,
 		});
 		expect(out.health.tunnel.summary).toContain("scout-alive 83% (15/18)");
-		// A forged info line is a poor scout, however the rest went.
 		expect(out.health.scout.status).toBe("poor");
 		expect(out.health.scout.details).toMatchObject({ info: { accepted: 2, rejected: 1 }, medianAlive: 8, medianDead: 40, medianUnknown: 12 });
 		expect(out.overview).toMatchObject({ sessions: 3 });
@@ -156,7 +153,6 @@ describe("buildReport", () => {
 		const mixed = session((s) => {
 			s.tunnel.paths = { cloudflare: { downloaded: 3 * MiB, uploaded: 1_000, connections: 2 }, vps: { downloaded: MiB, uploaded: 0, connections: 1 }, webseed: { downloaded: 0, uploaded: 0, connections: 0 } };
 		});
-		// Only WebRTC peers, straight from the page (M5-03): no dial, no gateway byte.
 		const webrtcOnly = session((s) => {
 			s.tunnel.dials.scout = { attempted: 0, succeeded: 0, failed: {} };
 			s.tunnel.dials.untried = { attempted: 0, succeeded: 0, failed: {} };
@@ -206,7 +202,6 @@ describe("buildReport", () => {
 			webseeds: { sessions: 1, sources: 3, refused: 1, failures: { network: 3, http_4xx: 1 }, dropped: { network: 1, http_4xx: 1 } },
 		});
 		expect(out.health.tunnel.summary).toContain(", 6.0 MB from web seeds");
-		// (What the report adds; the records themselves are exported as stored.)
 		expect(JSON.stringify(out.health)).not.toContain("cdn.example.org");
 	});
 
@@ -233,12 +228,9 @@ describe("buildReport", () => {
 		});
 		expect(e.hint).toMatch(/check-vps-tunnel/);
 		expect(out.health.tunnel.summary).toContain("VPS gateway attempts failed: 5 never opened (error 5), 3 closed after opening (1006 2, no_answer 1), 1 announces refused (unsupported 1)");
-		// No address, URL or info-hash in what the report adds.
 		expect(JSON.stringify(e)).not.toMatch(/\d+\.\d+\.\d+\.\d+|wss?:\/\/|[0-9a-f]{40}/);
-		// Only refusals: the hint names the inbound setting.
 		const onlyRefused = report([visit([recovery(healthy)], (v) => (v.sessions = [refused]))]);
 		expect((onlyRefused.health.tunnel.details as { escalation: { hint?: string } }).escalation.hint).toMatch(/TUNNEL_INBOUND_ADDR/);
-		// Nothing failed: no hint, no summary part.
 		const fine = report([visit([recovery(healthy)], (v) => (v.sessions = [session()]))]);
 		expect((fine.health.tunnel.details as { escalation: { hint?: string } }).escalation.hint).toBeUndefined();
 		expect(fine.health.tunnel.summary).not.toContain("VPS gateway attempts");

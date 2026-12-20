@@ -1,8 +1,3 @@
-// A torrent's video files as a folder tree for the file picker: torrents can
-// hold hundreds of videos in nested folders. Folders come first, names sort
-// the way people number episodes ("2" before "10"), and a folder holding
-// only one folder is shown as one row ("Show/Season 1").
-
 import type { TorrentFile } from "./api";
 
 export interface TreeFile {
@@ -10,7 +5,6 @@ export interface TreeFile {
 	id: string;
 	name: string;
 	path: string;
-	/** Index in the magnet's file listing. */
 	index: number;
 	size: number;
 }
@@ -20,7 +14,6 @@ export interface TreeFolder {
 	id: string;
 	name: string;
 	children: TreeNode[];
-	/** Videos below it, at any depth. */
 	fileCount: number;
 	size: number;
 }
@@ -30,9 +23,7 @@ export type TreeNode = TreeFile | TreeFolder;
 export interface TreeRow {
 	node: TreeNode;
 	depth: number;
-	/** Per ancestor below the top level: whether its guide line passes this row. */
 	guides: boolean[];
-	/** Last of its siblings: its connector ends here. */
 	last: boolean;
 	open: boolean;
 }
@@ -63,7 +54,6 @@ export function buildFileTree(files: { file: TorrentFile; index: number }[]): Tr
 	return root;
 }
 
-/** Only the files whose path holds every word of the query, and their folders. */
 export function filterTree(root: TreeFolder, query: string): TreeFolder | null {
 	const words = query.toLowerCase().split(/\s+/).filter(Boolean);
 	if (words.length === 0) return root;
@@ -82,7 +72,6 @@ export function filterTree(root: TreeFolder, query: string): TreeFolder | null {
 	return prune(root);
 }
 
-/** The rows to show, top to bottom, given which folders are open. */
 export function visibleRows(root: TreeFolder, isOpen: (dir: TreeFolder) => boolean): TreeRow[] {
 	const rows: TreeRow[] = [];
 	const walk = (dir: TreeFolder, depth: number, guides: boolean[]) => {
@@ -97,11 +86,6 @@ export function visibleRows(root: TreeFolder, isOpen: (dir: TreeFolder) => boole
 	return rows;
 }
 
-/**
- * Folders to open at first: level by level while about `budget` rows stay
- * visible, so a few videos show fully and hundreds show as folders to open.
- * A lone top-level folder is always opened.
- */
 export function defaultOpenFolders(root: TreeFolder, budget = 40): Set<string> {
 	const open = new Set<string>();
 	const lone = root.children.length === 1 && root.children[0].kind === "folder" ? root.children[0] : null;
@@ -121,7 +105,6 @@ export function allFolderIds(root: TreeFolder): string[] {
 	return subfolders(root).flatMap((dir) => [dir.id, ...allFolderIds(dir)]);
 }
 
-/** The folders holding a file, outermost first (empty if it isn't in one). */
 export function foldersAround(root: TreeFolder, index: number): string[] {
 	const dir = subfolders(root).find((d) => containsFile(d, index));
 	return dir ? [dir.id, ...foldersAround(dir, index)] : [];
@@ -139,7 +122,6 @@ function subfolders(dir: TreeFolder): TreeFolder[] {
 	return dir.children.filter((n): n is TreeFolder => n.kind === "folder");
 }
 
-/** Sort, merge single-folder chains and count, bottom-up. */
 function finish(dir: TreeFolder): void {
 	for (const [i, node] of dir.children.entries()) {
 		if (node.kind !== "folder") continue;

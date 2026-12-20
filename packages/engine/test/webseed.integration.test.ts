@@ -1,14 +1,3 @@
-// Web seeds (BEP 19, M5-02) against local HTTP servers (fake-peer's
-// startFakeWebSeed): a session with no peer at all downloads a torrent from
-// a web seed alone, every piece verified; web seeds without Range support,
-// with error statuses, oversized, short or mis-ranged bodies, or wrong data
-// are dropped (after bounded retries when retrying can help) without
-// blocking the session; the bytes are counted on the `webseed` path, none
-// through a gateway. The tunnel is a fake WebSocket that carries nothing.
-// (CORS itself is the browser's: a fetch it blocks fails like a network
-// error, simulated here; the browser session covers the real thing,
-// tools/e2e/src/webseed-session.ts.)
-
 import { afterEach, describe, expect, it } from "vitest";
 import { SUBPROTOCOL } from "@magnet-stream/tunnel-protocol";
 import { makeTorrent, startFakeWebSeed, type FakeTorrent, type FakeWebSeed, type WebSeedBehaviour } from "@magnet-stream/fake-peer";
@@ -16,7 +5,6 @@ import { ConnectionManager, parseInfoDict, type WebSeedOptions, type WebSocketLi
 
 const MiB = 1024 * 1024;
 
-/** A gateway that opens and never carries anything (the session has no peer). */
 class IdleSocket implements WebSocketLike {
 	binaryType = "blob";
 	readyState = 0;
@@ -66,7 +54,6 @@ function manager(torrent: FakeTorrent, webSeeds: WebSeedOptions): ConnectionMana
 		allowPrivate: true,
 		factory,
 		stallTimeoutMs: 20_000,
-		// Retries are judged on the sweep: a short one keeps the tests quick.
 		sweepMs: 25,
 		webSeeds: { retryMs: 50, timeoutMs: 2_000, ...webSeeds },
 	});
@@ -74,7 +61,6 @@ function manager(torrent: FakeTorrent, webSeeds: WebSeedOptions): ConnectionMana
 	return mgr;
 }
 
-/** Download the whole torrent; every piece handed over is compared with the source. */
 async function download(torrent: FakeTorrent, mgr: ConnectionManager) {
 	const meta = await parseInfoDict(torrent.info, torrent.infoHashHex);
 	let mismatched = 0;
@@ -104,7 +90,6 @@ describe("web seeds: downloads from HTTP alone", { timeout: 20_000 }, () => {
 		expect(r.diag.paths.webseed.connections).toBe(1);
 		expect(r.diag.paths.cloudflare.downloaded + r.diag.paths.vps.downloaded).toBe(0);
 		expect(r.diag.webseeds).toMatchObject({ sources: 1, refused: 0, failures: {}, dropped: {} });
-		// Adjacent blocks go in one range: far fewer HTTP requests than blocks.
 		expect(ws.stats.requests).toBeLessThan(Math.ceil(torrent.totalLength / (16 * 1024)) / 8);
 		expect(ws.stats.log.every((l) => l.startsWith(`/files/${torrent.name} bytes=`))).toBe(true);
 	});
@@ -144,7 +129,6 @@ describe("web seeds: downloads from HTTP alone", { timeout: 20_000 }, () => {
 		const r = await download(torrent, manager(torrent, { urls: [ws.url] }));
 		expectComplete(r);
 		expect(ws.stats.log.some((l) => l.includes(".pad"))).toBe(false);
-		// Only the real bytes came over HTTP (padding is zeros, filled in locally).
 		const real = torrent.files.filter((f) => !f.pad).reduce((n, f) => n + f.length, 0);
 		expect(ws.stats.served).toBe(real);
 	});
@@ -165,25 +149,20 @@ describe("web seeds: downloads from HTTP alone", { timeout: 20_000 }, () => {
 	it("the info dict's url-list, without ws= in the magnet", async () => {
 		const plain = makeTorrent({ seed: 1906, size: MiB, pieceLength: 128 * 1024 });
 		const ws = await seed(plain);
-		// Same name and bytes, with the url-list in its info dict.
 		const torrent = makeTorrent({ seed: 1906, size: MiB, pieceLength: 128 * 1024, urlList: [ws.url] });
 		const r = await download(torrent, manager(torrent, {}));
 		expectComplete(r);
 		expect(r.diag.webseeds.sources).toBe(1);
-		// And off on request.
 		const off = manager(torrent, { urlList: false });
 		off.setInfo(r.meta);
 		expect(off.diagnostics().webseeds.sources).toBe(0);
 	});
 });
 
-// The good seed is slowed down (small ranges, one at a time, a delay per
-// request) so that the bad one is judged before the download ends.
 const SLOW_GOOD = { delayMs: 100 } as const;
 const ONE_AT_A_TIME = { concurrency: 1, maxRunBytes: 64 * 1024 } as const;
 
 describe("web seeds without a gateway", { timeout: 20_000 }, () => {
-	/** A gateway that is down: every WebSocket closes before it opens. */
 	const down = () => {
 		const ws = new IdleSocket();
 		queueMicrotask(() => {
@@ -248,7 +227,6 @@ describe("web seeds the session refuses", () => {
 		const many = manager(torrent, { urls: Array.from({ length: 9 }, (_, i) => `https://127.0.0.${i + 1}/`) });
 		many.setInfo(meta);
 		expect(many.diagnostics().webseeds).toMatchObject({ sources: 4, refused: 5 });
-		// Off: none at all.
 		const off = new ConnectionManager({ gatewayUrl: "ws://gateway.example/v1/tunnel", infoHash: torrent.infoHash, allowPrivate: true, factory, webSeeds: false });
 		managers.push(off);
 		off.setInfo(meta);
@@ -278,7 +256,6 @@ describe("web seeds that misbehave are dropped without blocking the session", { 
 		const r = await download(torrent, manager(torrent, { urls: [noRange.url, good.url] }));
 		expectComplete(r);
 		expect(r.diag.webseeds.dropped).toEqual({ no_range: 1 });
-		// The 16 MiB answers were not read whole.
 		expect(noRange.stats.served).toBeLessThan(torrent.totalLength / 2);
 		expect(r.diag.paths.webseed.downloaded).toBe(torrent.totalLength);
 	});
@@ -331,7 +308,6 @@ describe("web seeds that misbehave are dropped without blocking the session", { 
 		let calls = 0;
 		const fetchImpl: typeof fetch = (input, init) => {
 			calls++;
-			// The first request is served; the next two fail like a dropped connection; then it is back.
 			if (calls === 2 || calls === 3) return Promise.reject(new TypeError("Failed to fetch"));
 			return fetch(input, init);
 		};
@@ -352,7 +328,6 @@ describe("web seeds that misbehave are dropped without blocking the session", { 
 
 	it("fewer bytes than asked: retried, then dropped", async () => {
 		const torrent = makeTorrent({ seed: 1915, size: MiB, pieceLength: 256 * 1024 });
-		// (Short of more than a block: nothing of it is delivered.)
 		const short = await seed(torrent, { shortBytes: 60_000 });
 		const good = await seed(torrent, SLOW_GOOD);
 		const r = await download(torrent, manager(torrent, { urls: [short.url, good.url], ...ONE_AT_A_TIME }));
@@ -362,12 +337,10 @@ describe("web seeds that misbehave are dropped without blocking the session", { 
 
 	it("a seed that delivers a little and then fails, every time, is dropped after a bounded number of failures", async () => {
 		const torrent = makeTorrent({ seed: 1920, size: 4 * MiB, pieceLength: 256 * 1024 });
-		// Each answer lacks its last bytes: the blocks before them are delivered.
 		const short = await seed(torrent, { shortBytes: 1000 });
 		const good = await seed(torrent, { delayMs: 50 });
 		const r = await download(torrent, manager(torrent, { urls: [short.url, good.url], maxFailures: 2, ...ONE_AT_A_TIME }));
 		expectComplete(r);
-		// Two in a row without a block, or eight in all.
 		expect(r.diag.webseeds.dropped).toEqual({ short: 1 });
 		expect(r.diag.webseeds.failures.short).toBeGreaterThanOrEqual(2);
 		expect(r.diag.webseeds.failures.short).toBeLessThanOrEqual(8);
@@ -386,7 +359,6 @@ describe("web seeds that misbehave are dropped without blocking the session", { 
 	it("a hidden Content-Range (not exposed by CORS) is fine: the length and the hash decide", async () => {
 		const torrent = makeTorrent({ seed: 1917, size: MiB, pieceLength: 256 * 1024 });
 		const ws = await seed(torrent, { exposeRange: false });
-		// Node's fetch shows every header: hide it as a browser would.
 		const fetchImpl: typeof fetch = async (input, init) => {
 			const res = await fetch(input, init);
 			const headers = new Headers(res.headers);

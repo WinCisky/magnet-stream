@@ -1,13 +1,9 @@
-// The TV's remote: keys → the receiver session's local commands (a fake
-// session over a fake <video>), holds, and what the controls show.
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRemote, ECHO_MS, OVERLAY_MS, overlayView, REPEAT_MS, remoteAction, SEEK_SETTLE_MS, SKIP_MS } from "./remote";
 import type { LocalCommand, ReceiverView } from "./session";
 
 afterEach(() => vi.useRealTimers());
 
-/** A session over a fake <video>: the commands, applied as the real session does. */
 function fakeSession(view: Partial<ReceiverView> | null = {}) {
 	const video = { paused: false, at: 30_000, duration: 120_000 as number | null };
 	const commands: LocalCommand[] = [];
@@ -46,7 +42,6 @@ describe("remote keys", () => {
 		expect(["ArrowLeft", "MediaRewind"].map((key) => remoteAction({ key }))).toEqual(["back", "back"]);
 		expect(["ArrowRight", "MediaFastForward"].map((key) => remoteAction({ key }))).toEqual(["forward", "forward"]);
 		expect(["ArrowUp", "ArrowDown", "Escape", "GoBack", "BrowserBack", "Backspace"].map((key) => remoteAction({ key }))).toEqual(Array(6).fill("none"));
-		// Remotes that send only a keyCode ("Unidentified" key).
 		const codes: [number, string][] = [
 			[179, "toggle"],
 			[415, "play"],
@@ -76,7 +71,6 @@ describe("remote keys", () => {
 		expect(r.video.paused).toBe(true);
 		r.key("MediaPlay");
 		expect(r.video.paused).toBe(false);
-		// A held Enter doesn't flicker play/pause.
 		r.key("Enter", { repeat: true });
 		expect(r.video.paused).toBe(false);
 		expect(r.shown()).toBe(6);
@@ -90,7 +84,6 @@ describe("remote keys", () => {
 		await r.run(SEEK_SETTLE_MS);
 		expect(r.commands).toEqual([{ t: "seek", at: 40_000 }]);
 		expect(r.remote.target).toBeNull();
-		// Clamped at both ends.
 		r.video.at = 5_000;
 		r.key("MediaRewind");
 		expect(r.remote.target).toBe(0);
@@ -98,7 +91,6 @@ describe("remote keys", () => {
 		r.video.at = 115_000;
 		r.key("MediaFastForward");
 		expect(r.remote.target).toBe(120_000);
-		// Play/pause with a seek waiting: the seek first.
 		r.key("Enter");
 		expect(r.commands.slice(-2)).toEqual([{ t: "seek", at: 120_000 }, { t: "toggle" }]);
 	});
@@ -120,7 +112,6 @@ describe("remote keys", () => {
 		expect(r.commands).toHaveLength(1);
 		await r.run(SEEK_SETTLE_MS * 2);
 		expect(r.commands).toHaveLength(1);
-		// A keyup with nothing waiting: nothing.
 		r.remote.onKeyUp({ key: "ArrowLeft" });
 		expect(r.commands).toHaveLength(1);
 		expect(r.remote.onKeyUp({ key: "a" })).toBe(false);
@@ -130,7 +121,6 @@ describe("remote keys", () => {
 		const r = setup();
 		r.video.at = 600_000;
 		r.video.duration = 3_600_000;
-		// 1 s of repeats every 33 ms: 4 steps (0, ~264, ~528, ~792 ms), not 31.
 		for (let i = 0; i < 31; i++) {
 			r.key("ArrowRight", { repeat: i > 0 });
 			await r.run(33);
@@ -169,7 +159,6 @@ describe("remote keys", () => {
 		r.key("ArrowRight");
 		r.remote.action("forward");
 		expect(r.remote.target).toBe(40_000);
-		// Another action, or the same one later: taken.
 		r.remote.action("back");
 		expect(r.remote.target).toBe(30_000);
 		await r.run(ECHO_MS);

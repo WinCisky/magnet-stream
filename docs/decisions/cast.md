@@ -103,7 +103,7 @@ Terms used in the table:
 
 ## Question
 
-UX-Q1 (`implementation-plan.json`) offers two paths.
+UX-Q1 offered two paths.
 
 - **(A)** The Remote Playback API on the page's own `<video>`: the least
   code. But our media is served by a service worker or built with MSE, and

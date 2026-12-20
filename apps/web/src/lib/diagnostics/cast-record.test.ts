@@ -1,6 +1,3 @@
-// Cast counters in the diagnostics (U4-05): counts and error codes only,
-// checked when read back from IndexedDB, added up over the visits.
-
 import { describe, expect, it } from "vitest";
 import { castTotals, newCastRecord, parseCastRecord, type VisitRecord } from "./records";
 

@@ -10,7 +10,6 @@
 		"./metainfo": "./src/metainfo.ts",
 		"./torrent-file": "./src/torrent-file.ts",
 		"./bencode": "./src/bencode.ts",
-		"./blocks-stream": "./src/blocks-stream.ts",
 		"./picker": "./src/picker.ts",
 		"./ws-tracker": "./src/ws-tracker.ts"
 	},

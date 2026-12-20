@@ -1,7 +1,3 @@
-// The page's holds on torrents (OQ-13 revised): one lock per torrent for
-// all its open videos, the grace that lets another file of the torrent take
-// over without the pieces being deleted in between, and a page leaving.
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TorrentHolds, type HeldLock } from "./torrent-holds";
 
@@ -43,7 +39,6 @@ describe("torrent holds", () => {
 		await vi.advanceTimersByTimeAsync(GRACE - 1);
 		expect(events).toEqual(["lock a"]);
 		await vi.advanceTimersByTimeAsync(1);
-		// The lock goes first: the library may take it exclusively to delete.
 		expect(events).toEqual(["lock a", "unlock a", "closed a"]);
 		expect(holds.size).toBe(0);
 	});
@@ -52,14 +47,12 @@ describe("torrent holds", () => {
 		const { holds, events } = setup();
 		const first = holds.hold(A, { ephemeral: true });
 		await first.ready;
-		// The old view unmounts, the new one mounts a moment later.
 		first.release();
 		await vi.advanceTimersByTimeAsync(GRACE / 2);
 		const second = holds.hold(A, { ephemeral: true });
 		expect(await second.ready).toEqual({ ephemeral: true });
 		await vi.advanceTimersByTimeAsync(GRACE * 4);
 		expect(events).toEqual(["lock a"]);
-		// The new view mounting first works the same.
 		const third = holds.hold(A, { ephemeral: true });
 		second.release();
 		await vi.advanceTimersByTimeAsync(GRACE * 4);
@@ -103,10 +96,8 @@ describe("torrent holds", () => {
 		await a.ready;
 		await b.ready;
 		b.release();
-		// pagehide: the library's listener first (torrents in their grace), then the view's own.
 		holds.leave();
 		a.release({ unloading: true });
-		// Sent in the same task: no timer, no await.
 		expect(events).toEqual(["lock a", "lock b", "unlock b", "closed b leaving", "unlock a", "closed a leaving"]);
 		expect(holds.size).toBe(0);
 		await vi.advanceTimersByTimeAsync(GRACE * 2);

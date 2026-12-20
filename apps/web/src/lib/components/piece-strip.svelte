@@ -1,20 +1,16 @@
 <script lang="ts">
 	import { onMount } from "svelte";
 	import type { EngineSnapshot } from "$lib/torrent/engine";
-	import { PieceState } from "$lib/torrent/scheduler";
+	import { PieceState } from "$lib/torrent/piece-state";
 	import { mode } from "mode-watcher";
 	import { palette, type Palette } from "$lib/torrent/palette";
 
-	// A seek-bar-style view of the whole file: where playback could start
-	// today, the recovery front (cursor), and where the player last read.
-	// Clicking moves the front.
 	let {
 		snapshot,
 		playhead = -1,
 		onSeek,
 	}: {
 		snapshot: EngineSnapshot;
-		/** File byte the player last read (-1: none). */
 		playhead?: number;
 		onSeek?: (fileByte: number) => void;
 	} = $props();
@@ -57,7 +53,6 @@
 		ctx.fillStyle = c.cursor;
 		ctx.fillRect(Math.min(Math.max(cursorX, 0), w - 2), 0, 2, HEIGHT);
 		if (readAt >= 0 && s.fileSize > 0) {
-			// White with black edges: visible on recovered (light) and pending (dark) pieces.
 			const x = Math.min(Math.max(Math.round((readAt / s.fileSize) * w) - 2, 0), w - 4);
 			ctx.fillStyle = "#000";
 			ctx.fillRect(x, 0, 4, HEIGHT);

@@ -1,11 +1,3 @@
-# Deploy the tunnel gateway (Cloudflare Worker) and the site (Cloudflare
-# Pages) after CI passed on a push to main. The VPS (services/seeders) is
-# deployed by hand (docs/operations.md).
-#
-# Runs only for pushes to main of this repository whose CI run succeeded:
-# never for pull requests or forks. Credentials are secrets of the
-# `production` environment (restricted to main); everything else is a
-# non-secret variable of that environment. Third-party actions pinned to SHAs.
 name: Deploy
 
 on:
@@ -17,7 +9,6 @@ on:
 permissions:
   contents: read
 
-# One deploy at a time; a newer one waits instead of cancelling a deploy halfway.
 concurrency:
   group: deploy-production
   cancel-in-progress: false
@@ -39,7 +30,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Exactly the commit CI tested.
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -59,11 +49,8 @@ jobs:
           PUBLIC_CAST_APP_ID: ${{ vars.PUBLIC_CAST_APP_ID }}
         run: |
           fail=0
-          # Optional: which gateway is primary (unset = cloudflare); the build rejects anything else too.
           case "$PUBLIC_DEFAULT_GATEWAY" in ""|cloudflare|vps) ;; *) echo "::error::PUBLIC_DEFAULT_GATEWAY must be cloudflare or vps"; fail=1 ;; esac
-          # Optional: the VPS tunnel gateway, when it is not at PUBLIC_SEEDERS_URL.
           case "$PUBLIC_VPS_GATEWAY_URL" in ""|https://*) ;; *) echo "::error::PUBLIC_VPS_GATEWAY_URL must be an https:// URL"; fail=1 ;; esac
-          # Optional: the Cast App ID (unset: no Cast). The site would silently drop a malformed one.
           if [[ -n "$PUBLIC_CAST_APP_ID" && ! "$PUBLIC_CAST_APP_ID" =~ ^[0-9A-Fa-f]{8}$ ]]; then
             echo "::error::PUBLIC_CAST_APP_ID must be 8 hex digits (the App ID from the Cast console)"; fail=1
           fi
@@ -85,12 +72,8 @@ jobs:
           PUBLIC_WORKER_URL: ${{ vars.PUBLIC_WORKER_URL }}
           PUBLIC_DEFAULT_GATEWAY: ${{ vars.PUBLIC_DEFAULT_GATEWAY }}
           PUBLIC_VPS_GATEWAY_URL: ${{ vars.PUBLIC_VPS_GATEWAY_URL }}
-          # Optional: the WebRTC peers' STUN servers (unset: the default; the build rejects anything but stun:/stuns:, none, off).
           PUBLIC_WEBRTC_ICE_SERVERS: ${{ vars.PUBLIC_WEBRTC_ICE_SERVERS }}
-          # Optional: the Cast App ID whose receiver is <SITE_URL>/receiver/ (unset: no Cast button; not secret).
           PUBLIC_CAST_APP_ID: ${{ vars.PUBLIC_CAST_APP_ID }}
-          # Optional tuning (unset: the defaults; docs/operations.md › Environment variables › Site build).
-          # The build rejects an out-of-range escalation value.
           PUBLIC_ESCALATION_AFTER_SECONDS: ${{ vars.PUBLIC_ESCALATION_AFTER_SECONDS }}
           PUBLIC_SLOW_NOTICE_SECONDS: ${{ vars.PUBLIC_SLOW_NOTICE_SECONDS }}
           PUBLIC_ESCALATION_MIN_PEERS: ${{ vars.PUBLIC_ESCALATION_MIN_PEERS }}
@@ -107,7 +90,6 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SITE_URL: ${{ vars.SITE_URL }}
         run: |
-          # Tunnels are accepted only from the site's origin (scheme://host[:port]).
           origin=$(node -e 'console.log(new URL(process.env.SITE_URL).origin)')
           npx wrangler deploy --var "ALLOWED_ORIGINS:${origin}"
 

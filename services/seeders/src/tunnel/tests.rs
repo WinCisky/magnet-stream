@@ -1,13 +1,3 @@
-//! Integration tests of the VPS tunnel gateway: the real `/v1/tunnel` route
-//! on a loopback port, a WebSocket client, and scripted peers on loopback.
-//! The scenarios of the Cloudflare gateway's suite
-//! (apps/gateway/test/integration/tunnel.test.ts): open/data/close both
-//! ways, failed (refused, timeout, not BitTorrent, info-hash mismatch,
-//! forbidden address), the handshake gate, the 6-connection limit, Origin
-//! and subprotocol checks, several WebSockets per session, idle and session
-//! timeouts, socket cleanup, the per-IP upgrade limit, a peer that does not
-//! read; announce and inbound peers; uTP (`utp_tests.rs`).
-
 use super::codec::{
     close_code, close_reason, decode_message, encode_frames, fail_reason, transport, DecodeLimits,
     Frame, PeerFields, SUBPROTOCOL,
@@ -39,21 +29,13 @@ const RESERVED: [u8; 8] = [0, 0, 0, 0, 0, 0x10, 0, 0x04];
 const PEER_ID: [u8; 20] = *b"-MS0001-integration0";
 const ORIGIN: &str = "http://localhost:4321";
 
-// ------------------------------------------------------------ test peers
-
 #[derive(Clone, Copy, PartialEq)]
 enum Behaviour {
-    /// Valid handshake, a have-all right behind it, then echoes every byte.
     Echo,
-    /// Valid handshake, then closes after the first bytes it reads.
     HangUp,
-    /// Valid handshake, then never reads.
     NoRead,
-    /// Accepts and says nothing.
     Silent,
-    /// Answers like an HTTP server.
     Http,
-    /// Handshakes for another torrent.
     WrongHash,
 }
 
@@ -61,7 +43,6 @@ struct Peer {
     addr: SocketAddr,
     connections: Arc<AtomicUsize>,
     closed: Arc<AtomicUsize>,
-    /// The handshakes the gateway wrote to this peer.
     handshakes: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
@@ -143,13 +124,10 @@ async fn serve_peer(mut s: TcpStream, behaviour: Behaviour, seen: Arc<Mutex<Vec<
     }
 }
 
-/// A port nobody listens on.
 async fn closed_port() -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     l.local_addr().unwrap().port()
 }
-
-// --------------------------------------------------------------- server
 
 struct Server {
     addr: SocketAddr,
@@ -207,8 +185,6 @@ async fn serve(allow_private: bool, tune: impl FnOnce(&mut TunnelSettings)) -> S
     Server { addr, shutdown }
 }
 
-// --------------------------------------------------------------- client
-
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 enum Incoming {
@@ -240,7 +216,6 @@ fn request(
     req
 }
 
-/// HTTP status of an upgrade attempt (101 when it succeeded).
 async fn upgrade_status(server: &Server, query: &str, headers: &[(&str, &str)]) -> u16 {
     match tokio_tungstenite::connect_async(request(server, query, headers)).await {
         Ok((ws, resp)) => {
@@ -306,7 +281,6 @@ impl Client {
         let _ = self.sink.send(msg).await;
     }
 
-    /// Wait until `pred` holds for the frames received so far.
     async fn wait_for(&mut self, mut pred: impl FnMut(&[Frame]) -> bool, ms: u64) {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
         while !pred(&self.frames) {
@@ -322,7 +296,6 @@ impl Client {
         }
     }
 
-    /// The first frame for `conn` that is not `data`, waiting for it.
     async fn outcome(&mut self, conn: u16) -> Frame {
         let is = move |f: &Frame| f.conn() == conn && !matches!(f, Frame::Data { .. });
         self.wait_for(|fs| fs.iter().any(is), 10_000).await;
@@ -341,7 +314,6 @@ impl Client {
         self.closed.clone().unwrap()
     }
 
-    /// Bytes received as `data` on `conn`.
     fn data(&self, conn: u16) -> Vec<u8> {
         self.frames
             .iter()
@@ -400,8 +372,6 @@ fn session_id() -> String {
     hex::encode(rand::random::<[u8; 16]>())
 }
 
-// ---------------------------------------------------------------- tests
-
 #[tokio::test]
 async fn opens_a_tunnel_and_relays_bytes_both_ways_after_the_gate() {
     let echo = peer(Behaviour::Echo).await;
@@ -417,10 +387,8 @@ async fn opens_a_tunnel_and_relays_bytes_both_ways_after_the_gate() {
             peer_id: *b"-TP0001-abcdefghijkl"
         }
     );
-    // The gateway wrote the handshake with the client's reserved bytes and peer id.
     let hs = echo.handshakes.lock().unwrap()[0].clone();
     assert_eq!(hs, encode_handshake_with(&RESERVED, &IH, &PEER_ID).to_vec());
-    // The bytes that came with the remote's handshake are relayed, not the handshake.
     let mut want = HAVE_ALL.to_vec();
     t.wait_for(
         |fs| fs.iter().any(|f| matches!(f, Frame::Data { .. })),
@@ -428,7 +396,6 @@ async fn opens_a_tunnel_and_relays_bytes_both_ways_after_the_gate() {
     )
     .await;
     assert_eq!(t.data(1), want);
-    // Client → peer → client.
     let payload: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
     t.send(&[data(1, &payload[..100_000]), data(1, &payload[100_000..])])
         .await;
@@ -445,7 +412,6 @@ async fn opens_a_tunnel_and_relays_bytes_both_ways_after_the_gate() {
     };
     t.wait_for(wait, 5_000).await;
     assert_eq!(t.data(1), want);
-    // Our close reaches the peer.
     t.send(&[Frame::Close {
         conn: 1,
         reason: close_reason::NORMAL,
@@ -529,7 +495,6 @@ async fn data_before_opened_closes_that_connection_and_reaches_no_one() {
             reason: close_reason::PROTOCOL_ERROR
         }
     );
-    // The id is free again at once.
     let echo = peer(Behaviour::Echo).await;
     t.send(&[open(1, echo.addr.port())]).await;
     t.wait_for(
@@ -553,7 +518,6 @@ async fn closes_a_peer_that_does_not_read_and_only_that_connection() {
     for conn in [1, 2] {
         assert!(matches!(t.outcome(conn).await, Frame::Opened { .. }));
     }
-    // Far more than the kernel's socket buffers plus the bound.
     let chunk = vec![7u8; 256 * 1024];
     let overflowed = |fs: &[Frame]| fs.iter().any(|f| matches!(f, Frame::Close { conn: 1, .. }));
     for i in 0..512 {
@@ -573,7 +537,6 @@ async fn closes_a_peer_that_does_not_read_and_only_that_connection() {
         conn: 1,
         reason: close_reason::WRITE_OVERFLOW
     }));
-    // The other connection of the socket still works.
     let before = t.data(2).len();
     t.send(&[data(2, b"ping")]).await;
     let mut want = t.data(2);
@@ -616,7 +579,6 @@ async fn refuses_the_seventh_connection_and_a_reused_id() {
             reason: fail_reason::TOO_MANY_CONNECTIONS
         }
     );
-    // A slot frees once a connection is closed.
     t.send(&[
         Frame::Close {
             conn: 6,
@@ -694,7 +656,6 @@ async fn forbids_private_addresses_and_low_ports_without_connecting() {
             }
         );
     }
-    // Even where private peers are allowed, ports below 1024 are not.
     let local = serve(true, |_| {}).await;
     let mut t = Client::connect(&local, None).await;
     t.send(&[open(1, 1023)]).await;
@@ -721,7 +682,6 @@ async fn origin_subprotocol_upgrade_and_session_are_checked_before_the_upgrade()
         upgrade_status(&server, "", &[proto, ("origin", ORIGIN)]).await,
         101
     );
-    // Not from a page (no Origin): allowed, like the Cloudflare gateway.
     assert_eq!(upgrade_status(&server, "", &[proto]).await, 101);
     assert_eq!(upgrade_status(&server, "", &[]).await, 400);
     assert_eq!(
@@ -791,10 +751,8 @@ async fn a_session_holds_three_websockets_with_six_connections_each() {
     let proto = ("sec-websocket-protocol", SUBPROTOCOL);
     let q = format!("?session={session}");
     assert_eq!(upgrade_status(&server, &q, &[proto]).await, 429);
-    // Another session is unaffected.
     let other = format!("?session={}", session_id());
     assert_eq!(upgrade_status(&server, &other, &[proto]).await, 101);
-    // A seat frees when its WebSocket closes.
     c.close().await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut d = Client::connect(&server, Some(&session)).await;
@@ -912,8 +870,6 @@ async fn a_shutdown_closes_every_websocket_with_4002() {
     }));
 }
 
-// ------------------------------------------------------------ unit tests
-
 #[test]
 fn session_names_are_32_lowercase_hex() {
     assert_eq!(parse_session(None), Ok(None));
@@ -947,7 +903,6 @@ async fn a_session_past_its_length_refuses_new_websockets() {
         Err(super::JoinError::Expired)
     ));
     drop(first);
-    // Once its last WebSocket is gone the name is free for a new session.
     assert!(registry.join(Some("a".into())).is_ok());
 }
 
@@ -1004,10 +959,6 @@ fn origins_follow_allowed_origins() {
     assert!(make(AllowedOrigins::Any).origin_allowed(Some("https://any.example")));
 }
 
-// ------------------------------------------------ announce and inbound
-
-/// A BEP 3 tracker on loopback recording each announce's query string,
-/// answering with an empty peer list.
 async fn recording_tracker() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/announce", listener.local_addr().unwrap());
@@ -1042,7 +993,6 @@ async fn recording_tracker() -> (String, Arc<Mutex<Vec<String>>>) {
     (url, seen)
 }
 
-/// The value of `key` in the last recorded announce with `event`, if any.
 fn announced(seen: &Mutex<Vec<String>>, event: &str) -> Option<String> {
     seen.lock()
         .unwrap()
@@ -1076,7 +1026,6 @@ async fn inbound_server(tune: impl FnOnce(&mut TunnelSettings)) -> Server {
     .await
 }
 
-/// Announce on `t` through `tracker`: the inbound port the gateway announced.
 async fn announce_and_port(t: &mut Client, tracker: &str, seen: &Mutex<Vec<String>>) -> u16 {
     t.send(&[announce_frame(vec![tracker.to_string()])]).await;
     t.wait_for(
@@ -1098,7 +1047,6 @@ async fn announce_and_port(t: &mut Client, tracker: &str, seen: &Mutex<Vec<Strin
     query_value(&line, "port").unwrap().parse().unwrap()
 }
 
-/// Connect to the gateway's inbound port and send a handshake for `ih`.
 async fn dial_in(port: u16, ih: [u8; 20]) -> TcpStream {
     let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let hs = encode_handshake_with(
@@ -1110,14 +1058,13 @@ async fn dial_in(port: u16, ih: [u8; 20]) -> TcpStream {
     s
 }
 
-/// Bytes until EOF or `ms` (the connection's fate).
 async fn read_until_closed(s: &mut TcpStream, ms: u64) -> Option<Vec<u8>> {
     let mut got = Vec::new();
     let mut buf = [0u8; 4096];
     let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
     loop {
         match tokio::time::timeout_at(deadline, s.read(&mut buf)).await {
-            Err(_) => return None, // still open
+            Err(_) => return None,
             Ok(Ok(0)) | Ok(Err(_)) => return Some(got),
             Ok(Ok(n)) => got.extend_from_slice(&buf[..n]),
         }
@@ -1138,7 +1085,6 @@ async fn nothing_is_announced_or_listened_without_a_request() {
     assert!(matches!(t.outcome(1).await, Frame::Opened { .. }));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(seen.lock().unwrap().is_empty());
-    // A gateway without an inbound address answers UNSUPPORTED.
     let plain = serve(true, |_| {}).await;
     let mut u = Client::connect(&plain, None).await;
     u.send(&[announce_frame(vec![tracker])]).await;
@@ -1166,7 +1112,6 @@ async fn an_inbound_peer_is_accepted_and_relayed_both_ways() {
     let port = announce_and_port(&mut t, &tracker, &seen).await;
     let mut remote = dial_in(port, IH).await;
     remote.write_all(&HAVE_ALL).await.unwrap();
-    // The gateway answers with the session's handshake.
     let mut theirs = [0u8; HANDSHAKE_LEN];
     remote.read_exact(&mut theirs).await.unwrap();
     assert_eq!(theirs, encode_handshake_with(&RESERVED, &IH, &PEER_ID));
@@ -1188,7 +1133,6 @@ async fn an_inbound_peer_is_accepted_and_relayed_both_ways() {
     assert_eq!(peer.peer_id, *b"-IN0001-inboundpeer0");
     assert_eq!(peer.reserved, [0, 0, 0, 0, 0, 0x10, 0, 0x05]);
     assert_eq!(peer.addr.ip().to_string(), "127.0.0.1");
-    // Bytes that came with its handshake, then both directions.
     t.wait_for(
         |fs| fs.iter().any(|f| matches!(f, Frame::Data { .. })),
         5_000,
@@ -1205,7 +1149,6 @@ async fn an_inbound_peer_is_accepted_and_relayed_both_ways() {
     let len = want.len();
     t.wait_for(|fs| data_len(fs, conn) >= len, 5_000).await;
     assert_eq!(t.data(conn), want);
-    // The browser's close reaches the peer.
     t.send(&[Frame::Close {
         conn,
         reason: close_reason::NORMAL,
@@ -1229,14 +1172,11 @@ async fn an_inbound_peer_for_another_torrent_or_protocol_gets_no_reply() {
     let server = inbound_server(|_| {}).await;
     let mut t = Client::connect(&server, None).await;
     let port = announce_and_port(&mut t, &tracker, &seen).await;
-    // Another info-hash: closed without a byte.
     let mut other = dial_in(port, [0x5a; 20]).await;
     assert_eq!(read_until_closed(&mut other, 5_000).await, Some(vec![]));
-    // Not BitTorrent: closed without a byte.
     let mut http = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     http.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
     assert_eq!(read_until_closed(&mut http, 5_000).await, Some(vec![]));
-    // Silent: closed at the handshake timeout, without a byte.
     let mut silent = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     assert_eq!(read_until_closed(&mut silent, 5_000).await, Some(vec![]));
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1259,7 +1199,6 @@ async fn the_end_of_the_session_stops_the_announce_and_closes_the_listener() {
     wait_until(|| announced(&seen, "stopped").is_some(), 5_000).await;
     let stopped = announced(&seen, "stopped").unwrap();
     assert_eq!(query_value(&stopped, "port"), Some(port.to_string()));
-    // The accepted connection closes with the session, and the port no longer listens.
     let mut buf = [0u8; HANDSHAKE_LEN];
     remote.read_exact(&mut buf).await.unwrap();
     assert_eq!(read_until_closed(&mut remote, 5_000).await, Some(vec![]));
@@ -1318,7 +1257,6 @@ async fn inbound_connections_are_capped_per_session() {
         .filter(|f| matches!(f, Frame::Accept { .. }))
         .count();
     assert!(accepts <= 1);
-    // Once the first one is gone, there is room again.
     drop(first);
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut third = dial_in(port, IH).await;
@@ -1373,8 +1311,6 @@ async fn announce_withdraw_cycles_run_out_of_rounds() {
         )
         .await;
     }
-    // The third new swarm within the minute, even from a new WebSocket of
-    // the same client: refused.
     let mut u = Client::connect(&server, None).await;
     u.send(&[announce_frame(vec![])]).await;
     u.wait_for(

@@ -1,20 +1,12 @@
-// Audio and subtitle tracks as the menus show them: readable names from a
-// stream's language, title, codec and flags, and which subtitles start on
-// (none, unless the file flags a track as default or forced).
-
 import { codecName } from "./codecs";
 
-/** libmedia's `AVMediaType`. */
 export const MEDIA_VIDEO = 0;
 export const MEDIA_AUDIO = 1;
 export const MEDIA_SUBTITLE = 3;
-/** `AVDisposition` flags. */
 const DEFAULT = 1;
 const HEARING_IMPAIRED = 128;
-/** Text subtitles libmedia can show; image ones (PGS, VobSub, DVB) it can't. */
 const TEXT_SUBTITLES = new Set([94210, 94212, 94213, 94225, 94226, 94230, 94232]);
 
-/** What the menus need from one of libmedia's streams. */
 export interface StreamInfo {
 	id: number;
 	type: number;
@@ -28,29 +20,20 @@ export interface StreamInfo {
 
 export interface AudioTrack {
 	id: number;
-	/** "Italian", "English · Commentary". */
 	label: string;
-	/** "AC3 5.1". */
 	detail: string;
-	/** "ac3". */
 	codec: string;
-	/** 0-based place among the file's audio tracks (container order): what a Cast receiver selects by. */
 	index: number;
-	/** The file's language tag ("ita"), null when none. */
 	language: string | null;
 }
 
 export interface SubtitleTrack {
-	/** "s3": the file's stream 3; "x0": the first subtitle file from outside. */
 	key: string;
-	/** "English", "Italian (forced)". */
 	label: string;
-	/** "SRT", "ASS", "file". */
 	detail: string;
 	language: string | null;
 	default: boolean;
 	forced: boolean;
-	/** Text subtitles; image ones can't be shown. */
 	supported: boolean;
 	external: boolean;
 }
@@ -73,7 +56,6 @@ export function streamInfo(stream: any): StreamInfo {
 
 const names = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
 
-/** "ita" → "Italian", "pt-BR" → "Brazilian Portuguese"; null when unknown. */
 export function languageName(code: string | null | undefined): string | null {
 	const c = code?.trim();
 	if (!c || /^(und|zxx|mul|mis)$/i.test(c)) return null;
@@ -120,16 +102,11 @@ export function subtitleTracks(streams: StreamInfo[]): SubtitleTrack[] {
 		});
 }
 
-/**
- * The subtitles to show before the viewer chooses: a track the file flags
- * as default, else one titled forced (for foreign-language lines), else off.
- */
 export function initialSubtitle(tracks: SubtitleTrack[]): string | null {
 	const shown = tracks.filter((t) => t.supported && !t.external);
 	return (shown.find((t) => t.default) ?? shown.find((t) => t.forced))?.key ?? null;
 }
 
-/** The language, plus the title when it says more ("English · Commentary"). */
 function name(s: StreamInfo, index: number): string {
 	const language = languageName(s.language);
 	const title = s.title;

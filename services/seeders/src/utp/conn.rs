@@ -1,67 +1,3 @@
-//! uTP connection state machine (BEP 29), sans-IO (M4-04b).
-//!
-//! One [`Connection`] is one uTP stream with one remote. It does no I/O and
-//! reads no clock: the caller (the UDP multiplexer, M4-04d; the simulated
-//! link in the tests) drives it with
-//!
-//! - [`Connection::handle_packet`]: a decoded datagram already routed to
-//!   this connection by `(address, connection_id)`;
-//! - [`Connection::handle_timeout`]: when [`Connection::poll_timeout`] is
-//!   reached;
-//! - [`Connection::poll_transmit`]: called until it returns `false` after
-//!   each of the above, it yields the datagrams to send;
-//! - [`Connection::write`] / [`Connection::read`] / [`Connection::close`] /
-//!   [`Connection::abort`] from the application side.
-//!
-//! States: `SynSent` (outbound, the SYN is retransmitted with a doubling
-//! timeout until [`Config::connect_timeout`]) or `SynRecv` (inbound, one
-//! `ST_STATE` per received SYN, never retransmitted on our own:
-//! docs/decisions/utp.md › Split of M4-04) → `Connected` → `TimeWait`
-//! (both FINs exchanged; duplicates of the remote's FIN are re-ACKed for
-//! [`Config::time_wait`]) → `Closed`. `ST_RESET` from the remote, the
-//! timeouts and [`Connection::abort`] go straight to `Closed`.
-//!
-//! Connection ids (BEP 29): the initiator picks `recv_id` and sends its SYN
-//! with `connection_id = recv_id`, every later packet with `recv_id + 1`;
-//! the acceptor receives on `syn.connection_id + 1` and sends with
-//! `syn.connection_id`. Sequence numbers: `ST_DATA`, `ST_FIN` and `ST_SYN`
-//! consume one; `ST_STATE` and `ST_RESET` carry the next one without
-//! consuming it, so the initiator takes `ack_nr = state.seq_nr - 1` from
-//! the acceptor's reply.
-//!
-//! Reliability: cumulative ACK plus selective ACK (BEP 29 extension 1) for
-//! a bounded reorder buffer; retransmission timeout from RTT/RTT variance
-//! as BEP 29 (`rto = max(rtt + 4 · rtt_var, 500 ms)`, initially 1 s,
-//! doubled on every expiry, Karn's rule for samples); fast retransmit of a
-//! packet after 3 duplicate ACKs or 3 later packets selectively ACKed.
-//!
-//! Congestion control is LEDBAT ([`super::ledbat`], M4-04c): every accepted
-//! packet's `timestamp_difference_microseconds` is a delay sample, newly
-//! acknowledged bytes (cumulative or selective) move the window, a fast
-//! retransmit halves it and a retransmission timeout drops it to one
-//! packet (not when the timeout comes from the remote's closed window).
-//! Bytes in flight stay within both the congestion window and the remote's
-//! advertised window, with one packet always allowed when nothing is in
-//! flight (zero-window probe, retried on the retransmission timer): the
-//! connection is never stalled by its own window.
-//! Packets carry at most [`MAX_PAYLOAD`] bytes (fixed, no PMTU probing).
-//!
-//! Bounds (docs/decisions/utp.md › Split of M4-04): the send buffer
-//! (unsent + unacknowledged bytes) never exceeds [`Config::send_buffer`],
-//! the receive side (unread + out-of-order bytes) never exceeds
-//! [`Config::recv_buffer`], and at most [`Config::max_packets_in_flight`] /
-//! [`Config::max_reorder_packets`] packets are tracked, whatever the remote
-//! sends. A packet whose `ack_nr` acknowledges something never sent, or
-//! whose `seq_nr` is outside the receive window, is dropped without a
-//! reply; a recent duplicate is re-ACKed (one `ST_STATE`, as its
-//! retransmission means our ACK was lost). Nothing here logs: drops are
-//! counted in [`Stats`].
-//!
-//! Simultaneous open (BEP 55): an outbound connect and an inbound SYN from
-//! the same address are two independent connections with different ids;
-//! both may complete and the caller keeps one. Choosing non-colliding ids
-//! is the multiplexer's job ([`accept_recv_id`]).
-
 use std::collections::VecDeque;
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -72,64 +8,32 @@ use super::packet::{
     MAX_SACK_LEN,
 };
 
-/// Largest payload of one packet (docs/decisions/utp.md, M4-04c: a
-/// conservative fixed MTU, no PMTU probing).
 pub const MAX_PAYLOAD: usize = 1400;
-/// Hard cap on packets tracked in flight or in the reorder buffer: the
-/// selective ACK bitmask covers at most `MAX_SACK_LEN * 8` packets after
-/// `ack_nr + 1`.
 pub const MAX_WINDOW_PACKETS: usize = MAX_SACK_LEN * 8;
-/// Duplicate ACKs (or later packets selectively ACKed) that mark a packet
-/// lost (BEP 29).
 const LOSS_THRESHOLD: usize = 3;
-/// How far behind `ack_nr` a duplicate `ST_DATA`/`ST_FIN` may be and still
-/// be re-ACKed; older ones are dropped silently.
 const DUPLICATE_WINDOW: u16 = 4096;
 
-/// The receive id of the connection a SYN would open: the multiplexer
-/// checks it against the ids in use before calling [`Connection::accept`].
 pub const fn accept_recv_id(syn_connection_id: u16) -> u16 {
     syn_connection_id.wrapping_add(1)
 }
 
-/// Limits and timers of one connection. Out-of-range values are clamped
-/// when a connection is created.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    /// Payload bytes per `ST_DATA`, at most [`MAX_PAYLOAD`].
     pub max_payload: usize,
-    /// Unsent plus unacknowledged bytes.
     pub send_buffer: usize,
-    /// Unread plus out-of-order bytes; also the advertised window.
     pub recv_buffer: usize,
-    /// Packets sent and not cumulatively acknowledged.
     pub max_packets_in_flight: usize,
-    /// Span of sequence numbers after `ack_nr` accepted for reordering.
     pub max_reorder_packets: usize,
-    /// LEDBAT target queueing delay (BEP 29: 100 ms).
     pub target_delay: Duration,
-    /// LEDBAT: largest congestion window increase per round trip, bytes.
     pub window_gain: usize,
-    /// Largest congestion window in bytes (the smallest is one packet).
     pub max_window: usize,
-    /// Outbound: give up the SYN after this long. Inbound: the remote must
-    /// complete the handshake within it (10 s, as TCP inbound).
     pub connect_timeout: Duration,
-    /// Retransmission timeout before any RTT sample (BEP 29: 1 s).
     pub initial_rto: Duration,
-    /// Lower bound of the retransmission timeout (BEP 29: 500 ms).
     pub min_rto: Duration,
-    /// Upper bound of the doubled retransmission timeout.
     pub max_rto: Duration,
-    /// Consecutive retransmission timeouts without progress before the
-    /// connection is given up.
     pub max_timeouts: u32,
-    /// Nothing received for this long closes the connection (90 s, as
-    /// tunnels).
     pub idle_timeout: Duration,
-    /// Nothing sent for this long sends an `ST_STATE`.
     pub keepalive: Duration,
-    /// How long a closed connection keeps re-ACKing the remote's FIN.
     pub time_wait: Duration,
 }
 
@@ -174,39 +78,23 @@ impl Config {
     }
 }
 
-/// Connection state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
-    /// Outbound, SYN sent.
     SynSent,
-    /// Inbound, SYN answered, waiting for the remote's first packet.
     SynRecv,
-    /// Established (possibly half-closed in either direction).
     Connected,
-    /// Both FINs exchanged and acknowledged; lingering to re-ACK the
-    /// remote's FIN.
     TimeWait,
-    /// Finished: the multiplexer may forget the connection.
     Closed(CloseReason),
 }
 
-/// Why a connection closed. [`CloseReason::code`] is the reason code for
-/// counters and logs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseReason {
-    /// Both sides sent FIN and every byte was acknowledged.
     Graceful,
-    /// The remote sent `ST_RESET`.
     Reset,
-    /// Outbound: no answer to the SYN within the connect timeout.
     ConnectTimeout,
-    /// Inbound: the remote did not complete the handshake in time.
     HandshakeTimeout,
-    /// Too many retransmission timeouts in a row.
     RetransmitTimeout,
-    /// Nothing received for the idle timeout.
     IdleTimeout,
-    /// Closed locally by [`Connection::abort`].
     Aborted,
 }
 
@@ -230,25 +118,17 @@ impl fmt::Display for CloseReason {
     }
 }
 
-/// Counters of one connection (no addresses, no payload).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stats {
     pub packets_sent: u64,
     pub packets_received: u64,
-    /// Packets sent again (timeout or fast retransmit).
     pub retransmits: u64,
     pub fast_retransmits: u64,
     pub timeouts: u64,
-    /// Duplicates of packets already received.
     pub duplicates: u64,
-    /// Wrong connection id, or a type not expected in the current state.
     pub dropped_unexpected: u64,
-    /// `ack_nr` acknowledging something never sent.
     pub dropped_bad_ack: u64,
-    /// `seq_nr` outside the receive window.
     pub dropped_out_of_window: u64,
-    /// In-window data with no room in the receive buffer (ACKed with the
-    /// current window so the sender waits).
     pub dropped_no_buffer: u64,
 }
 
@@ -259,7 +139,6 @@ enum Kind {
     Fin,
 }
 
-/// A packet sent (or queued to be sent) and not cumulatively acknowledged.
 #[derive(Debug)]
 struct Outgoing {
     seq: SeqNr,
@@ -284,7 +163,6 @@ enum Slot {
     Fin,
 }
 
-/// One uTP connection. See the module documentation.
 #[derive(Debug)]
 pub struct Connection {
     cfg: Config,
@@ -292,18 +170,12 @@ pub struct Connection {
     epoch: Instant,
     recv_id: u16,
     send_id: u16,
-    /// Next sequence number to send.
     seq_nr: SeqNr,
-    /// Last sequence number received in order.
     ack_nr: SeqNr,
-    /// Inbound: the remote's SYN sequence number (duplicates are re-ACKed).
     syn_seq: SeqNr,
-    /// SynSent / SynRecv deadline.
     handshake_deadline: Option<Instant>,
 
-    // Send side.
     send_buf: VecDeque<u8>,
-    /// `inflight[i].seq == seq_nr - inflight.len() + i`.
     inflight: VecDeque<Outgoing>,
     inflight_payload: usize,
     close_requested: bool,
@@ -318,21 +190,15 @@ pub struct Connection {
     dup_acks: usize,
     reset_pending: bool,
 
-    // Receive side.
     recv_buf: VecDeque<u8>,
-    /// `reorder[i]` holds sequence number `ack_nr + 1 + i`; `reorder[0]`
-    /// is always empty (it would have been delivered).
     reorder: VecDeque<Option<Slot>>,
     reorder_bytes: usize,
-    /// Largest payload received, the room kept free for in-order data.
     largest_payload: usize,
     fin_seq: Option<SeqNr>,
     eof: bool,
     ack_pending: bool,
     last_advertised: usize,
     reply_micro: u32,
-    /// The remote's latest `timestamp_difference_microseconds` (our
-    /// one-way delay sample).
     their_delay_us: u32,
     cc: Ledbat,
 
@@ -392,10 +258,6 @@ impl Connection {
         }
     }
 
-    /// An outbound connection: receives on `recv_id`, sends its SYN with
-    /// sequence number `initial_seq` on the first [`poll_transmit`].
-    ///
-    /// [`poll_transmit`]: Connection::poll_transmit
     pub fn connect(cfg: Config, now: Instant, recv_id: u16, initial_seq: SeqNr) -> Self {
         let mut conn = Self::new(cfg, now, recv_id, recv_id.wrapping_add(1), State::SynSent);
         conn.inflight.push_back(Outgoing {
@@ -412,9 +274,6 @@ impl Connection {
         conn
     }
 
-    /// An inbound connection for `syn` (`None` unless it is an `ST_SYN`):
-    /// receives on [`accept_recv_id`]`(syn.connection_id)`, answers with
-    /// one `ST_STATE` and sends its own data from `initial_seq`.
     pub fn accept(cfg: Config, now: Instant, syn: &Packet<'_>, initial_seq: SeqNr) -> Option<Self> {
         let h = &syn.header;
         if h.packet_type != PacketType::Syn {
@@ -445,7 +304,6 @@ impl Connection {
         self.state == State::Connected
     }
 
-    /// The connection is over: no more packets will be sent or accepted.
     pub fn is_closed(&self) -> bool {
         matches!(self.state, State::Closed(_))
     }
@@ -457,12 +315,10 @@ impl Connection {
         }
     }
 
-    /// Connection id of the packets this connection receives.
     pub fn recv_id(&self) -> u16 {
         self.recv_id
     }
 
-    /// Connection id of the packets this connection sends (after the SYN).
     pub fn send_id(&self) -> u16 {
         self.send_id
     }
@@ -471,23 +327,14 @@ impl Connection {
         self.stats
     }
 
-    /// Current retransmission timeout.
     pub fn rto(&self) -> Duration {
         self.rto
     }
 
-    /// The remote's latest one-way delay sample for our packets (µs).
-    pub fn their_delay_us(&self) -> u32 {
-        self.their_delay_us
-    }
-
-    /// The congestion controller (window, delay estimate, counters).
     pub fn congestion(&self) -> &Ledbat {
         &self.cc
     }
 
-    /// Payload bytes sent and not yet acknowledged (nor selectively
-    /// acknowledged, nor marked for retransmission).
     pub fn bytes_in_flight(&self) -> usize {
         self.inflight
             .iter()
@@ -496,34 +343,26 @@ impl Connection {
             .sum()
     }
 
-    /// Bytes held for sending (unsent + unacknowledged); at most
-    /// [`Config::send_buffer`].
     pub fn send_buffered(&self) -> usize {
         self.send_buf.len() + self.inflight_payload
     }
 
-    /// Bytes held on the receive side (unread + out of order); at most
-    /// [`Config::recv_buffer`].
     pub fn recv_buffered(&self) -> usize {
         self.recv_buf.len() + self.reorder_bytes
     }
 
-    /// Packets tracked in flight and in the reorder buffer.
     pub fn tracked_packets(&self) -> (usize, usize) {
         (self.inflight.len(), self.reorder.len())
     }
 
-    /// Bytes [`Connection::read`] can return now.
     pub fn readable(&self) -> usize {
         self.recv_buf.len()
     }
 
-    /// The remote finished sending and every byte has been read.
     pub fn is_eof(&self) -> bool {
         self.eof && self.recv_buf.is_empty()
     }
 
-    /// Bytes [`Connection::write`] accepts now.
     pub fn writable(&self) -> usize {
         if self.close_requested
             || !matches!(
@@ -536,22 +375,17 @@ impl Connection {
         self.cfg.send_buffer.saturating_sub(self.send_buffered())
     }
 
-    /// Queues bytes for sending; returns how many fit in the send buffer.
-    /// Bytes written before the handshake completes are sent once it does.
     pub fn write(&mut self, data: &[u8]) -> usize {
         let n = data.len().min(self.writable());
         self.send_buf.extend(&data[..n]);
         n
     }
 
-    /// Reads received bytes in order; 0 when none are ready (see
-    /// [`Connection::is_eof`]).
     pub fn read(&mut self, buf: &mut [u8]) -> usize {
         let n = buf.len().min(self.recv_buf.len());
         for (dst, src) in buf.iter_mut().zip(self.recv_buf.drain(..n)) {
             *dst = src;
         }
-        // Tell a sender stalled by our window that it reopened.
         let half = self.cfg.recv_buffer / 2;
         if n > 0
             && self.state == State::Connected
@@ -564,10 +398,6 @@ impl Connection {
         n
     }
 
-    /// Graceful close of our sending side: an `ST_FIN` follows the bytes
-    /// already written (once connected, if the handshake is still under
-    /// way). Reading continues until the remote's FIN. To give up a
-    /// connection at once, [`Connection::abort`].
     pub fn close(&mut self) {
         match self.state {
             State::SynSent | State::SynRecv | State::Connected => self.close_requested = true,
@@ -575,8 +405,6 @@ impl Connection {
         }
     }
 
-    /// Immediate close: one `ST_RESET` to an established remote (never to
-    /// a remote that has not answered us), buffers dropped.
     pub fn abort(&mut self) {
         match self.state {
             State::SynRecv | State::Connected => {
@@ -608,16 +436,11 @@ impl Connection {
         self.cfg.recv_buffer.saturating_sub(self.recv_buffered())
     }
 
-    /// One packet always fits when nothing is outstanding (also the
-    /// zero-window probe); otherwise the congestion window and the
-    /// remote's advertised window bound the bytes in flight.
     fn window_allows(&self, size: usize) -> bool {
         let in_flight = self.bytes_in_flight();
         in_flight == 0 || in_flight + size <= self.cc.window().min(self.peer_wnd)
     }
 
-    /// The remote has no room for our oldest packet: timeouts are its
-    /// closed window, not congestion or loss.
     fn peer_window_closed(&self) -> bool {
         self.inflight
             .front()
@@ -634,7 +457,6 @@ impl Connection {
         self.their_delay_us = h.timestamp_difference_us;
     }
 
-    /// When [`Connection::handle_timeout`] must be called next.
     pub fn poll_timeout(&self) -> Option<Instant> {
         let min = |a: Option<Instant>, b: Option<Instant>| match (a, b) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -654,7 +476,6 @@ impl Connection {
         }
     }
 
-    /// Fires the timers due at `now`.
     pub fn handle_timeout(&mut self, now: Instant) {
         match self.state {
             State::Closed(_) => return,
@@ -715,9 +536,6 @@ impl Connection {
         }
     }
 
-    /// Writes the next datagram to send into `out` (cleared first) and
-    /// returns `true`, or returns `false` when nothing is due. Call it
-    /// until it returns `false` after every input.
     pub fn poll_transmit(&mut self, now: Instant, out: &mut Vec<u8>) -> bool {
         out.clear();
         if self.reset_pending {
@@ -829,7 +647,6 @@ impl Connection {
             payload: &o.payload,
             skipped_extensions: 0,
         };
-        // Only ST_DATA carries a payload, so encoding cannot fail.
         let _ = packet.encode(out);
 
         let o = &mut self.inflight[i];
@@ -843,8 +660,6 @@ impl Connection {
         if self.rto_deadline.is_none() {
             self.rto_deadline = Some(now + self.rto);
         }
-        // Data carries the cumulative ACK; a selective ACK still needs an
-        // ST_STATE.
         if self.reorder.is_empty() {
             self.ack_pending = false;
         }
@@ -881,16 +696,12 @@ impl Connection {
         self.last_advertised = wnd;
     }
 
-    /// `ack_nr` acknowledges only what was sent: at most the last sequence
-    /// number used, at least a bounded distance before the oldest one
-    /// still in flight (older ACKs come from reordered packets).
     fn ack_in_range(&self, ack_nr: SeqNr) -> bool {
         let last_sent = self.seq_nr.sub(1);
         usize::from(last_sent.distance_from(ack_nr))
             <= self.inflight.len() + self.cfg.max_packets_in_flight
     }
 
-    /// Handles one datagram routed to this connection.
     pub fn handle_packet(&mut self, now: Instant, packet: &Packet<'_>) {
         let h = &packet.header;
         let expected_id = if h.packet_type == PacketType::Syn {
@@ -904,8 +715,6 @@ impl Connection {
         }
 
         if self.state == State::TimeWait {
-            // Only the remote's retransmitted FIN (or data before it)
-            // deserves an answer: our ACK was lost.
             if matches!(h.packet_type, PacketType::Data | PacketType::Fin)
                 && self.ack_in_range(h.ack_nr)
                 && self.is_recent_duplicate(h.seq_nr)
@@ -921,12 +730,6 @@ impl Connection {
 
         match h.packet_type {
             PacketType::Reset => {
-                // A remote that has not answered our SYN yet cannot reset it,
-                // and a reset must acknowledge something we sent: libutp and
-                // libtorrent echo the seq_nr of the packet they reset on
-                // (our ST_STATEs carry the next, unused one), and an abort
-                // carries the sender's ack_nr. A blind spoofer must now guess
-                // the sequence window as well as the connection id.
                 if self.state == State::SynSent
                     || !(self.ack_in_range(h.ack_nr) || h.ack_nr == self.seq_nr)
                 {
@@ -938,7 +741,6 @@ impl Connection {
                 return;
             }
             PacketType::Syn => {
-                // A retransmitted SYN: its ST_STATE was lost. One per SYN.
                 if self.state == State::SynRecv && h.seq_nr == self.syn_seq {
                     self.stats.packets_received += 1;
                     self.stats.duplicates += 1;
@@ -953,7 +755,6 @@ impl Connection {
         }
 
         if self.state == State::SynSent {
-            // The answer must acknowledge our SYN exactly.
             if h.ack_nr != self.seq_nr.sub(1) {
                 self.stats.dropped_bad_ack += 1;
                 return;
@@ -961,8 +762,6 @@ impl Connection {
             self.ack_nr = h.seq_nr.sub(1);
             self.state = State::Connected;
             self.handshake_deadline = None;
-            // Confirm at once, so the acceptor leaves SynRecv even if we
-            // have nothing to say first.
             self.ack_pending = true;
         } else if !self.ack_in_range(h.ack_nr) {
             self.stats.dropped_bad_ack += 1;
@@ -1017,7 +816,6 @@ impl Connection {
 
         if self.fin_acked && self.eof && self.state == State::Connected {
             self.state = State::TimeWait;
-            // Long enough for a retransmission of the remote's FIN.
             self.time_wait_until = Some(now + self.cfg.time_wait.max(self.rto * 2));
             self.rto_deadline = None;
         }
@@ -1036,7 +834,6 @@ impl Connection {
         pure_state: bool,
     ) {
         let flight_before = self.bytes_in_flight();
-        // Payload bytes acknowledged for the first time (LEDBAT).
         let mut acked_bytes = 0;
         let len = self.inflight.len();
         let acked = usize::from(ack_nr.add(1).distance_from(self.front_seq()));
@@ -1062,8 +859,6 @@ impl Connection {
         if acked > 0 {
             self.dup_acks = 0;
             self.timeouts = 0;
-            // Progress ends the backoff (as libutp): the timeout returns
-            // to the estimate, even when every sample was a retransmission.
             self.rto = self.computed_rto();
             self.rto_deadline = self
                 .inflight
@@ -1111,12 +906,9 @@ impl Connection {
                 self.timeouts = 0;
             }
         }
-        // Growth first: a loss in the same ACK then halves the result.
         self.cc.on_ack(acked_bytes, flight_before);
 
         if sack.is_some() {
-            // A packet with LOSS_THRESHOLD later packets selectively
-            // acknowledged is lost.
             let mut later = self.inflight.iter().filter(|o| o.sacked).count();
             for o in self.inflight.iter_mut() {
                 if later < LOSS_THRESHOLD {
@@ -1135,8 +927,6 @@ impl Connection {
             }
         }
 
-        // A remote with no room for our oldest packet is alive, not lost:
-        // its zero window does not count towards giving up.
         if let Some(o) = self.inflight.front() {
             if self.peer_wnd < o.payload.len().max(1) {
                 self.timeouts = 0;
@@ -1144,8 +934,6 @@ impl Connection {
         }
     }
 
-    /// The remote reopened a window too small for our oldest packet: what
-    /// it dropped meanwhile is sent again now rather than on the timer.
     fn on_window_change(&mut self, old_peer_wnd: usize) {
         let Some(front) = self.inflight.front() else {
             return;
@@ -1187,14 +975,12 @@ impl Connection {
         }
     }
 
-    /// An in-window `ST_DATA` (`Some(payload)`) or `ST_FIN` (`None`).
     fn receive(&mut self, seq: SeqNr, payload: Option<&[u8]>) {
         self.ack_pending = true;
         if self.eof {
             return;
         }
         if let Some(fin) = self.fin_seq {
-            // Nothing after the FIN, and only one FIN.
             let bad = match payload {
                 None => seq != fin,
                 Some(_) => !seq.is_before(fin),
@@ -1212,9 +998,6 @@ impl Connection {
         }
         let len = payload.map_or(0, <[u8]>::len);
         self.largest_payload = self.largest_payload.max(len);
-        // Out-of-order data never takes the room of the packet that fills
-        // the hole: otherwise, with nothing left to read, the reorder
-        // buffer could block the stream for good.
         let reserve = if i > 0 && len > 0 {
             self.largest_payload.max(self.cfg.max_payload)
         } else {
@@ -1227,7 +1010,6 @@ impl Connection {
 
         if payload.is_none() {
             self.fin_seq = Some(seq);
-            // Drop anything buffered beyond the FIN.
             while self.reorder.len() > i + 1 {
                 if let Some(Some(Slot::Data(d))) = self.reorder.pop_back() {
                     self.reorder_bytes -= d.len();

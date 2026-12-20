@@ -1,18 +1,11 @@
-// The browser and device, coarsely: enough to tell whether a weak spot is
-// tied to a browser, a phone or a slow connection, not enough to single
-// anyone out (no full user agent, language, screen or time zone).
-
 export interface Environment {
 	browser: string;
 	os: string;
 	mobile: boolean;
 	cores: number | null;
-	/** Chromium's rounded device memory (GB). */
 	memoryGb: number | null;
-	/** Network Information API ("4g", "3g"…), where available. */
 	connection: string | null;
 	downlinkMbps: number | null;
-	/** Cross-origin isolated (COOP/COEP from public/_headers): the player's threads and subtitles need it. */
 	isolated?: boolean;
 }
 

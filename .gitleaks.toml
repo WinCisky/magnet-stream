@@ -1,4 +1,3 @@
-# gitleaks: default rules, minus generated/third-party trees.
 [extend]
 useDefault = true
 

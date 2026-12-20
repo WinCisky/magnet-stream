@@ -1,7 +1,3 @@
-// History store (U2-03, UX-01): schema and versions, record/list/search/
-// remove/clear, the cap and its eviction order, rows read back as untrusted,
-// and the recorder's Incognito check.
-
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it, vi } from "vitest";
@@ -17,7 +13,6 @@ async function fresh(now?: () => number): Promise<{ factory: IDBFactory; store: 
 	const factory = new IDBFactory();
 	const opened = await openHistory(factory);
 	if (!opened) throw new Error("no history");
-	// A store with a test clock on the same database.
 	const store = now ? new HistoryStore(await rawDb(factory), now) : opened;
 	if (now) opened.close();
 	return { factory, store };
@@ -31,7 +26,6 @@ function rawDb(factory: IDBFactory): Promise<IDBDatabase> {
 	});
 }
 
-/** Write rows as they are, around the store's validation. */
 async function putRaw(factory: IDBFactory, ...rows: unknown[]): Promise<void> {
 	const db = await rawDb(factory);
 	const tx = db.transaction("history", "readwrite");
@@ -147,7 +141,6 @@ describe("record, list, search, remove, clear", () => {
 
 	it("accepts a base32 info-hash and stores it as hex", async () => {
 		const { store } = await fresh();
-		// base32 of 20 zero bytes with a trailing 0x0a: 32 characters.
 		const bytes = new Uint8Array(20);
 		bytes[19] = 0xa;
 		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -202,7 +195,7 @@ describe("record, list, search, remove, clear", () => {
 		await store.record({ infoHash: A, magnet: magnet(0xa), name: "a" });
 		await store.record({ infoHash: B, magnet: magnet(0xb), name: "b" });
 		await store.remove(A.toUpperCase());
-		await store.remove(hash(0xc)); // unknown: ignored
+		await store.remove(hash(0xc));
 		expect((await store.list()).map((e) => e.infoHash)).toEqual([B]);
 		await store.clear();
 		expect(await store.list()).toEqual([]);
@@ -222,8 +215,6 @@ describe("record, list, search, remove, clear", () => {
 
 	it("keys an entry by the info-hash its magnet names on the wire", async () => {
 		const { store } = await fresh();
-		// A hybrid torrent opened from a magnet with only its v2 hash: the
-		// session's info-hash is the v1 one, the magnet's wire hash the v2 one cut to 20 bytes.
 		const v2 = "ab".repeat(32);
 		const onlyV2 = `magnet:?xt=urn:btmh:1220${v2}`;
 		await store.record({ infoHash: hash(0x77), magnet: onlyV2, name: "hybrid" });
@@ -249,7 +240,6 @@ describe("cap and eviction", () => {
 		const { store } = await fresh(() => t++);
 		for (let n = 1; n <= HISTORY_CAP; n++) await store.record({ infoHash: hash(n), magnet: magnet(n), name: `n${n}` });
 		expect(await store.list()).toHaveLength(HISTORY_CAP);
-		// Opening the oldest again protects it: the next oldest leaves.
 		await store.record({ infoHash: hash(1), magnet: magnet(1), name: "n1" });
 		await store.record({ infoHash: hash(HISTORY_CAP + 1), magnet: magnet(HISTORY_CAP + 1), name: "new" });
 		const list = await store.list();
@@ -281,7 +271,6 @@ describe("cap and eviction", () => {
 		const list = await store.list();
 		expect(list).toHaveLength(HISTORY_CAP);
 		expect(list.some((e) => e.infoHash === hash(1))).toBe(true);
-		// The two unreadable rows are gone from the database itself.
 		const db = await rawDb(factory);
 		const count = await new Promise((resolve) => {
 			const req = db.transaction("history").objectStore("history").count();
@@ -302,7 +291,7 @@ describe("rows read back are untrusted", () => {
 			good(2, { v: 2 }),
 			good(3, { v: undefined }),
 			good(4, { magnet: "magnet:?dn=no-hash" }),
-			good(5, { magnet: magnet(6) }), // another torrent's magnet
+			good(5, { magnet: magnet(6) }),
 			good(6, { magnet: 42 }),
 			good(7, { name: "x".repeat(MAX_NAME_LENGTH + 1) }),
 			good(8, { name: { not: "a string" } }),
@@ -312,7 +301,7 @@ describe("rows read back are untrusted", () => {
 			good(12, { lastOpenedAt: "yesterday" }),
 			good(13, { lastOpenedAt: Number.NaN }),
 			good(14, { seq: null }),
-			good(15, { infoHash: "ABCDEF".padEnd(40, "0"), magnet: `magnet:?xt=urn:btih:${"ABCDEF".padEnd(40, "0")}` }), // not canonical lowercase
+			good(15, { infoHash: "ABCDEF".padEnd(40, "0"), magnet: `magnet:?xt=urn:btih:${"ABCDEF".padEnd(40, "0")}` }),
 			{ infoHash: hash(16), v: 1 },
 			{ infoHash: hash(17) },
 		);

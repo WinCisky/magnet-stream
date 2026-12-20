@@ -1,22 +1,3 @@
-// The browser's own player: a plain <video> over a URL that serves the
-// file with range requests (the streaming service worker). Chromium then
-// buffers and seeks by itself, and each of its range reads reaches the
-// file's `read`. Same controls, state and events as the libmedia player
-// (player.ts); a file the browser turns out not to decode is handed back
-// with `onUnsupported` before anything played, so the page can fall back.
-//
-// The first play waits for the container index (the browser read it) and
-// about 10 s of video verified where it starts; when the browser runs out
-// of data, the video is held paused until 5 s are verified from there
-// (buffering.ts). Which files come here is decided from their codecs
-// (codecs.ts `nativePlayable`, probe.ts).
-//
-// The bytes come through the streaming service worker, which may be
-// stopped or replaced (an update) while a long response is under way: the
-// browser then reports a network error, and the video is loaded again
-// where it stood instead of failing. A decode error once playing hands the
-// file to libmedia from where it stood (`onUnsupported`).
-
 import { averageBitrate, bufferReady, byteAt, waitForBuffer, type BufferView } from "./buffering";
 import { extensionOf } from "./codecs";
 import type { MediaPlayer, PlayerEvent, PlayerState } from "./player";
@@ -25,10 +6,8 @@ import type { ByteSource, SubtitleSource } from "./source";
 import type { SubtitleTrack } from "./tracks";
 import { nativeSubtitle, toWebVtt } from "./webvtt";
 
-/** Containers Chromium plays itself (with codecs it decodes: checked by playing). */
 const NATIVE_CONTAINERS: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm" };
 
-/** Whether a file of this name may play natively: MP4 or WebM the browser says it can play. */
 export function nativeCandidate(name: string, canPlay: (type: string) => string = defaultCanPlay): boolean {
 	const type = NATIVE_CONTAINERS[extensionOf(name)];
 	return type !== undefined && canPlay(type) !== "";
@@ -44,34 +23,21 @@ function defaultCanPlay(type: string): string {
 
 export interface NativePlayerOptions {
 	container: HTMLDivElement;
-	/** Where the file is served with range support. */
 	url: string;
-	/**
-	 * The same file's bytes: only its size and what is verified are asked
-	 * (start and rebuffer thresholds), plus one read where playback starts
-	 * (a hint for the recovery). Absent: no thresholds.
-	 */
 	source?: ByteSource;
-	/** File name (its extension, for the diagnostics). */
 	name: string;
 	subtitles?: SubtitleSource[];
 	onChange: (state: PlayerState) => void;
 	onEvent?: (event: PlayerEvent) => void;
-	/** The codecs the probe found (diagnostics). */
 	codecs?: { video: string | null; audio: string | null };
-	/** The browser can't play this file: use another player, from `atMs` (0: the start). */
 	onUnsupported?: (reason: string, atMs: number) => void;
 }
 
-/** HTMLMediaElement.HAVE_FUTURE_DATA. */
 const HAVE_FUTURE_DATA = 3;
-/** MediaError codes. */
 const MEDIA_ERR_NETWORK = 2;
 const MEDIA_ERR_DECODE = 3;
 const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
-/** Network errors recovered by loading the video again, at most this many… */
 const MAX_RELOADS = 5;
-/** …within this long. */
 const RELOAD_WINDOW_MS = 5 * 60_000;
 
 export class NativePlayer implements MediaPlayer {
@@ -87,26 +53,17 @@ export class NativePlayer implements MediaPlayer {
 	private seekingSince: number | null = null;
 	private resumeMs = 0;
 	private size = 0;
-	/** Resolves true once the browser read the container index, false if it can't. */
 	private readonly metadata: Promise<boolean>;
 	private metadataDone: (ok: boolean) => void = () => {};
-	/** The start threshold was met (the first play may go). */
 	private startHeld = false;
 	private starting: Promise<boolean> | null = null;
-	/** A rebuffer in progress: the video is paused until it is let go. */
 	private rebuffering: AbortController | null = null;
-	/** Play was asked for and not taken back by a pause: a held start goes on only then. */
 	private wantPlay = false;
-	/** Counts play() calls: only the latest one goes on after a held start. */
 	private playCalls = 0;
-	/** The container index was read once (a reload reads it again). */
 	private loadedOnce = false;
-	/** A reload after a network error: where it goes back to, and whether it plays on. */
 	private reloading: { ms: number; play: boolean } | null = null;
-	/** When the recent reloads happened. */
 	private reloads: number[] = [];
 	private lastSubtitle: string | null = null;
-	/** Subtitle files as <track>s, once read. */
 	private readonly tracks = new Map<string, Promise<HTMLTrackElement>>();
 	private readonly blobUrls: string[] = [];
 	private readonly abort = new AbortController();
@@ -156,7 +113,6 @@ export class NativePlayer implements MediaPlayer {
 		const video = document.createElement("video");
 		video.playsInline = true;
 		video.preload = "metadata";
-		// Faster playback keeps the voices' pitch (Chromium's default, made explicit).
 		video.preservesPitch = true;
 		this.video = video;
 		this.on("loadedmetadata", () => this.loaded());
@@ -170,11 +126,9 @@ export class NativePlayer implements MediaPlayer {
 			this.set({ waiting: true });
 			this.rebuffer();
 		});
-		// Held paused for a rebuffer, the spinner stays until it is let go.
 		this.on("canplay", () => {
 			if (!this.rebuffering) this.endWait();
 		});
-		// Reloading, the element's clock reads 0 until it is back where it stood.
 		this.on("timeupdate", () => {
 			if (!this.reloading) this.set({ currentMs: video.currentTime * 1000 });
 		});
@@ -214,15 +168,12 @@ export class NativePlayer implements MediaPlayer {
 		this.resumeMs = 0;
 		if (resume > 0) this.video.currentTime = resume / 1000;
 		if (!this.startHeld && !(await this.holdStart())) return;
-		// The hold took a while: the player may have closed or failed meanwhile,
-		// the viewer paused, or a later play() took over.
 		if (this.destroyed || (this.state as PlayerState).status === "error" || !this.wantPlay || call !== this.playCalls) return;
 		try {
 			await this.video.play();
 			this.set({ status: "playing", needsGesture: false });
 		} catch (e) {
 			if (this.destroyed) return;
-			// Sound blocked without a click: play muted and offer to turn it on.
 			if (e instanceof DOMException && e.name === "NotAllowedError" && !this.video.muted) {
 				this.video.muted = true;
 				try {
@@ -230,18 +181,15 @@ export class NativePlayer implements MediaPlayer {
 					this.set({ status: "playing", needsGesture: true });
 					return;
 				} catch {
-					// Reported below.
 				}
 			}
-			// A pause or a new source interrupted play(): not an error.
 			if (e instanceof DOMException && e.name === "AbortError") return;
-			if (this.video.error) return; // The error event handles it.
+			if (this.video.error) return;
 			this.fail("play", e);
 		}
 	}
 
 	async pause(): Promise<void> {
-		// A start still held won't play.
 		this.wantPlay = false;
 		if (this.rebuffering) {
 			this.rebuffering.abort();
@@ -281,10 +229,6 @@ export class NativePlayer implements MediaPlayer {
 		this.set({ muted, needsGesture: muted ? this.state.needsGesture : false });
 	}
 
-	/**
-	 * Both rates: `load()` (a reload after a network error) resets
-	 * `playbackRate` to `defaultPlaybackRate`, so the rate survives it.
-	 */
 	setRate(rate: number): void {
 		const r = normalizeRate(rate);
 		this.video.preservesPitch = true;
@@ -293,7 +237,6 @@ export class NativePlayer implements MediaPlayer {
 		this.set({ rate: this.video.playbackRate });
 	}
 
-	/** The browser plays the file's default audio track (Chromium offers no choice). */
 	async selectAudio(): Promise<void> {}
 
 	selectSubtitle(key: string | null): void {
@@ -317,7 +260,6 @@ export class NativePlayer implements MediaPlayer {
 		document.removeEventListener("visibilitychange", this.onHidden);
 		for (const [type, listener] of this.listeners) this.video.removeEventListener(type, listener);
 		this.video.pause();
-		// Drop the source: its range requests end, and so do their reads.
 		this.video.removeAttribute("src");
 		this.video.load();
 		this.video.remove();
@@ -329,7 +271,6 @@ export class NativePlayer implements MediaPlayer {
 		this.listeners.push([type, listener]);
 	}
 
-	/** What the thresholds are measured against: verified bytes, at the video's average bitrate. */
 	private bufferView(): BufferView {
 		const source = this.opts.source;
 		const size = this.size;
@@ -340,16 +281,10 @@ export class NativePlayer implements MediaPlayer {
 		};
 	}
 
-	/** The file byte playing now (estimated from the time). */
 	private positionByte(): number {
 		return byteAt(this.video.currentTime * 1000, this.state.durationMs, this.size);
 	}
 
-	/**
-	 * Before the first play: the container index read, and ~10 s verified
-	 * where playback starts. A one-byte read there tells the recovery where
-	 * that is (the browser reads nothing past the index before playing).
-	 */
 	private holdStart(): Promise<boolean> {
 		this.starting ??= (async () => {
 			try {
@@ -371,12 +306,6 @@ export class NativePlayer implements MediaPlayer {
 		return this.starting;
 	}
 
-	/**
-	 * The browser ran out of data while playing: unless ~5 s are verified
-	 * from here already (it only has to fetch them), hold the video paused
-	 * until they are, then play on. Status stays "playing" (the controls
-	 * show it waiting); a pause by the viewer ends the hold.
-	 */
 	private rebuffer(): void {
 		if (!this.started || this.rebuffering || this.reloading || this.destroyed || this.state.status !== "playing") return;
 		if (bufferReady("resume", this.bufferView(), this.positionByte())) return;
@@ -390,7 +319,6 @@ export class NativePlayer implements MediaPlayer {
 				this.rebuffering = null;
 				this.emit({ type: "buffered", ...held });
 				if (this.state.status === "playing") void this.video.play().catch(() => {});
-				// Ready to play on already (else "playing" ends the wait).
 				if (this.video.readyState >= HAVE_FUTURE_DATA) this.endWait();
 			},
 			() => {
@@ -403,7 +331,6 @@ export class NativePlayer implements MediaPlayer {
 		const video = this.video;
 		const again = this.reloading;
 		if (again) {
-			// Loaded again after a network error: back where it stood.
 			this.reloading = null;
 			video.currentTime = again.ms / 1000;
 			video.playbackRate = video.defaultPlaybackRate;
@@ -449,7 +376,6 @@ export class NativePlayer implements MediaPlayer {
 		if (this.state.status === "playing") this.emit({ type: "waited", ms });
 	}
 
-	/** Show one subtitle file (read into a <track> the first time), or none. */
 	private async showSubtitle(key: string | null): Promise<void> {
 		for (const track of this.video.textTracks) track.mode = "disabled";
 		if (key === null) return;
@@ -517,12 +443,6 @@ export class NativePlayer implements MediaPlayer {
 		this.fail(this.state.status === "loading" ? "load" : "play", new Error(reason));
 	}
 
-	/**
-	 * The response carrying the bytes broke (the service worker stopped or
-	 * was replaced, the page's read failed): load the same URL again and go
-	 * back where the video stood. False when it keeps breaking, or before
-	 * the container was ever read.
-	 */
 	private reload(): boolean {
 		if (!this.loadedOnce) return false;
 		const now = performance.now();
@@ -546,7 +466,6 @@ export class NativePlayer implements MediaPlayer {
 		try {
 			dropped = this.video.getVideoPlaybackQuality().droppedVideoFrames;
 		} catch {
-			// No stats.
 		}
 		this.emit({ type: "stats", playedMs: this.playedMs + playing, videoStutters: dropped, audioStutters: 0 });
 	}
@@ -573,7 +492,6 @@ export class NativePlayer implements MediaPlayer {
 		try {
 			this.opts.onEvent?.(event);
 		} catch {
-			// Diagnostics must never get in the way of playback.
 		}
 	}
 }

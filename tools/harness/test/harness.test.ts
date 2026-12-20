@@ -16,7 +16,6 @@ describe("harness", () => {
 		for (const host of ["10.0.0.1", "192.168.1.2", "tracker.opentrackr.org", "0.0.0.0", "1.127.0.0"]) expect(isLoopbackHost(host)).toBe(false);
 		expect(() => assertLoopbackUrl("http://127.0.0.1:1/announce")).not.toThrow();
 		expect(() => assertLoopbackUrl("udp://tracker.opentrackr.org:1337/announce")).toThrow(/loopback/);
-		// Refused before anything is built or started.
 		await expect(startVpsGateway({ vars: { DEFAULT_TRACKERS: "udp://tracker.opentrackr.org:1337/announce" } })).rejects.toThrow(/loopback/);
 		await expect(startVpsGateway({ vars: { DHT_BOOTSTRAP: "router.bittorrent.com:6881" } })).rejects.toThrow(/DHT_BOOTSTRAP/);
 		await expect(startVpsGateway({ vars: { DHT_BOOTSTRAP: "" } })).rejects.toThrow(/DHT_BOOTSTRAP/);

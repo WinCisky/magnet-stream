@@ -1,51 +1,29 @@
-// A scriptable BEP 19 web seed for tests: an HTTP server on loopback that
-// holds a test torrent's files under `prefix` (a single file at
-// prefix + name, a multi-file torrent's at prefix + name/path…), answers
-// Range requests, and can misbehave: no CORS, no Range support, an error
-// status, more or fewer bytes than asked, a wrong Content-Range, wrong
-// data, a delay. Padding files are not served (a client never asks).
-
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { FakeTorrent } from "./torrent.ts";
 
 export interface WebSeedBehaviour {
-	/** Send CORS headers (default true). */
 	cors?: boolean;
-	/** Name Content-Range in Access-Control-Expose-Headers (default true). */
 	exposeRange?: boolean;
-	/** Honour Range (default true); false: a 200 with the whole file. */
 	ranges?: boolean;
-	/** Answer every request with this status. */
 	status?: number;
-	/** Answer the first n requests with 503, then normally. */
 	failFirst?: number;
-	/** Flip the first byte of every answer (wrong data). */
 	corrupt?: boolean;
-	/** Send this many bytes more than asked (no Content-Length). */
 	extraBytes?: number;
-	/** Send this many bytes fewer than asked (no Content-Length). */
 	shortBytes?: number;
-	/** A Content-Range one byte off what was asked. */
 	wrongRange?: boolean;
-	/** Answer after this long. */
 	delayMs?: number;
-	/** Where the files sit (default `/files/`). */
 	prefix?: string;
 }
 
 export interface WebSeedStats {
-	/** GET requests (preflights apart). */
 	requests: number;
 	preflights: number;
-	/** Body bytes sent. */
 	served: number;
-	/** `path range` of the last 200 requests. */
 	log: string[];
 }
 
 export interface FakeWebSeed {
-	/** The URL to give the engine (`http://127.0.0.1:port/files/`: BEP 19 appends the name). */
 	url: string;
 	stats: WebSeedStats;
 	close(): Promise<void>;
@@ -129,7 +107,6 @@ export async function startFakeWebSeed(torrent: FakeTorrent, behaviour: WebSeedB
 		else if (behaviour.shortBytes) body = body.subarray(0, Math.max(0, body.length - behaviour.shortBytes));
 		else headers["content-length"] = String(body.length);
 		res.writeHead(status, headers);
-		// Large bodies in chunks, so a client that stops reading is noticed.
 		const chunk = 64 * 1024;
 		let at = 0;
 		const write = (): void => {

@@ -4,7 +4,6 @@ import { nativePlayable, type MediaCodecs } from "./codecs";
 import { probeCodecs } from "./probe";
 import type { ByteSource } from "./source";
 
-/** Reads of at most `chunk` bytes, as a recovering torrent file gives them. */
 function source(bytes: Uint8Array, chunk = 1000): ByteSource & { reads: number[] } {
 	const reads: number[] = [];
 	return {
@@ -31,15 +30,12 @@ const concat = (...parts: Uint8Array[]) => {
 const ascii = (s: string) => new TextEncoder().encode(s);
 const be32 = (n: number) => Uint8Array.of(n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255);
 
-// --- MP4 ---------------------------------------------------------------------
-
 const box = (type: string, ...body: Uint8Array[]) => {
 	const payload = concat(...body);
 	return concat(be32(payload.length + 8), ascii(type), payload);
 };
 const full = (type: string, ...body: Uint8Array[]) => box(type, new Uint8Array(4), ...body);
 const hdlr = (handler: string) => full("hdlr", new Uint8Array(4), ascii(handler), new Uint8Array(13));
-/** A sample entry: its fields, then child boxes. */
 const entry = (type: string, fields: number, ...children: Uint8Array[]) => box(type, new Uint8Array(fields), ...children);
 const esds = (objectType: number) => full("esds", Uint8Array.of(0x03, 0x80, 0x80, 0x80, 25, 0, 1, 0), Uint8Array.of(0x04, 17, objectType, 0x15), new Uint8Array(15));
 const trak = (handler: string, sample: Uint8Array) =>
@@ -60,7 +56,6 @@ describe("probeCodecs (MP4)", () => {
 		const clip = new Uint8Array(readFileSync(new URL("../../../../../tools/e2e/fixtures/clip-vp9.mp4", import.meta.url)));
 		const src = source(clip, 64 * 1024);
 		expect(await probeCodecs(src, "mp4")).toEqual({ container: "mp4", video: ["vp9"], audio: [], subtitles: 0 });
-		// It jumped over mdat: a handful of reads, not the whole file.
 		expect(src.reads.length).toBeLessThan(10);
 	});
 
@@ -81,7 +76,6 @@ describe("probeCodecs (MP4)", () => {
 
 	it("gives null for anything it can't read, never a guess", async () => {
 		const good = mp4([trak("vide", video("vp09"))]);
-		// Not an MP4 at all, a truncated file, a box size past the end, no moov.
 		expect(await probeCodecs(source(concat(box("free", new Uint8Array(8)), good)), "mp4")).toBeNull();
 		expect(await probeCodecs(source(good.subarray(0, good.length - 10)), "mp4")).toBeNull();
 		const broken = good.slice();
@@ -93,9 +87,6 @@ describe("probeCodecs (MP4)", () => {
 	});
 });
 
-// --- WebM --------------------------------------------------------------------
-
-/** An element with an 8-byte size (`unknown`: all ones). */
 function el(id: number[], body: Uint8Array, unknown = false) {
 	const size = unknown ? Uint8Array.of(0x01, 255, 255, 255, 255, 255, 255, 255) : Uint8Array.of(0x01, 0, 0, 0, (body.length >>> 24) & 255, (body.length >>> 16) & 255, (body.length >>> 8) & 255, body.length & 255);
 	return concat(Uint8Array.from(id), size, body);
@@ -129,10 +120,7 @@ describe("probeCodecs (WebM)", () => {
 	});
 });
 
-// --- the choice --------------------------------------------------------------
-
 describe("nativePlayable", () => {
-	/** Chromium without proprietary codecs or HEVC hardware, roughly. */
 	const chromium = (type: string) => (/codecs="(vp8|vp9|vp09[^"]*|av01[^"]*|opus|vorbis|flac|mp4a\.40\.2|mp4a\.6B|avc1[^"]*)"/.test(type) ? "probably" : "");
 	const codecs = (over: Partial<MediaCodecs>): MediaCodecs => ({ container: "mp4", video: ["h264"], audio: ["aac"], subtitles: 0, ...over });
 
@@ -152,7 +140,6 @@ describe("nativePlayable", () => {
 		expect(nativePlayable(codecs({ audio: ["aac", "aac"] }), chromium)).toEqual({ native: false, reason: "several audio tracks" });
 		expect(nativePlayable(codecs({ subtitles: 1 }), chromium)).toEqual({ native: false, reason: "subtitle tracks" });
 		expect(nativePlayable(codecs({ video: [], audio: [] }), chromium)).toMatchObject({ native: false });
-		// A browser with HEVC hardware decoding plays it natively.
 		expect(nativePlayable(codecs({ video: ["hevc"] }), () => "probably")).toEqual({ native: true });
 		expect(nativePlayable(codecs({ video: ["toString"] }), () => "probably")).toMatchObject({ native: false });
 	});

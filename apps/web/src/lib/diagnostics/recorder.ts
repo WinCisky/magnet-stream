@@ -1,10 +1,3 @@
-// Anonymous diagnostics: how each part of the app performs for this user,
-// kept in this browser (IndexedDB) until they export it; nothing is sent
-// anywhere. Recording only bumps in-memory counters, from events the app
-// handles anyway (a request ending, the 200 ms progress snapshot). The
-// visit record is written at most every 15 s, when the browser is idle,
-// and when the page is hidden.
-
 import type { EngineObserver, EngineSnapshot } from "$lib/torrent/engine";
 import type { FileRange, Metainfo } from "@magnet-stream/engine/metainfo";
 import type { LookupFailure, LookupProgress } from "$lib/torrent/lookup-wait";
@@ -52,39 +45,25 @@ const KEEP_DAYS = 90;
 const MAX_RECOVERIES_PER_VISIT = 40;
 const MAX_SESSIONS_PER_VISIT = 40;
 const MAX_ERRORS_PER_VISIT = 20;
-/** Browser notices that aren't bugs. */
 const HARMLESS_ERRORS = /ResizeObserver loop/;
-/** No data for this long while recovering counts as a stall. */
 const STALL_AFTER_MS = 5_000;
 const WINDOW_MS = 10_000;
 const MiB = 1024 * 1024;
-/** A seek is over once this much is ready past it (as the startup's 4 MiB). */
 const SEEK_READY_BYTES = 4 * MiB;
-/**
- * Startup milestones count while the cursor is this close to the file's
- * start. Not "until the first seek": reading a container index at the end
- * (MKV cues, AVI idx1) moves the cursor there and back, and counted as a
- * seek it dropped the startup of most videos (M3-07 measurements).
- */
 const START_REGION_BYTES = 16 * MiB;
 
 export const BUILD: string = typeof __MW_BUILD__ === "string" ? __MW_BUILD__ : "dev";
 
 export class Diagnostics {
 	private visit: VisitRecord | null = null;
-	/** Anything recorded this visit (it's only stored from then on). */
 	private active = false;
 	private dirty = false;
 	private flushTimer: ReturnType<typeof setTimeout> | undefined;
 	private identity: { installId: string; salt: string } | null = null;
-	/** Recoveries still open: closing the page ends them. */
 	private readonly live = new Set<RecoveryRecorder>();
-	/** Sessions still open: closing the page ends them. */
 	private readonly liveSessions = new Set<SessionRecorder>();
-	/** The last successful lookup's time, for the next recovery (time from paste to first piece). */
 	private lastLookupMs: number | null = null;
 
-	/** Start recording this visit. Safe to call more than once. */
 	start(): void {
 		if (this.visit || typeof window === "undefined") return;
 		this.visit = newVisit(detectEnvironment(), BUILD);
@@ -106,7 +85,6 @@ export class Diagnostics {
 		);
 	}
 
-	/** One magnet → file list lookup (error null: it worked). */
 	metadataApi(ms: number, error: string | null): void {
 		this.lastLookupMs = error === null ? Math.round(ms) : null;
 		if (!this.visit) return;
@@ -114,7 +92,6 @@ export class Diagnostics {
 		this.touch();
 	}
 
-	/** Diagnostics for one torrent session (a magnet pasted): feed it the session's counters. */
 	session(): SessionRecorder {
 		const record = newSession();
 		if (this.visit) {
@@ -133,14 +110,12 @@ export class Diagnostics {
 		return recorder;
 	}
 
-	/** Something the user did ("magnet_submitted", "file_picked"…). */
 	count(event: string): void {
 		if (!this.visit) return;
 		bump(this.visit.flow, event, 1, 40);
 		this.touch();
 	}
 
-	/** A Cast counter (U4-05): counter names and the machine's error codes only. */
 	cast(event: CastDiagEvent): void {
 		if (!this.visit) return;
 		const c = (this.visit.cast ??= newCastRecord());
@@ -175,7 +150,6 @@ export class Diagnostics {
 		this.touch();
 	}
 
-	/** The cast counters over everything recorded, for the Diagnostics menu (null: never cast). */
 	async castTotals(): Promise<CastRecord | null> {
 		await this.flush();
 		let visits = await allVisits().catch(() => [] as VisitRecord[]);
@@ -194,10 +168,8 @@ export class Diagnostics {
 		this.touch();
 	}
 
-	/** Diagnostics for one video's recovery: pass it to the engine as its observer. */
 	recovery(init: { infoHash: string; path: string; fileSize: number; videos: number }): RecoveryRecorder {
 		const record = newRecovery({ fileSize: coarse(init.fileSize), videos: init.videos, ext: extensionOf(init.path) });
-		// The lookup counts once: a second video opened later starts from its own click.
 		record.lookupMs = this.lastLookupMs;
 		this.lastLookupMs = null;
 		if (this.visit) {
@@ -219,7 +191,6 @@ export class Diagnostics {
 		return recorder;
 	}
 
-	/** Write the visit now if anything changed. */
 	async flush(): Promise<void> {
 		clearTimeout(this.flushTimer);
 		this.flushTimer = undefined;
@@ -229,18 +200,15 @@ export class Diagnostics {
 		try {
 			await putVisit(this.visit);
 		} catch {
-			// Storage full or gone: diagnostics aren't worth an error.
 		}
 	}
 
-	/** How many visits are recorded (for the export menu). */
 	async visits(): Promise<number> {
 		await this.flush();
 		const stored = await countVisits().catch(() => 0);
 		return Math.max(stored, this.active ? 1 : 0);
 	}
 
-	/** Everything recorded, with a verdict per part of the app, as JSON. */
 	async exportJson(): Promise<string> {
 		await this.flush();
 		let visits = await allVisits().catch(() => [] as VisitRecord[]);
@@ -258,10 +226,6 @@ export class Diagnostics {
 		return JSON.stringify(report, null, 1);
 	}
 
-	/**
-	 * The three phase numbers over everything recorded, and the measurement
-	 * row of the latest finished video (for docs/measurements.md).
-	 */
 	async phase(): Promise<{ metrics: PhaseMetrics; lastRow: string | null }> {
 		await this.flush();
 		let visits = await allVisits().catch(() => [] as VisitRecord[]);
@@ -273,7 +237,6 @@ export class Diagnostics {
 		return { metrics: phaseMetrics(recoveries), lastRow: last ? measurementRow(last, BUILD) : null };
 	}
 
-	/** What the latest torrent session uploaded (null: none recorded). */
 	async lastUpload(): Promise<NonNullable<SessionRecord["tunnel"]["upload"]> | null> {
 		await this.flush();
 		let visits = await allVisits().catch(() => [] as VisitRecord[]);
@@ -284,7 +247,6 @@ export class Diagnostics {
 		return last?.tunnel.upload ? { ...last.tunnel.upload } : null;
 	}
 
-	/** Bytes by path (the gateways, WebRTC) of the latest torrent session that received any (null: none recorded). */
 	async lastPaths(): Promise<PathsDiag | null> {
 		await this.flush();
 		let visits = await allVisits().catch(() => [] as VisitRecord[]);
@@ -302,11 +264,6 @@ export class Diagnostics {
 		return out;
 	}
 
-	/**
-	 * The escalation of the latest torrent session that escalated (M4-10;
-	 * null: none recorded): its state and its failed attempts on the VPS
-	 * gateway, read back from IndexedDB and checked.
-	 */
 	async lastEscalation(): Promise<LastEscalation | null> {
 		await this.flush();
 		let visits = await allVisits().catch(() => [] as VisitRecord[]);
@@ -337,10 +294,6 @@ export class Diagnostics {
 		}, FLUSH_MS);
 	}
 
-	/**
-	 * A random id for this browser (so one user's exports can be told
-	 * apart) and a secret salt for torrent ids, which is never exported.
-	 */
 	private ids(): { installId: string; salt: string } {
 		if (this.identity) return this.identity;
 		const stored = (key: string) => {
@@ -350,7 +303,6 @@ export class Diagnostics {
 				if (value) return value;
 				localStorage.setItem(key, fresh);
 			} catch {
-				// No localStorage: this visit gets its own.
 			}
 			return fresh;
 		};
@@ -364,19 +316,14 @@ export class Diagnostics {
 	}
 }
 
-/** The escalation of one session, for the Diagnostics menu (M4-10). */
 export interface LastEscalation {
 	state: EscalationStateName;
 	reason: EscalationReasonName | null;
-	/** WebSockets opened to the VPS gateway. */
 	upgrades: number;
-	/** Inbound peers it handed over. */
 	accepted: number;
-	/** Failed attempts by outcome (empty in records from before M4-10). */
 	attempts: VpsAttemptsDiag;
 }
 
-/** A session's escalation, if it escalated, checked field by field (records come from IndexedDB). */
 export function lastEscalationOf(s: SessionRecord): LastEscalation | null {
 	const e = s?.tunnel?.escalation as Record<string, unknown> | undefined;
 	if (!e || typeof e !== "object") return null;
@@ -388,26 +335,18 @@ export function lastEscalationOf(s: SessionRecord): LastEscalation | null {
 	return { state, reason, upgrades, accepted, attempts: parseVpsAttempts(e.attempts) ?? emptyVpsAttempts() };
 }
 
-/**
- * One video's recovery: engine hooks (a request finished) and the engine's
- * progress snapshots become milestones, stall and seek timings, and
- * per-service counters. Each call is a handful of comparisons.
- */
 export class RecoveryRecorder implements EngineObserver {
 	private readonly started: number;
 	private ended = false;
 	private phase: EngineSnapshot["phase"] | null = null;
 	private lastAt: number;
-	/** Verified pieces when the engine first knew (saved earlier). */
 	private baseline: number | null = null;
-	/** Pieces already verified (from storage) when the recovery started; null until `ready`. */
 	private startVerified: number | null = null;
 	private lastBytes = 0;
 	private lastBytesAt: number;
 	private stallFrom: number | null = null;
 	private windowFrom: number | null = null;
 	private windowBytes = 0;
-	/** The engine's seek count at the last snapshot. */
 	private seeks: number | null = null;
 	private seekFrom: number | null = null;
 
@@ -433,7 +372,6 @@ export class RecoveryRecorder implements EngineObserver {
 		this.changed();
 	}
 
-	/** The engine's progress snapshot (every 200 ms). */
 	sample(s: EngineSnapshot): void {
 		if (this.ended) return;
 		const now = this.clock();
@@ -498,27 +436,20 @@ export class RecoveryRecorder implements EngineObserver {
 		peers.backedOff = s.peers.backedOff;
 		peers.banned = s.peers.banned;
 
-		// The rest needs the scheduler (it exists from the "peers" phase on).
 		if (s.states.length > 0 && s.phase !== "metadata" && s.phase !== "error") this.front(s, now, at);
 		this.changed();
 	}
 
-	/** Startup milestones and seek timings, from how much is ready past the cursor. */
 	private front(s: EngineSnapshot, now: number, at: number): void {
 		const r = this.record;
 		if (this.baseline === null) {
-			// Nothing stored when the recovery started: a fresh start, even when the first
-			// snapshot comes after the first pieces are in (a fast swarm, a slow page: seen in CI).
 			const fresh = this.startVerified === 0;
 			this.baseline = fresh ? 0 : s.verifiedPieces;
 			r.traits.freshStart = fresh || s.front === s.cursor;
 		}
 		if (s.verifiedPieces > this.baseline) this.mark("firstPiece", at);
 		const last = s.firstPiece + s.states.length - 1;
-		// Wrapped: the front went back to the start with everything past the
-		// seek in (the wrap itself is no seek).
 		const ahead = s.front > last || s.wrapped ? Infinity : (s.front - s.cursor) * s.pieceLength;
-		// Seeks once everything is in measure nothing.
 		if (this.seeks !== null && s.seeks !== this.seeks && s.phase !== "complete") {
 			r.seeks.count++;
 			if (this.seekFrom !== null) r.seeks.abandoned++;
@@ -529,8 +460,6 @@ export class RecoveryRecorder implements EngineObserver {
 			add(r.seeks.readyMs, MS_BOUNDS, now - this.seekFrom);
 			this.seekFrom = null;
 		}
-		// Startup: verified from the cursor while it is at the start (after a
-		// wrap too: the front counts from the start then, not "everything in").
 		if ((s.cursor - s.firstPiece) * s.pieceLength < START_REGION_BYTES) {
 			const fromStart = s.front > last ? Infinity : (s.front - s.cursor) * s.pieceLength;
 			if (fromStart >= MiB) this.mark("ready1MiB", at);
@@ -539,10 +468,7 @@ export class RecoveryRecorder implements EngineObserver {
 		}
 	}
 
-	/** What the player reported: no per-frame hooks, a handful of events per video. */
 	playback(event: PlayerEvent): void {
-		// The player closes after the recovery has ended (it unmounts last):
-		// its last totals still count.
 		if (this.ended && event.type !== "stats") return;
 		const p = (this.record.playback ??= newPlayback());
 		switch (event.type) {
@@ -587,7 +513,6 @@ export class RecoveryRecorder implements EngineObserver {
 				break;
 			}
 			case "stats":
-				// Running totals of this video's player.
 				p.playedMs = Math.max(p.playedMs, Math.round(event.playedMs));
 				p.videoStutters = Math.max(p.videoStutters, event.videoStutters);
 				p.audioStutters = Math.max(p.audioStutters, event.audioStutters);
@@ -620,11 +545,6 @@ export class RecoveryRecorder implements EngineObserver {
 	}
 }
 
-/**
- * One torrent session: the lookup's outcome (and retries), and the
- * session worker's counters (dials by class and outcome, peers, metadata
- * source, the scout's stream) as it reports them every few seconds.
- */
 export class SessionRecorder {
 	private ended = false;
 	private readonly started: number;
@@ -638,7 +558,6 @@ export class SessionRecorder {
 		this.started = clock();
 	}
 
-	/** The file list arrived (from the cache, the VPS or a peer). */
 	listed(source: MetadataOrigin): void {
 		if (this.ended || this.record.lookup === "listed") return;
 		this.record.lookup = "listed";
@@ -647,7 +566,6 @@ export class SessionRecorder {
 		this.changed();
 	}
 
-	/** The lookup gave up (the session stays for a retry). */
 	failed(reason: LookupFailure, progress: LookupProgress): void {
 		if (this.ended) return;
 		this.record.lookup = "failed";
@@ -670,7 +588,6 @@ export class SessionRecorder {
 		r.connected = Math.max(r.connected, p.connected);
 	}
 
-	/** The session worker's counters (running totals; peers at once: the most seen). */
 	update(d: SessionDiag): void {
 		if (this.ended) return;
 		const t = this.record.tunnel;
@@ -700,7 +617,6 @@ export class SessionRecorder {
 			accepted: Math.max(kept?.accepted ?? 0, e.accepted),
 			attempts: mergeAttempts(kept?.attempts, e.attempts),
 		};
-		// Running totals: the most seen, so a late update never lowers them.
 		const paths = (t.paths ??= emptyPaths());
 		for (const name of DATA_PATHS) {
 			const p = (paths[name] ??= { downloaded: 0, uploaded: 0, connections: 0 });
@@ -720,7 +636,6 @@ export class SessionRecorder {
 		this.changed();
 	}
 
-	/** The session closed (another magnet, the page left, inactivity). */
 	end(): void {
 		if (this.ended) return;
 		if (this.record.lookup === "running") this.record.lookup = "left";
@@ -730,10 +645,6 @@ export class SessionRecorder {
 	}
 }
 
-/**
- * Failed VPS attempts (M4-10): the engine's running totals, so the most
- * seen per key (a late update never lowers them).
- */
 function mergeAttempts(kept: VpsAttemptsDiag | undefined, next: VpsAttemptsDiag | undefined): VpsAttemptsDiag {
 	const out = parseVpsAttempts(kept) ?? emptyVpsAttempts();
 	const add = parseVpsAttempts(next);
@@ -755,13 +666,11 @@ function copyDials(d: SessionDiag["dials"]["scout"]): SessionDiag["dials"]["scou
 
 const HEIGHTS = [240, 360, 480, 576, 720, 1080, 1440, 2160, 4320];
 
-/** 800 (a cropped 1080p) → 1080: common steps only. */
 function heightStep(height: number | null): number | null {
 	if (!height || height <= 0) return null;
 	return HEIGHTS.find((h) => height <= h) ?? HEIGHTS[HEIGHTS.length - 1];
 }
 
-/** Latency counts successes only: a failure's time is mostly its timeout. */
 function note(t: Timed, ms: number, error: string | null): void {
 	if (error === null) {
 		t.ok++;
@@ -783,7 +692,6 @@ function describeError(e: ErrorEvent): string {
 		const script = e.filename ? new URL(e.filename).pathname.split("/").pop() : "";
 		if (script && e.lineno) where = ` @ ${script}:${e.lineno}:${e.colno}`;
 	} catch {
-		// Not a URL: leave the location out.
 	}
 	return `${e.message || "error"}${where}`;
 }

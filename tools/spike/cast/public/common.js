@@ -1,31 +1,10 @@
-// Shared code of the Cast spike pages (U4-01, docs/decisions/cast.md).
-// Throw-away: not shipped, nothing in apps/web imports it.
-//
-// - a log panel that also keeps the entries for "Copy results";
-// - the environment and a codec matrix (canPlayType, MSE, Cast canDisplayType);
-// - the bridge between a page and the spike service worker (sw.js): the
-//   worker serves /spike-stream/<key>/<name> with ranges and asks the page
-//   for the bytes, like apps/web/src/lib/stream/ (sw.ts + bridge.ts);
-// - the byte protocol over a WebRTC data channel (receiver reads, sender
-//   answers) and the signalling (Cast custom namespace or, for a test on
-//   one machine, a BroadcastChannel).
-//
-// Logs and reports carry sizes, types and timings: no file names, no
-// addresses (candidate types only).
-
-/** The spike's custom Cast namespace (signalling, reports). */
 export const NAMESPACE = "urn:x-cast:dev.magnet-stream.spike";
-/** Payload of one binary data-channel message (plus a 4-byte read id): below 64 KiB, which every stack takes. */
 export const CHUNK = 60 * 1024;
-/** Longest read answered at once. */
 export const MAX_READ = 4 * 1024 * 1024;
-/** A read over the data channel unanswered this long fails (the spike's sender reads a local file: it is never this slow). */
 export const READ_TIMEOUT_MS = 30_000;
 const SW_PREFIX = "/spike-stream/";
 const APP_ID = /^[0-9A-F]{8}$/;
 const APP_ID_KEY = "cast-spike-app-id";
-
-// ---------------------------------------------------------------- log
 
 export function createLog(panel) {
 	const t0 = performance.now();
@@ -71,14 +50,11 @@ export function once(target, type, timeoutMs = 0) {
 	});
 }
 
-/** "Copy results": clipboard, plus the JSON in `out` (a <textarea>) to copy by hand. */
 export function copyResults(results, out) {
 	const text = JSON.stringify(results, null, 2);
 	if (out) out.value = text;
 	navigator.clipboard?.writeText(text).catch(() => {});
 }
-
-// ---------------------------------------------------------------- environment
 
 export function environment() {
 	return {
@@ -95,7 +71,6 @@ export function environment() {
 	};
 }
 
-/** The rows of the codec matrix (docs/decisions/cast.md › Codec matrix). */
 export const TYPE_MATRIX = [
 	["H.264 High 3.1 + AAC (MP4)", 'video/mp4; codecs="avc1.64001f, mp4a.40.2"'],
 	["H.264 High 4.1 (MP4)", 'video/mp4; codecs="avc1.640029"'],
@@ -117,7 +92,6 @@ export const TYPE_MATRIX = [
 	["FLAC", "audio/flac"],
 ];
 
-/** canPlayType, MediaSource.isTypeSupported and (on a Cast device) canDisplayType for every row. */
 export function codecMatrix(canDisplay) {
 	const video = document.createElement("video");
 	return TYPE_MATRIX.map(([label, type]) => ({
@@ -129,7 +103,6 @@ export function codecMatrix(canDisplay) {
 	}));
 }
 
-/** MIME type with codecs for a file, from its extension (editable on the pages). */
 export function guessType(name) {
 	const ext = extension(name);
 	if (ext === "webm") return 'video/webm; codecs="vp9, opus"';
@@ -142,7 +115,6 @@ export function extension(name) {
 	return dot < 0 ? "" : name.slice(dot + 1).toLowerCase();
 }
 
-/** The duration a local <video> reads from a file (NaN if it can't). */
 export async function probeDuration(file) {
 	const video = document.createElement("video");
 	video.preload = "metadata";
@@ -159,9 +131,6 @@ export async function probeDuration(file) {
 	}
 }
 
-// ---------------------------------------------------------------- Cast App ID (not secret, never in the code)
-
-/** `?appId=` (saved for the next visits) or the saved one; 8 hex digits, else null. */
 export function castAppId() {
 	const asked = new URLSearchParams(location.search).get("appId");
 	if (asked !== null) {
@@ -174,8 +143,6 @@ export function castAppId() {
 	return saved && APP_ID.test(saved) ? saved : null;
 }
 
-// ---------------------------------------------------------------- byte sources
-
 export function fileSource(file) {
 	return {
 		size: file.size,
@@ -187,9 +154,6 @@ function exactBuffer(bytes) {
 	return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
 }
 
-// ---------------------------------------------------------------- service worker bridge
-
-/** Registers sw.js and waits until it controls the page. */
 export async function serviceWorkerReady(timeoutMs = 8000) {
 	if (!("serviceWorker" in navigator)) throw new Error("no navigator.serviceWorker (insecure context, or not supported here)");
 	await navigator.serviceWorker.register("/sw.js", { scope: "/" });
@@ -200,7 +164,6 @@ export async function serviceWorkerReady(timeoutMs = 8000) {
 const served = new Map();
 let bridging = false;
 
-/** The worker's requests for `key` are answered from `source` (`onRead(offset, length)` per read). */
 export function serveToWorker(key, source, type, onRead) {
 	served.set(key, { source, type, onRead });
 	if (bridging) return;
@@ -240,9 +203,6 @@ export function streamUrl(key, ext) {
 	return `${SW_PREFIX}${key}/media${ext ? "." + ext : ""}`;
 }
 
-// ---------------------------------------------------------------- signalling
-
-/** Sender ↔ receiver in two tabs of one browser (`?loopback=1`): no Cast device involved. */
 export function loopbackSignal(side) {
 	const channel = new BroadcastChannel("cast-spike-loopback");
 	const listeners = new Set();
@@ -259,15 +219,11 @@ export function loopbackSignal(side) {
 	};
 }
 
-// ---------------------------------------------------------------- WebRTC
-
 export function iceServers(kind) {
 	return kind === "stun" ? [{ urls: "stun:stun.l.google.com:19302" }] : [];
 }
 
-/** Candidate type, protocol and whether the address is an mDNS name; never the address. */
 function describeCandidate(c) {
-	// RTCIceCandidate has `type`; a stats entry has `candidateType` (its `type` is "local-candidate").
 	return { type: c.candidateType ?? c.type ?? null, protocol: c.protocol ?? null, mdns: typeof c.address === "string" ? c.address.endsWith(".local") : null };
 }
 
@@ -311,7 +267,6 @@ function opened(dc, timeoutMs) {
 	});
 }
 
-/** Sender: offers a data channel "bytes"; resolves once it is open. */
 export async function connectAsSender(signal, ice, log, timeoutMs = 20000) {
 	const pc = new RTCPeerConnection({ iceServers: iceServers(ice) });
 	const dc = pc.createDataChannel("bytes", { ordered: true });
@@ -329,7 +284,6 @@ export async function connectAsSender(signal, ice, log, timeoutMs = 20000) {
 	return { pc, dc, dispose: wiring.dispose };
 }
 
-/** Receiver: answers `offer`; resolves with the data channel once open. */
 export async function connectAsReceiver(signal, offer, log, timeoutMs = 20000) {
 	const pc = new RTCPeerConnection({ iceServers: iceServers(offer.ice) });
 	const channel = once(pc, "datachannel").then((e) => e.channel);
@@ -349,7 +303,6 @@ export async function connectAsReceiver(signal, offer, log, timeoutMs = 20000) {
 	return { pc, dc, dispose: wiring.dispose };
 }
 
-/** The candidate pair in use: types (host / srflx / prflx / relay), mDNS or not, RTT. */
 export async function selectedPair(pc) {
 	const stats = await pc.getStats();
 	let pairId = null;
@@ -370,15 +323,6 @@ export async function selectedPair(pc) {
 	};
 }
 
-// ---------------------------------------------------------------- byte protocol over the data channel
-//
-// receiver → sender  {"t":"read","id","offset","length"}   (text)
-// sender → receiver  {"t":"reply","id","length"}            (text; length ≤ asked, 0 at the end)
-//                    [u32 id][≤ CHUNK bytes] …              (binary, in order)
-//                    {"t":"error","id","message"}           (text)
-// Every other text message is a control message of the page.
-
-/** Sender: answers the receiver's reads from `source`; other messages go to `onControl`. */
 export function serveReads(dc, source, onControl, stats) {
 	dc.binaryType = "arraybuffer";
 	dc.bufferedAmountLowThreshold = 1 << 20;
@@ -452,7 +396,6 @@ function drained(dc) {
 	});
 }
 
-/** Receiver: `read(offset, length)` over the data channel; other messages go to `onControl`. */
 export function createReader(dc, onControl) {
 	dc.binaryType = "arraybuffer";
 	let nextId = 1;
@@ -514,7 +457,6 @@ export function createReader(dc, onControl) {
 			if (dc.readyState !== "open") return Promise.reject(new Error(`data channel ${dc.readyState}`));
 			const id = nextId++;
 			return new Promise((resolve, reject) => {
-				// Fails instead of hanging (the service worker's response would stall silently).
 				const timer = setTimeout(() => {
 					if (!pending.delete(id)) return;
 					if (dc.readyState === "open") dc.send(JSON.stringify({ t: "cancel", id }));

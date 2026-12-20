@@ -1,22 +1,3 @@
-// The file-list lookup in the browser (M3-11): the metadata from whoever
-// answers first, always checked against the info-hash; a wait that follows
-// progress; a retry that reuses the session; the diagnostics report.
-//
-//   chromium (system or CHROMIUM_PATH) + fake peers + /peers stub + wrangler dev + the site's production build
-//
-// 1. `info` line present, the only peer serves no metadata: the file list
-//    comes from the VPS line, no BEP 9 request is made.
-// 2. `info` line forged (another torrent's dict): the correct list comes
-//    from the peer (BEP 9).
-// 3. `info` line absent: the list comes from the peer.
-// 4. Only dead addresses: the lookup fails at once, with a clear message,
-//    once discovery is over. "Retry" reuses the session: no new WebSocket,
-//    no redial of the addresses that failed (their back-off is not over),
-//    and the second /peers answer's peer lists the files.
-// 5. The exported diagnostics carry the new counters (lookup sources, dials
-//    by class and outcome, the scout's stream) and no proof-of-concept
-//    section, and stay anonymous.
-
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -25,7 +6,6 @@ import { makeTorrent, startFakePeer, type FakePeer, type FakeTorrent } from "@ma
 import { closedPort, freePort, startPeersStub, type StubLine } from "@magnet-stream/harness";
 import { ROOT, buildSite, cloudflareSockets, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
-/** A failed lookup with nothing left to try must say so within this (discovery over, dials failed, 5 s grace). */
 const FAIL_FAST_MS = 15_000;
 
 const chromiumPath = findChromium();
@@ -39,7 +19,6 @@ let site: Server | undefined;
 let siteDir: string | undefined;
 let failed = false;
 
-/** Two small videos, so the page stops at the file list. */
 function show(seed: number, prefix: string): FakeTorrent {
 	return makeTorrent({
 		seed,
@@ -59,12 +38,10 @@ async function main(): Promise<void> {
 	const absent = show(153, "peerep");
 	const retried = show(154, "retryep");
 	const peers: FakePeer[] = [
-		// Serves pieces, never the metadata: only the info line can list the files.
 		await startFakePeer({ torrent: fromVps, metadata: false }),
 		await startFakePeer({ torrent: forged }),
 		await startFakePeer({ torrent: absent }),
 		await startFakePeer({ torrent: retried }),
-		// Hangs up right after the handshake: a failure with a 60 s back-off; counts its connections.
 		await startFakePeer({ torrent: retried, closeAfterHandshake: true }),
 	];
 	const [vpsPeer, forgedPeer, absentPeer, retryPeer, quitter] = peers;
@@ -75,7 +52,6 @@ async function main(): Promise<void> {
 		if (ih === fromVps.infoHashHex) return [{ info: fromVps.info }, alive(vpsPeer.addr)];
 		if (ih === forged.infoHashHex) return [{ info: decoy.info }, alive(forgedPeer.addr)];
 		if (ih === absent.infoHashHex) return [alive(absentPeer.addr)];
-		// The retried magnet: dead addresses first, then (second request) its peer too.
 		if (ih === retried.infoHashHex) return n === 0 ? deadLines : [...deadLines, alive(retryPeer.addr)];
 		return [];
 	});
@@ -100,26 +76,22 @@ async function main(): Promise<void> {
 		});
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
 
-		// 1. The info line lists the files; nobody is asked over BEP 9.
 		await paste(page, magnet(fromVps));
 		await listed(page, "vpsep1.mkv");
 		check(vpsPeer.stats.metadataRequests === 0, `BEP 9 asked of the peer although the info line was there (${vpsPeer.stats.metadataRequests})`);
 		await home(page);
 
-		// 2. A forged info line is refused; the peer's dict lists the right files.
 		await paste(page, magnet(forged));
 		await listed(page, "rightep1.mkv");
 		check((await page.getByText("decoyep1.mkv").count()) === 0, "the forged file list was shown");
 		check(forgedPeer.stats.metadataRequests > 0, "the forged line's torrent was listed without asking the peer");
 		await home(page);
 
-		// 3. No info line: BEP 9 from the peer.
 		await paste(page, magnet(absent));
 		await listed(page, "peerep1.mkv");
 		check(absentPeer.stats.metadataRequests > 0, "no BEP 9 request without an info line");
 		await home(page);
 
-		// 4. Nothing alive: a quick, clear failure; the retry reuses the session.
 		const socketsBefore = sockets.length;
 		const started = Date.now();
 		await paste(page, magnet(retried));
@@ -144,7 +116,6 @@ async function main(): Promise<void> {
 		check(quitter.stats.connections === quitterConnections, `the retry redialled an address in back-off (${quitter.stats.connections - quitterConnections} more connections)`);
 		check(stub.requests() === 5, `the retry should ask /peers once more (got ${stub.requests()} requests)`);
 
-		// 5. The report: new counters, no proof-of-concept sections, anonymous.
 		await home(page);
 		const report = await exportReport(page);
 		const text = JSON.stringify(report);
@@ -167,7 +138,6 @@ async function main(): Promise<void> {
 		const names = [fromVps, forged, decoy, absent, retried].flatMap((t) => [t.infoHashHex, t.name, ...t.files.map((f) => String(f.path).split("/").at(-1)!)]);
 		for (const name of names) check(!text.includes(name), `the report names ${name.length === 40 ? "an info-hash" : `a file (${name})`}`);
 		check(!/magnet:\?|\b\d{1,3}(?:\.\d{1,3}){3}:\d+\b|localhost:\d+/.test(text), "the report names a magnet or an address");
-		// PUBLIC_DEFAULT_GATEWAY=vps: every tunnel on the VPS, none on Cloudflare.
 		const toCloudflare = cloudflareSockets(dev, sockets.map((s) => s.url));
 		check(toCloudflare.length === 0, `${toCloudflare.length} WebSocket(s) to the Cloudflare gateway with the ${dev.kind} gateway primary`);
 
@@ -210,9 +180,7 @@ async function home(page: Page): Promise<void> {
 	await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 10_000 });
 }
 
-/** Export the diagnostics from the menu, as the user would. */
 async function exportReport(page: Page): Promise<Record<string, unknown>> {
-	// The session's counters reach the page every few seconds.
 	await page.waitForTimeout(5_500);
 	await page.getByRole("button", { name: "Diagnostics" }).click();
 	const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("menuitem", { name: "Export as JSON" }).click()]);

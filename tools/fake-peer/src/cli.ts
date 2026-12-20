@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// npm run fake-peer -- --port 6881 --size 8MiB --seed 1 [--piece-length 256KiB]
-//   [--host 127.0.0.1] [--v2 | --hybrid] [--behaviour key=value ...]
-// Prints the magnet and info-hash, then serves until interrupted.
 
 import { parseArgs } from "node:util";
 import { startFakePeer, type PeerBehaviour } from "./peer.ts";

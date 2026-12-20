@@ -61,7 +61,6 @@ describe("subtitleTracks", () => {
 	});
 
 	it("start off, unless a shown track is flagged default, or titled forced", () => {
-		// The only default one is an image track: forced text wins.
 		expect(initialSubtitle(subs)).toBe("s3");
 		expect(initialSubtitle(subs.filter((t) => t.key !== "s3"))).toBeNull();
 		expect(initialSubtitle([{ ...subs[0], default: true }, subs[1]])).toBe("s2");

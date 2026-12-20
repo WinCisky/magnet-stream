@@ -1,46 +1,3 @@
-// uTP interoperability with real clients (M4-04f; docs/decisions/utp.md ›
-// Interoperability, requirement R1): the VPS gateway (services/seeders)
-// and the engine download a whole torrent, every piece verified, from
-//   - libtorrent-rasterbar (its Python bindings; qBittorrent, Deluge), and
-//   - Transmission's transmission-daemon (its bundled libutp fork),
-// each seeding with TCP off, so every byte rides uTP, in both directions:
-//   - outbound: the session announces the info-hash (no tracker) and
-//     `open`s the client with transport uTP: our SYN, the client's ST_STATE;
-//   - inbound: the session announces to a fake tracker, the client finds
-//     the gateway there and connects to the announced port over uTP: the
-//     client's SYN, our ST_STATE; the engine gets `accept` (uTP).
-//
-// And hole punching (M4-05, BEP 55) with libtorrent as the relay and as
-// the target: a libtorrent leecher (the relay) is connected to a libtorrent
-// seed (the target); the session reaches the relay over uTP from the
-// announced port, learns the target from the relay's ut_pex (holepunch
-// flag), sends it a `rendezvous`, and on the relay's `connect` opens uTP to
-// the target while the target, told by the relay, connects to the announced
-// port: the download goes over whichever of the two connections comes up.
-// The target never learns the gateway's address but from the relay (the
-// session announces to no tracker). There is no NAT in between (both
-// containers share the host's network): what this shows is that real
-// clients relay, answer and connect as BEP 55 says, with both SYNs in
-// flight; the NAT itself is simulated in services/seeders (punch_tests.rs).
-//
-// Confined to this machine. The clients run in the Docker image of
-// tools/e2e/interop (built on first use) in the host's network namespace.
-// Everything peer-facing (the gateway's announced port, the fake tracker,
-// the clients' ports) binds the host's address on an `--internal` Docker
-// bridge made for the run, which no container joins and nothing routes
-// to: a host-local address that is not loopback, because Transmission
-// drops 127.0.0.0/8 addresses that trackers hand it ("martian",
-// libtransmission/net.cc) and would never dial the gateway. Traffic to
-// it stays on the host's loopback path (and host firewalls that drop
-// container-to-host traffic do not interfere). The WebSocket stays on
-// 127.0.0.1. No DHT, no public tracker, no LSD/UPnP/NAT-PMP. Without
-// Docker the test is skipped, unless REQUIRE_INTEROP_E2E=1 (CI) makes that
-// a failure.
-//
-//   npm run e2e:interop -w tools/e2e
-//   INTEROP_CLIENTS=libtorrent npm run e2e:interop -w tools/e2e (one client)
-//   E2E_SIZE=64MiB npm run e2e:interop -w tools/e2e
-
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import dgram from "node:dgram";
@@ -76,12 +33,8 @@ const required = Boolean(process.env.REQUIRE_INTEROP_E2E);
 let failed = false;
 const cleanups: (() => Promise<void> | void)[] = [];
 
-// ---------------------------------------------------------------- docker
-
-/** The clients' containers, and the host-local address everything peer-facing binds. */
 class Docker {
 	readonly network = `magnet-stream-interop-${process.pid}`;
-	/** The host's address on the internal bridge: gateway, tracker and clients listen there. */
 	hostIp = "";
 	private n = 0;
 
@@ -90,8 +43,6 @@ class Docker {
 	}
 
 	setup(): void {
-		// The image installs packages from the Ubuntu mirrors, which fail now and then on CI
-		// runners: try the build three times (layers that succeeded are cached) before giving up.
 		let build = spawnSync("docker", ["build", "-q", "-t", IMAGE, INTEROP_DIR], { stdio: ["ignore", "ignore", "inherit"] });
 		for (let attempt = 2; build.status !== 0 && attempt <= 3; attempt++) {
 			console.error(`docker build failed (${build.status ?? build.signal}); attempt ${attempt} of 3 in 10 s`);
@@ -105,7 +56,6 @@ class Docker {
 		if (!/^\d+\.\d+\.\d+\.\d+$/.test(this.hostIp)) throw new Error(`no IPv4 gateway on the ${this.network} network`);
 	}
 
-	/** Run `cmd` in a new container in the host's network namespace, `dirs` mounted at the same paths. */
 	start(cmd: string[], dirs: string[]): Container {
 		const name = `${this.network}-${this.n++}`;
 		const user = `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`;
@@ -121,7 +71,6 @@ class Docker {
 		return { child, kill };
 	}
 
-	/** Run once in a throwaway container (no network), return its output. */
 	run(cmd: string[]): string {
 		const r = spawnSync("docker", ["run", "--rm", "--network", "none", IMAGE, ...cmd], { encoding: "utf8" });
 		return r.stdout + r.stderr;
@@ -139,13 +88,8 @@ function docker(args: string[]): string {
 	return r.stdout;
 }
 
-// ---------------------------------------------------------------- clients
-
-/** A real client seeding one torrent, uTP only, in a container. */
 interface Seed {
-	/** `ip:port` it listens on. */
 	addr: string;
-	/** Connections it has (or had), by transport and direction. */
 	peers(): Promise<{ utp: boolean; incoming: boolean }[]>;
 	uploaded(): Promise<number>;
 	output(): string;
@@ -155,11 +99,9 @@ interface Seed {
 interface Client {
 	name: string;
 	version(d: Docker): string;
-	/** Start seeding `torrentFile` (its data already in `dir/data`). */
 	seed(d: Docker, dir: string, torrentFile: string): Promise<Seed>;
 }
 
-/** A libtorrent peer, uTP only: a seed, or a leecher with `--leech` (tools/e2e/interop/libtorrent-seed.py). */
 async function startLibtorrent(d: Docker, dir: string, torrentFile: string, extra: string[] = []): Promise<Seed & { connections(): number }> {
 	const port = await freeUdpAndTcpPort(d.hostIp);
 	const c = d.start(["python3", join(INTEROP_DIR, "libtorrent-seed.py"), torrentFile, join(dir, "data"), `${d.hostIp}:${port}`, ...extra], [dir]);
@@ -222,7 +164,6 @@ const transmission: Client = {
 				"lpd-enabled": false,
 				"pex-enabled": false,
 				"port-forwarding-enabled": false,
-				// Plaintext preferred: the gateway's handshake gate speaks no MSE (BEP 8 obfuscation).
 				encryption: 0,
 				"rpc-enabled": true,
 				"rpc-bind-address": "127.0.0.1",
@@ -282,7 +223,6 @@ const transmission: Client = {
 			const args = await rpc("torrent-get", { fields: ["percentDone", "status", "uploadedEver", "peers"] });
 			return (args.torrents as Torrent[])[0];
 		};
-		// Status 6 = seeding, once the existing data has been checked.
 		await waitFor(
 			async () => {
 				const t = await get();
@@ -316,8 +256,6 @@ const transmission: Client = {
 	},
 };
 
-// ---------------------------------------------------------------- the test
-
 async function main(): Promise<void> {
 	if (!Docker.available()) {
 		console.error(`SKIP uTP interop: docker is not available${required ? " (REQUIRE_INTEROP_E2E is set: failing)" : ""}`);
@@ -331,9 +269,7 @@ async function main(): Promise<void> {
 	const gateway = await startVpsGateway({
 		vars: {
 			ALLOW_PRIVATE_PEERS: "1",
-			// The announced port (TCP and uTP) on the host's side of the internal bridge.
 			TUNNEL_INBOUND_ADDR: `${d.hostIp}:${inboundPort}`,
-			// Hermetic: no public DHT, no public trackers.
 			TUNNEL_ANNOUNCE_DHT: "0",
 			DEFAULT_TRACKERS: "",
 		},
@@ -347,15 +283,12 @@ async function main(): Promise<void> {
 		await outbound(d, client, gateway, makeTorrent({ seed: seedNo++, size, pieceLength: 256 * 1024 }));
 		await inbound(d, client, gateway, tracker, inboundPort, makeTorrent({ seed: seedNo++, size, pieceLength: 256 * 1024 }));
 	}
-	// Transmission does not implement BEP 55 (no ut_holepunch): libtorrent only.
 	if (clients.includes(libtorrent)) await holepunch(d, gateway, tracker, makeTorrent({ seed: seedNo, size, pieceLength: 256 * 1024 }));
 	const logs = gateway.output();
 	const tunnelLines = logs.split("\n").filter((l) => l.includes("tunnel."));
-	// The peers' address is the bridge's; only the config line at start-up may name it (TUNNEL_INBOUND_ADDR).
 	check(tunnelLines.length > 0 && !tunnelLines.some((l) => l.includes(d.hostIp)), "no peer address in the gateway's tunnel logs");
 }
 
-/** The gateway dials the client over uTP (`open`, transport uTP). */
 async function outbound(d: Docker, client: Client, gateway: WranglerDev, torrent: FakeTorrent): Promise<void> {
 	const dir = workdir(torrent);
 	const meta = await parseInfoDict(torrent.info, torrent.infoHashHex);
@@ -364,7 +297,6 @@ async function outbound(d: Docker, client: Client, gateway: WranglerDev, torrent
 	try {
 		seed = await client.seed(d, dir, writeTorrent(dir, torrent));
 		const id = peerId();
-		// uTP leaves from the announced port: the session announces first (no trackers).
 		const status = await tunnel.announce({ infoHash: torrent.infoHash, peerId: id, trackers: [] });
 		check(status === AnnounceStatus.ACTIVE, `${client.name} outbound: announce is active (got ${status})`);
 		const started = Date.now();
@@ -372,7 +304,6 @@ async function outbound(d: Docker, client: Client, gateway: WranglerDev, torrent
 		await download(`${client.name} outbound`, transport, meta, torrent, started);
 		const peers = await seed.peers();
 		check(peers.length > 0 && peers.every((p) => p.utp && p.incoming), `${client.name} outbound: the client saw one incoming uTP peer (${JSON.stringify(peers)})`);
-		// The clients' counters lag a little behind the bytes.
 		const counted = await waitFor(async () => (await seed!.uploaded()) >= size, 5_000, () => "").then(
 			() => true,
 			() => false,
@@ -387,7 +318,6 @@ async function outbound(d: Docker, client: Client, gateway: WranglerDev, torrent
 	}
 }
 
-/** The client finds the gateway at the fake tracker and connects in over uTP (`accept`). */
 async function inbound(d: Docker, client: Client, gateway: WranglerDev, tracker: FakeTracker, inboundPort: number, torrent: FakeTorrent): Promise<void> {
 	const dir = workdir(torrent);
 	const meta = await parseInfoDict(torrent.info, torrent.infoHashHex);
@@ -398,7 +328,6 @@ async function inbound(d: Docker, client: Client, gateway: WranglerDev, tracker:
 		tunnel.onAccept = (peer) => accepted.push(peer);
 		const status = await tunnel.announce({ infoHash: torrent.infoHash, peerId: peerId(), trackers: [tracker.url] });
 		check(status === AnnounceStatus.ACTIVE, `${client.name} inbound: announce is active (got ${status})`);
-		// The gateway is in the tracker's swarm before the client asks for peers.
 		await waitFor(
 			() => tracker.announces.some((a) => a.infoHash === torrent.infoHashHex && a.port === inboundPort),
 			20_000,
@@ -422,11 +351,6 @@ async function inbound(d: Docker, client: Client, gateway: WranglerDev, tracker:
 	}
 }
 
-/**
- * BEP 55 with libtorrent on both other ends: the relay (a leecher kept slow,
- * so it stays connected to the seed) and the target (the seed). See the
- * header for what this shows and what it does not.
- */
 async function holepunch(d: Docker, gateway: WranglerDev, tracker: FakeTracker, torrent: FakeTorrent): Promise<void> {
 	const what = "libtorrent hole punch";
 	const targetDir = workdir(torrent);
@@ -438,7 +362,6 @@ async function holepunch(d: Docker, gateway: WranglerDev, tracker: FakeTracker, 
 	let relay: (Seed & { connections(): number }) | undefined;
 	let relayConn: PeerConnection | undefined;
 	try {
-		// The two clients find each other at the tracker; the gateway is not there.
 		target = await startLibtorrent(d, targetDir, writeTorrent(targetDir, torrent, tracker.url));
 		relay = await startLibtorrent(d, relayDir, writeTorrent(relayDir, torrent, tracker.url), ["--leech", "--download-limit", "16384"]);
 		await waitFor(() => relay!.connections() > 0 && target!.connections() > 0, 30_000, () => "the relay never connected to the target");
@@ -447,7 +370,6 @@ async function holepunch(d: Docker, gateway: WranglerDev, tracker: FakeTracker, 
 		tunnel.onAccept = (peer) => accepted.push(peer);
 		const status = await tunnel.announce({ infoHash: torrent.infoHash, peerId: id, trackers: [] });
 		check(status === AnnounceStatus.ACTIVE, `${what}: announce is active (got ${status})`);
-		// The relay, reached over uTP from the announced port: it sees the gateway there.
 		const relayTransport = await tunnel.open({ address: relay.addr, infoHash: torrent.infoHash, peerId: id, transport: Transport.UTP, timeoutMs: 30_000 });
 		let named: PexAddress | undefined;
 		let answer: HolepunchMessage | undefined;
@@ -462,7 +384,6 @@ async function holepunch(d: Docker, gateway: WranglerDev, tracker: FakeTracker, 
 				},
 			},
 		});
-		// libtorrent sends its first ut_pex within about a minute.
 		await waitFor(() => named !== undefined, 90_000, () => "the relay never named the target in ut_pex with the holepunch flag");
 		check(true, `${what}: the relay names the target in ut_pex with the holepunch flag (0x${named!.flags.toString(16)})`);
 		check(relayConn.sendHolepunch({ type: "rendezvous", address: named! }), `${what}: the relay takes ut_holepunch`);
@@ -470,18 +391,12 @@ async function holepunch(d: Docker, gateway: WranglerDev, tracker: FakeTracker, 
 		const reply = answer!;
 		check(reply.type === "connect", `${what}: the relay answers connect (got ${reply.type === "error" ? `error ${holepunchErrorName(reply.error)}` : reply.type})`);
 		if (reply.type !== "connect") throw new Error("no connect from the relay");
-		// Our SYN and the target's, at once. As the engine does: a target whose
-		// SYN reached the announced port before the relay's `connect` reached
-		// us is already an `accept`, and is not dialled again (a second
-		// connection would be a duplicate the target may keep instead).
 		const started = Date.now();
 		const fromTarget = () => accepted.find((p) => p.address === target!.addr);
 		let first: { how: "open" | "accept"; transport: PeerTransport };
 		const early = fromTarget();
 		if (early) first = { how: "accept", transport: early.transport };
 		else {
-			// The open's dial holds the gateway's acceptor for the target's address:
-			// the target's SYN, if it comes now, is this open's connection.
 			const transport = await tunnel.open({ address: target.addr, infoHash: torrent.infoHash, peerId: id, transport: Transport.UTP, timeoutMs: 15_000 });
 			first = { how: "open", transport };
 		}
@@ -524,8 +439,6 @@ function report(what: string, e: unknown, seed: Seed | undefined, gateway: Wrang
 	console.error(`FAIL ${what}: ${String(e)}\n--- client ---\n${seed?.output().slice(-6000) ?? ""}\n--- gateway ---\n${gateway.output().slice(-3000)}`);
 }
 
-// ---------------------------------------------------------------- helpers
-
 function workdir(torrent: FakeTorrent): string {
 	const dir = mkdtempSync(join(tmpdir(), "utp-interop-"));
 	mkdirSync(join(dir, "data"));
@@ -533,7 +446,6 @@ function workdir(torrent: FakeTorrent): string {
 	return dir;
 }
 
-/** A .torrent (BEP 3) for `torrent`, with `announce` when given. */
 function writeTorrent(dir: string, torrent: FakeTorrent, announce?: string): string {
 	const head = announce ? bencode({ announce }).subarray(0, -1) : Buffer.from("d");
 	const file = join(dir, "test.torrent");
@@ -541,7 +453,6 @@ function writeTorrent(dir: string, torrent: FakeTorrent, announce?: string): str
 	return file;
 }
 
-/** A port free for both TCP and UDP on `host` (the clients bind both, even with TCP off). */
 async function freeUdpAndTcpPort(host: string): Promise<number> {
 	for (;;) {
 		const port = await freePort(host);
@@ -583,7 +494,6 @@ async function cleanup(): Promise<void> {
 	for (const c of cleanups.splice(0).reverse()) await Promise.resolve(c()).catch(() => {});
 }
 
-// Interrupted: still remove the containers and the network.
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void cleanup().finally(() => process.exit(1)));
 
 main()

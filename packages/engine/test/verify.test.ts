@@ -1,6 +1,3 @@
-// BEP 52 merkle verification: trees, padding, one-block files, piece
-// layers in chunks with proofs, bad layers, bad blocks.
-
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { hashAnswer, makeTorrent, merkleTree, zeroSubtree, type FakeTorrent } from "@magnet-stream/fake-peer";
@@ -12,7 +9,6 @@ async function load(t: FakeTorrent): Promise<Metainfo> {
 	return parseInfoDict(t.info, t.infoHashHex);
 }
 
-/** Answer `req` the way the fake peer would. */
 function answer(t: FakeTorrent, req: HashRequest, mode: "serve" | "corrupt" = "serve"): Uint8Array {
 	const raw = Buffer.alloc(48);
 	Buffer.from(req.piecesRoot).copy(raw);
@@ -31,7 +27,6 @@ describe("merkle trees", () => {
 		expect(leaves).toHaveLength(6);
 		expect(hex(await merkleRoot(leaves, 8))).toBe(hex(reference.layers.at(-1)![0]));
 		expect(hex(await zeroRoot(3))).toBe(hex(zeroSubtree(8)));
-		// A file of one short block: its root is the hash of the block itself.
 		const tiny = Uint8Array.of(1, 2, 3);
 		expect(hex(await merkleRoot(await leafHashes(tiny), 1))).toBe(createHash("sha256").update(tiny).digest("hex"));
 	});
@@ -69,7 +64,6 @@ describe("V2Verifier", () => {
 		const bad = Uint8Array.from(t.data.subarray(0, meta.pieceLength));
 		bad[20_000] ^= 1;
 		expect(await v.verify(0, bad)).toBe(false);
-		// Wrong length (a v2 piece is short at the end of a file).
 		expect(await v.verify(40, t.data.subarray(40 * meta.pieceLength, 41 * meta.pieceLength))).toBe(false);
 	});
 
@@ -98,7 +92,6 @@ describe("V2Verifier", () => {
 		expect(await v.verify(3, piece)).toBe(false);
 		const leafReq = v.leafRequest(3)!;
 		expect(await v.badBlocks(3, piece, answer(t, leafReq))).toEqual([1]);
-		// Leaves that don't hash to the piece hash are not trusted.
 		expect(await v.badBlocks(3, piece, answer(t, leafReq, "corrupt"))).toBeUndefined();
 	});
 

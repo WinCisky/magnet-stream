@@ -1,46 +1,12 @@
-// Hole punching, BEP 55 `ut_holepunch` (docs/architecture.md §Chunk
-// recovery › Swarms with few seeders, step 4; M4-05).
-//
-// A peer behind NAT never answers a dial, and one that does not re-announce
-// soon never connects to the VPS gateway's announced port either. A peer we
-// are already connected to (the relay) may be connected to it, though: we
-// send the relay a `rendezvous` naming the target, the relay sends a
-// `connect` to both of us, each with the other's address, and both sides
-// open a uTP connection to each other at once. The NAT in front of the
-// target lets our packets in once the target's own packet has left towards
-// us. The result is a tunnel like any other: the engine asks the VPS gateway
-// for a uTP `open` to the target (the gateway dials from its announced port
-// and takes the target's SYN for that open, services/seeders/src/tunnel/
-// punch.rs).
-//
-// For the relay to tell the target the right address, it must see us at the
-// announced port: only connections that reached it from there qualify
-// (inbound peers, and uTP connections, which leave from that port); a TCP
-// dial from the gateway leaves from an ephemeral port. The target must
-// support the extension (the relay's ut_pex flag 0x08) and be one the
-// relay is connected to (it named it in ut_pex and has not dropped it).
-//
-// This file is the message codec and the bookkeeping (which relay knows
-// which target, punches in flight, limits); connection-manager.ts does the
-// I/O. We never act as a relay (out of M4-05's scope): a `rendezvous` sent
-// to us is answered with the error NotConnected (peer-connection.ts), and a
-// `connect` we did not ask for is ignored, so a peer cannot make the gateway
-// dial an address of its choosing.
-
 import { formatAddress, type PeerAddress } from "@magnet-stream/tunnel-protocol";
 import { ExtensionError, type PexAddress } from "./extension.ts";
 
 export const HolepunchType = { RENDEZVOUS: 0, CONNECT: 1, ERROR: 2 } as const;
 
-/** BEP 55 error codes. */
 export const HolepunchError = {
-	/** The relay does not know the target. */
 	NO_SUCH_PEER: 1,
-	/** The relay is not connected to the target. */
 	NOT_CONNECTED: 2,
-	/** The target does not support ut_holepunch. */
 	NO_SUPPORT: 3,
-	/** The target is the initiator itself. */
 	NO_SELF: 4,
 } as const;
 
@@ -49,16 +15,13 @@ export type HolepunchMessage =
 	| { type: "connect"; address: PeerAddress }
 	| { type: "error"; address: PeerAddress; error: number };
 
-/** BEP 11 `added.f`: the peer supports ut_holepunch. */
 export const PEX_HOLEPUNCH = 0x08;
 
-/** The snake_case name of an error code (unknown codes: `error`). */
 export function holepunchErrorName(code: number): string {
 	const found = Object.entries(HolepunchError).find(([, v]) => v === code);
 	return found ? found[0].toLowerCase() : "error";
 }
 
-/** `msg_type u8, addr_type u8 (0 IPv4, 1 IPv6), addr, port u16, err_code u32`, big-endian. */
 export function encodeHolepunch(message: HolepunchMessage): Uint8Array {
 	const { address } = message;
 	const ipLength = address.family === 4 ? 4 : 16;
@@ -75,13 +38,6 @@ export function encodeHolepunch(message: HolepunchMessage): Uint8Array {
 	return out;
 }
 
-/**
- * Exactly one BEP 55 message: a known type, an IPv4 or IPv6 address, a
- * port above 0, then the error code. The error code is kept for `error`
- * messages and ignored for the others (BEP 55: only meaningful there);
- * libtorrent leaves it out of `rendezvous` and `connect` (8 or 20 bytes
- * instead of 12 or 24), so there it may be absent; an `error` must carry it.
- */
 export function decodeHolepunch(payload: Uint8Array): HolepunchMessage {
 	if (payload.length < 2) throw new ExtensionError("ut_holepunch message too short");
 	const type = payload[0];
@@ -101,20 +57,12 @@ export function decodeHolepunch(payload: Uint8Array): HolepunchMessage {
 	throw new ExtensionError("unknown ut_holepunch msg_type");
 }
 
-// ------------------------------------------------------------ bookkeeping
-
 export interface HolepunchConfig {
-	/** Punches in flight at once (rendezvous sent, or the uTP open pending). */
 	maxInFlight: number;
-	/** A rendezvous the relay answers neither way within this fails (`timeout`). */
 	answerTimeoutMs: number;
-	/** Punches per target in a session (each through another relay). */
 	maxAttempts: number;
-	/** Least time between two rendezvous. */
 	intervalMs: number;
-	/** Rendezvous per session, at most. */
 	maxPerSession: number;
-	/** Targets remembered per relay (from its ut_pex). */
 	maxKnownPerRelay: number;
 }
 
@@ -145,39 +93,27 @@ export function holepunchConfig(over: Partial<HolepunchConfig> = {}): HolepunchC
 }
 
 export interface Punch {
-	/** `ip:port` of the peer behind NAT. */
 	target: string;
-	/** Connection key of the relay. */
 	relay: string;
-	/** `rendezvous`: waiting for the relay's answer; `dialling`: the uTP open is out. */
 	phase: "rendezvous" | "dialling";
 	startedAt: number;
 }
 
-/** Counters (no addresses). */
 export interface HolepunchStats {
-	/** Rendezvous sent. */
 	attempted: number;
-	/** Punches that gave a connection. */
 	connected: number;
-	/** Failed punches by reason: BEP 55 error names, `timeout`, `relay_closed`, `busy`, `open_<failed reason>`. */
 	failed: Record<string, number>;
-	/** `connect` messages we did not ask for (ignored). */
 	unsolicited: number;
 }
 
-/** Errors after which no relay is asked about the target again. */
 const FINAL = new Set(["no_support", "no_self"]);
-/** Errors that say this relay does not (or no longer) know the target. */
 const UNKNOWN_TO_RELAY = new Set(["no_such_peer", "not_connected"]);
 
 export class HolePuncher {
 	readonly config: HolepunchConfig;
 	readonly stats: HolepunchStats = { attempted: 0, connected: 0, failed: {}, unsolicited: 0 };
-	/** Relay key → targets it named with the holepunch flag (and has not dropped), oldest first. */
 	private readonly known = new Map<string, Set<string>>();
 	private readonly punches = new Map<string, Punch>();
-	/** Target → relays already asked about it, and how many punches it had. */
 	private readonly tried = new Map<string, Set<string>>();
 	private readonly never = new Set<string>();
 	private lastAt = -Infinity;
@@ -194,7 +130,6 @@ export class HolePuncher {
 		return this.punches.get(target);
 	}
 
-	/** A relay's ut_pex: the peers it is connected to that support ut_holepunch, minus those it dropped. */
 	learn(relay: string, added: readonly PexAddress[], dropped: readonly PexAddress[] = []): void {
 		let set = this.known.get(relay);
 		for (const a of dropped) set?.delete(formatAddress(a));
@@ -209,7 +144,6 @@ export class HolePuncher {
 		if (set && set.size > 0) this.known.set(relay, set);
 	}
 
-	/** The relay's connection ended: what it knew goes, and the punches waiting for its answer are returned (they failed). */
 	forgetRelay(relay: string): Punch[] {
 		this.known.delete(relay);
 		const lost: Punch[] = [];
@@ -218,12 +152,6 @@ export class HolePuncher {
 		return lost;
 	}
 
-	/**
-	 * The next punch to start, if the limits allow one: a relay `isRelay`
-	 * accepts and a target it knows that `isTarget` accepts, not punched
-	 * now, not asked of this relay before, under the attempts. Registered
-	 * as sent (the caller sends the rendezvous).
-	 */
 	next(now: number, isRelay: (relay: string) => boolean, isTarget: (target: string) => boolean): Punch | undefined {
 		if (this.punches.size >= this.config.maxInFlight || this.stats.attempted >= this.config.maxPerSession) return undefined;
 		if (now - this.lastAt < this.config.intervalMs) return undefined;
@@ -253,7 +181,6 @@ export class HolePuncher {
 		return punch;
 	}
 
-	/** The relay's `connect` for `target`: true (now dialling) if we asked that relay about it, else ignored. */
 	onConnect(relay: string, target: string, now: number): boolean {
 		const p = this.punches.get(target);
 		if (!p || p.relay !== relay || p.phase !== "rendezvous") {
@@ -265,7 +192,6 @@ export class HolePuncher {
 		return true;
 	}
 
-	/** The relay's `error` about `target`: the failure's name if it answers our rendezvous, else undefined (ignored). */
 	onError(relay: string, target: string, code: number): string | undefined {
 		const p = this.punches.get(target);
 		if (!p || p.relay !== relay || p.phase !== "rendezvous") return undefined;
@@ -276,7 +202,6 @@ export class HolePuncher {
 		return name;
 	}
 
-	/** Rendezvous left unanswered past the timeout: removed (failed `timeout`) and returned. */
 	expired(now: number): Punch[] {
 		const out: Punch[] = [];
 		for (const p of this.punches.values()) if (p.phase === "rendezvous" && now - p.startedAt >= this.config.answerTimeoutMs) out.push(p);
@@ -284,12 +209,10 @@ export class HolePuncher {
 		return out;
 	}
 
-	/** The punch of `target` gave a connection. */
 	succeeded(target: string): void {
 		if (this.punches.delete(target)) this.stats.connected++;
 	}
 
-	/** The punch of `target` failed for `reason`. */
 	fail(target: string, reason: string): void {
 		if (!this.punches.delete(target)) return;
 		this.stats.failed[reason] = (this.stats.failed[reason] ?? 0) + 1;

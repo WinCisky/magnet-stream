@@ -14,7 +14,6 @@
 	} = $props();
 </script>
 
-<!-- Every item kind (item, checkbox, radio, sub-trigger, switch row) is at least 44 px tall on touch (docs/design.md §5.5). -->
 <DropdownMenuPrimitive.Item
 	bind:ref
 	data-slot="dropdown-menu-item"

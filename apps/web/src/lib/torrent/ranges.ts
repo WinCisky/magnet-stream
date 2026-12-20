@@ -1,10 +1,6 @@
-// Which parts of the file are recovered, as [start, end] fractions of its
-// bytes: what a player's seek bar can shade without knowing about pieces.
-
 import type { EngineSnapshot } from "./engine";
-import { PieceState } from "./scheduler";
+import { PieceState } from "./piece-state";
 
-/** Gaps narrower than this (a fraction of the file) are merged away. */
 const MIN_GAP = 0.002;
 
 export function recoveredRanges(

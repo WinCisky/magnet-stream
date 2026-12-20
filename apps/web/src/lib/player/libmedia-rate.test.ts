@@ -1,7 +1,3 @@
-// player.ts `unclampRate` relies on how the installed libmedia handles the
-// playback rate: it fails here, not silently in the player, if an upgrade
-// changes that.
-
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -28,13 +24,11 @@ describe("libmedia's playback rate", () => {
 		const [, arg, body] = method!;
 		const clamp = `this.playRate=(0,C.A)(${arg},.5,2)`;
 		expect(body).toContain(clamp);
-		// After the clamp, only the field is passed on.
 		const after = body.slice(body.indexOf(clamp) + clamp.length);
 		expect(after).not.toMatch(new RegExp(`[^\\w.]${arg}[^\\w]`));
 		for (const call of ["setPlayRate(this.taskId,this.playRate)", "playbackRate=this.playRate", "setPlayTempo(this.taskId,this.playRate)"]) {
 			expect(body).toContain(call);
 		}
-		// Pipelines started later (play, seek, track switch) read it too.
 		expect(code.split("setPlayTempo(this.taskId,this.playRate)").length).toBeGreaterThan(2);
 		expect(code.split("VideoRenderThread.setPlayRate(this.taskId,this.playRate)").length).toBeGreaterThan(1);
 		expect(code.split("MSEThread.setPlayRate(this.taskId,this.playRate)").length).toBeGreaterThan(1);

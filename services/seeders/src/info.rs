@@ -1,23 +1,3 @@
-//! Info dicts for the `/peers` stream and `GET /metadata?ih=`
-//! (docs/architecture.md §Chunk recovery › Scouting on the VPS, decisions
-//! OQ-21, OQ-22).
-//!
-//! As soon as the scout finds live peers offering `ut_metadata`, they are
-//! offered here. The first offer for an info-hash starts one fetch (a
-//! "flight"): up to `parallel` (3) peers at a time, the first answer that
-//! hashes to the info-hash wins, and the flight gives up at its deadline
-//! (15 s) or once every peer it was offered has failed. Later offers for the
-//! same info-hash join the running flight (single-flight); no fetch is
-//! queued: with `fetches` (4) flights in the air, an offer is dropped and a
-//! later one tries again. A flight runs on its own task, so one that ends
-//! after the stream that started it closed still fills the cache.
-//!
-//! The cache is weighed in bytes (`cache_bytes`, 32 MiB); an info dict over
-//! `max_entry_bytes` (4 MiB) is served to whoever waited for it but not
-//! kept. Peers' buffers come out of a budget of `fetches` × 8 MiB, so
-//! transient memory is bounded whatever peers announce. Only verified info
-//! dicts are ever cached or served. Logs carry no info-hash or address.
-
 use crate::metadata::{self, InfoDict, MetadataError, MAX_METADATA_SIZE, MEMORY_UNIT};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -30,15 +10,10 @@ use tokio::task::JoinSet;
 
 #[derive(Debug, Clone)]
 pub struct InfoSettings {
-    /// A flight gives up this long after it started (`METADATA_DEADLINE_MS`).
     pub deadline: Duration,
-    /// Byte budget of the cache (`METADATA_CACHE_MB`).
     pub cache_bytes: u64,
-    /// Larger info dicts are served but not cached (`METADATA_CACHE_MAX_ENTRY_MB`).
     pub max_entry_bytes: usize,
-    /// Flights in the air at once, in total (`METADATA_FETCHES`).
     pub fetches: usize,
-    /// Peers asked at once by one flight.
     pub parallel: usize,
     pub connect_timeout: Duration,
 }
@@ -88,16 +63,12 @@ impl InfoService {
         self.cache.get(info_hash).await
     }
 
-    /// The outcome of the flight for `info_hash`, if one is in the air.
     pub fn watch(&self, info_hash: &[u8; 20]) -> Option<watch::Receiver<Option<Outcome>>> {
         lock(&self.flights)
             .get(info_hash)
             .map(|f| f.outcome.clone())
     }
 
-    /// Peers that offer the info dict. They join the flight in the air, or
-    /// start one if a fetch slot is free (else they are dropped). Returns
-    /// whether a flight now has them.
     pub fn offer(self: &Arc<Self>, info_hash: [u8; 20], peers: &[SocketAddr]) -> bool {
         if peers.is_empty() || self.cache.contains_key(&info_hash) {
             return false;
@@ -139,8 +110,6 @@ impl InfoService {
         true
     }
 
-    /// The info dict: from the cache, or from a flight over `peers` (tests;
-    /// `/peers` and `/metadata` offer peers and watch the flight).
     #[cfg(test)]
     pub async fn fetch(self: &Arc<Self>, info_hash: [u8; 20], peers: &[SocketAddr]) -> Outcome {
         if let Some(info) = self.cached(&info_hash).await {
@@ -148,7 +117,6 @@ impl InfoService {
         }
         self.offer(info_hash, peers);
         let Some(mut outcome) = self.watch(&info_hash) else {
-            // No flight: none could start, or one just finished.
             if let Some(info) = self.cached(&info_hash).await {
                 return Ok(info);
             }
@@ -195,8 +163,6 @@ impl InfoService {
                 ));
             }
             if attempts.is_empty() {
-                // Every peer offered so far failed. Close the flight under
-                // the lock, unless an offer slipped in meanwhile.
                 let mut flights = lock(&self.flights);
                 if let Ok(peer) = peers.try_recv() {
                     if tried.insert(peer) {
@@ -247,13 +213,11 @@ impl InfoService {
         outcome
     }
 
-    /// Flights started so far (tests, diagnostics).
     #[cfg(test)]
     pub fn flights_started(&self) -> usize {
         self.started.load(Ordering::Relaxed)
     }
 
-    /// Most flights ever in the air at once.
     #[cfg(test)]
     pub fn peak_flights(&self) -> usize {
         self.peak.load(Ordering::Relaxed)
@@ -283,7 +247,6 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The stream's line carrying the info dict: `{"info":"<base64>","size":n}`.
 pub fn info_line(info: &InfoDict) -> String {
     use base64::Engine;
     format!(
@@ -331,7 +294,6 @@ mod tests {
         assert_eq!(a.await.unwrap().unwrap().bytes, info);
         assert_eq!(b.await.unwrap().unwrap().bytes, info);
         assert_eq!(service.flights_started(), 1);
-        // Now from the cache: no flight, no peer needed.
         assert_eq!(service.fetch(ih, &[]).await.unwrap().bytes, info);
         assert_eq!(service.flights_started(), 1);
     }
@@ -352,7 +314,6 @@ mod tests {
         let err = service.fetch(ih, &[liar]).await.unwrap_err();
         assert!(matches!(err, MetadataError::AllFailed(1)), "{err:?}");
         assert!(service.cached(&ih).await.is_none());
-        // With an honest peer after the liar, the honest answer wins.
         let honest = testpeer::spawn(FakePeer::seed_with_metadata(ih, info.clone())).await;
         let got = service.fetch(ih, &[liar, honest]).await.unwrap();
         assert_eq!(got.bytes, info);
@@ -360,7 +321,6 @@ mod tests {
 
     #[tokio::test]
     async fn no_more_than_the_configured_flights_and_no_queue() {
-        // Peers that accept and never answer: flights stay in the air.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let silent = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -379,12 +339,10 @@ mod tests {
             .collect();
         assert_eq!(started, [true, true, false, false]);
         assert_eq!(service.peak_flights(), 2);
-        // The dropped ones were not queued.
         assert!(service.watch(&[3; 20]).is_none());
         let mut w = service.watch(&[0; 20]).unwrap();
         let outcome = w.wait_for(Option::is_some).await.unwrap().clone().unwrap();
         assert!(matches!(outcome, Err(MetadataError::Timeout)));
-        // A slot is free again.
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(service.offer([3; 20], &[silent]));
     }

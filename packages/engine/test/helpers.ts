@@ -1,10 +1,5 @@
-// Helpers for the engine tests (copied from apps/web test-helpers).
-
-
-
 type Value = number | string | Uint8Array | Value[] | { [key: string]: Value };
 
-/** Bencode encoder (keys sorted, as the spec requires). */
 export function encode(value: Value): Uint8Array {
 	const parts: Uint8Array[] = [];
 	const text = new TextEncoder();

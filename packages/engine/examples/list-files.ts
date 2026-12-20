@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// Print a torrent's files starting from its info-hash (or magnet) alone:
-// connect to one peer, fetch the info dict over ut_metadata (BEP 9), check
-// its hash, list the files as the page would.
-//
-//   npm run fake-peer -- --port 6881 --size 8MiB --seed 1
-//   npm run list-files -w packages/engine -- --peer 127.0.0.1:6881 --ih <info-hash or magnet>
-//   ... --gateway ws://127.0.0.1:8787 (through the tunnel instead of direct TCP)
 
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FALLBACK_BITRATE, aheadOf, averageBitrate, bufferReady, byteAt, waitForBuffer, type BufferView } from "./buffering";
 
-/** A file of `size` bytes with these [start, end) runs verified. */
 function view(size: number, bitrate: number | null, runs: [number, number][]): BufferView {
 	return {
 		size,
@@ -18,7 +17,7 @@ describe("bitrate", () => {
 		expect(averageBitrate(16_000_000, 40_000)).toBe(400_000);
 		expect(averageBitrate(1_000, 0)).toBeNull();
 		expect(averageBitrate(0, 1_000)).toBeNull();
-		expect(averageBitrate(100, 60_000)).toBeNull(); // 1.7 B/s: a broken duration
+		expect(averageBitrate(100, 60_000)).toBeNull();
 		expect(averageBitrate(Number.NaN, 1_000)).toBeNull();
 		expect(averageBitrate(5e12, 1_000)).toBeNull();
 	});
@@ -33,7 +32,6 @@ describe("bitrate", () => {
 });
 
 describe("start and resume thresholds", () => {
-	// 100 kB/s of video, 60 s: 6 MB.
 	const size = 6_000_000;
 	const rate = 100_000;
 
@@ -41,10 +39,9 @@ describe("start and resume thresholds", () => {
 		const nine = view(size, rate, [[0, 900_000]]);
 		expect(bufferReady("start", nine, 0)).toBe(false);
 		expect(bufferReady("resume", nine, 0)).toBe(true);
-		expect(bufferReady("resume", nine, 500_000)).toBe(false); // 4 s from there
+		expect(bufferReady("resume", nine, 500_000)).toBe(false);
 		const ten = view(size, rate, [[0, 1_000_000]]);
 		expect(bufferReady("start", ten, 0)).toBe(true);
-		// Nothing at the position: no amount elsewhere counts.
 		const elsewhere = view(size, rate, [[2_000_000, 6_000_000]]);
 		expect(bufferReady("resume", elsewhere, 1_000_000)).toBe(false);
 		expect(bufferReady("start", elsewhere, 2_500_000)).toBe(true);
@@ -59,8 +56,8 @@ describe("start and resume thresholds", () => {
 
 	it("scales with the bitrate, and uses a default bitrate until it is known", () => {
 		const run = view(size, 50_000, [[0, 500_000]]);
-		expect(bufferReady("start", run, 0)).toBe(true); // 10 s at 50 kB/s
-		expect(bufferReady("start", { ...run, bitrate: 200_000 }, 0)).toBe(false); // 2.5 s at 200 kB/s
+		expect(bufferReady("start", run, 0)).toBe(true);
+		expect(bufferReady("start", { ...run, bitrate: 200_000 }, 0)).toBe(false);
 		const unknown = view(100_000_000, null, [[0, 10 * FALLBACK_BITRATE]]);
 		expect(bufferReady("start", unknown, 0)).toBe(true);
 		expect(bufferReady("start", unknown, 1)).toBe(false);
@@ -87,10 +84,10 @@ describe("waitForBuffer", () => {
 		const hold = waitForBuffer("resume", v, () => position, new AbortController().signal, { now: () => clock }).then(done);
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(done).not.toHaveBeenCalled();
-		verified = 400_000; // 4 s
+		verified = 400_000;
 		await vi.advanceTimersByTimeAsync(250);
 		expect(done).not.toHaveBeenCalled();
-		position = 200_000; // a seek back: 2 s ahead from there
+		position = 200_000;
 		verified = 600_000;
 		await vi.advanceTimersByTimeAsync(250);
 		expect(done).not.toHaveBeenCalled();

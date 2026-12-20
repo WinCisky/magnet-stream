@@ -1,7 +1,3 @@
-// What the player shows in each state of the Cast machine (docs/design.md
-// §6.3): every state has a visible, minimal UI, or none when casting can't
-// start; the device's name only where it is displayed.
-
 import { describe, expect, it } from "vitest";
 import { deviceLabel, initialState, step, type CastErrorCode, type CastEvent, type CastState, type StateName } from "./machine";
 import { AUDIO_NOTE, VOLUME_NOTE, castErrorText, castView, lineParts } from "./view";
@@ -135,7 +131,6 @@ describe("castView", () => {
 		expect(castView(cannot).audioNote).toBe(AUDIO_NOTE);
 		expect(AUDIO_NOTE).toBe("Audio language is set by the file on the TV");
 		expect(castView(run([...start, { type: "sessionStarted", cast: 1, device, audioTracks: true }, status("playing")])).audioNote).toBeNull();
-		// Not known yet (connecting), or not casting: no note.
 		expect(castView(run(start)).audioNote).toBeNull();
 		expect(castView(run([...start, { type: "sessionStarted", cast: 1, device, audioTracks: false }, status("playing"), { type: "stop" }])).audioNote).toBeNull();
 	});

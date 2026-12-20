@@ -1,10 +1,3 @@
-//! uTP through the VPS tunnel gateway (M4-04e): a seed speaking uTP on
-//! loopback, reached through a lossy UDP relay, downloaded in full (every
-//! piece SHA-1 checked) over an outbound uTP `open` and over an inbound uTP
-//! `accept`; the rules that bound uTP to sessions that announce (no UDP
-//! socket before an announce, no outbound uTP without one, no reply to an
-//! inbound uTP peer for an info-hash nobody announces).
-
 use super::*;
 use crate::peerwire::frame as wire;
 use crate::utp::packet::{Header, Packet, PacketType, SeqNr};
@@ -21,7 +14,6 @@ const PIECE_LEN: usize = 64 * 1024;
 const BLOCK: usize = 16 * 1024;
 const SEED_ID: [u8; 20] = *b"-UT0001-utpseedpeer0";
 
-/// The torrent's content: 1 MiB and a short last piece.
 fn content() -> Arc<Vec<u8>> {
     Arc::new(
         (0..1024 * 1024 + 5_000u32)
@@ -43,8 +35,6 @@ fn bitfield(len: usize) -> Vec<u8> {
     bits
 }
 
-/// A seed of `content` for `IH` on one byte stream: handshake (first when
-/// `initiator`), bitfield, unchoke on interested, a piece per request.
 async fn seed<S: AsyncRead + AsyncWrite + Unpin>(
     mut s: S,
     content: Arc<Vec<u8>>,
@@ -95,7 +85,6 @@ async fn seed<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// A uTP endpoint on loopback serving `content` to whoever connects.
 async fn utp_seed(content: Arc<Vec<u8>>) -> UtpSocket {
     let socket = UtpSocket::bind("127.0.0.1:0".parse().unwrap(), SocketConfig::default())
         .await
@@ -109,7 +98,6 @@ async fn utp_seed(content: Arc<Vec<u8>>) -> UtpSocket {
     socket
 }
 
-/// Peer-wire messages in `bytes` (length-prefixed), keep-alives skipped.
 fn messages(bytes: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -126,14 +114,12 @@ fn messages(bytes: &[u8]) -> Vec<&[u8]> {
     out
 }
 
-/// Download the whole torrent over `conn` and check every piece's SHA-1
-/// against the torrent's (here: computed from the seed's content).
 async fn download(t: &mut Client, conn: u16, content: &[u8]) {
     let hashes: Vec<[u8; 20]> = content
         .chunks(PIECE_LEN)
         .map(|p| Sha1::digest(p).into())
         .collect();
-    t.send(&[data(conn, &wire(2, &[]))]).await; // interested
+    t.send(&[data(conn, &wire(2, &[]))]).await;
     let unchoked = |fs: &[Frame]| messages(&conn_data(fs, conn)).iter().any(|m| m[0] == 1);
     t.wait_for(unchoked, 20_000).await;
     let mut requests = Vec::new();
@@ -169,7 +155,6 @@ async fn download(t: &mut Client, conn: u16, content: &[u8]) {
     }
 }
 
-/// The bytes of `conn`'s `data` frames in `fs`.
 fn conn_data(fs: &[Frame], conn: u16) -> Vec<u8> {
     fs.iter()
         .filter_map(|f| match f {
@@ -194,7 +179,6 @@ fn open_utp(conn: u16, addr: SocketAddr, info_hash: [u8; 20]) -> Frame {
     }
 }
 
-/// Announce `IH` on `t` (no trackers): ACTIVE.
 async fn announce(t: &mut Client, info_hash: [u8; 20]) {
     t.send(&[Frame::Announce {
         info_hash,
@@ -215,7 +199,6 @@ async fn an_outbound_utp_open_downloads_a_whole_torrent_through_a_lossy_link() {
     let content = content();
     let seed = utp_seed(content.clone()).await;
     let via = relay(seed.local_addr(), LOSSY, 41).await;
-    // Room for a retransmitted handshake (uTP's first timeout is 1 s).
     let server = inbound_server(|s| s.handshake_timeout = Duration::from_secs(5)).await;
     let mut t = Client::connect(&server, None).await;
     announce(&mut t, IH).await;
@@ -237,12 +220,9 @@ async fn an_outbound_utp_open_downloads_a_whole_torrent_through_a_lossy_link() {
 async fn an_inbound_utp_peer_is_accepted_and_a_whole_torrent_downloaded_from_it() {
     let content = content();
     let (tracker, seen) = recording_tracker().await;
-    // Longer than uTP's first retransmission timeout (1 s): a lost first
-    // data packet must not cost the BitTorrent handshake.
     let server = inbound_server(|s| s.handshake_timeout = Duration::from_secs(5)).await;
     let mut t = Client::connect(&server, None).await;
     let port = announce_and_port(&mut t, &tracker, &seen).await;
-    // A seed behind NAT connects to the announced port over uTP.
     let via = relay(SocketAddr::from(([127, 0, 0, 1], port)), LOSSY, 42).await;
     let natted = UtpSocket::bind("127.0.0.1:0".parse().unwrap(), SocketConfig::default())
         .await
@@ -280,27 +260,22 @@ async fn utp_opens_need_this_session_to_announce_the_info_hash() {
         conn,
         reason: fail_reason::UNSUPPORTED_TRANSPORT,
     };
-    // A gateway without inbound peers has no UDP socket at all.
     let plain = serve(true, |_| {}).await;
     let mut t = Client::connect(&plain, None).await;
     t.send(&[open_utp(1, to, IH)]).await;
     assert_eq!(t.outcome(1).await, unsupported(1));
 
     let server = inbound_server(|_| {}).await;
-    // No announce yet.
     let mut t = Client::connect(&server, None).await;
     t.send(&[open_utp(1, to, IH)]).await;
     assert_eq!(t.outcome(1).await, unsupported(1));
-    // Another session announces IH: still not this one's.
     let mut other = Client::connect(&server, None).await;
     announce(&mut other, IH).await;
     t.send(&[open_utp(2, to, IH)]).await;
     assert_eq!(t.outcome(2).await, unsupported(2));
-    // This session announces another info-hash only.
     announce(&mut t, [0x77; 20]).await;
     t.send(&[open_utp(3, to, IH)]).await;
     assert_eq!(t.outcome(3).await, unsupported(3));
-    // An unknown transport.
     let mut odd = open_utp(4, to, [0x77; 20]);
     if let Frame::Open { peer, .. } = &mut odd {
         peer.transport = 9;
@@ -335,7 +310,6 @@ async fn private_addresses_are_forbidden_over_utp_too() {
     }
 }
 
-/// A port free for both TCP and UDP on loopback right now.
 fn free_port() -> u16 {
     loop {
         let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -362,7 +336,6 @@ fn raw_header(packet_type: PacketType, connection_id: u16, seq: u16, ack: u16) -
     }
 }
 
-/// The packets received on `sock` within `ms`.
 async fn received(sock: &UdpSocket, ms: u64) -> Vec<(PacketType, SeqNr)> {
     let mut got = Vec::new();
     let mut buf = vec![0u8; 65_535];
@@ -382,7 +355,6 @@ async fn the_udp_socket_exists_only_while_a_session_announces() {
     })
     .await;
     let mut t = Client::connect(&server, None).await;
-    // Connected, even dialling over TCP: nothing bound on the UDP port.
     let echo = peer(Behaviour::Echo).await;
     t.send(&[open(1, echo.addr.port())]).await;
     assert!(matches!(t.outcome(1).await, Frame::Opened { .. }));
@@ -419,7 +391,6 @@ async fn an_inbound_utp_peer_for_an_info_hash_nobody_announces_gets_no_reply() {
     let to = SocketAddr::from(([127, 0, 0, 1], port));
     let probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();
 
-    // The uTP handshake is answered (one ST_STATE): the port takes uTP peers.
     let syn = Packet::new(raw_header(PacketType::Syn, 400, 1, 0));
     probe
         .send_to(&syn.encode_to_vec().unwrap(), to)
@@ -429,7 +400,6 @@ async fn an_inbound_utp_peer_for_an_info_hash_nobody_announces_gets_no_reply() {
     assert_eq!(got.len(), 1);
     let (kind, their_seq) = got[0];
     assert_eq!(kind, PacketType::State);
-    // Then a BitTorrent handshake for an info-hash nobody announces.
     let hs = encode_handshake_with(&RESERVED, &[0x5a; 20], b"-IN0001-inboundpeer0");
     let mut data = Packet::new(raw_header(PacketType::Data, 401, 2, their_seq.0));
     data.payload = &hs;
@@ -437,13 +407,11 @@ async fn an_inbound_utp_peer_for_an_info_hash_nobody_announces_gets_no_reply() {
         .send_to(&data.encode_to_vec().unwrap(), to)
         .await
         .unwrap();
-    // At most acknowledgements: no BitTorrent byte, no FIN, no RESET.
     let got = received(&probe, 1_500).await;
     assert!(
         got.iter().all(|(k, _)| *k == PacketType::State),
         "replies: {got:?}"
     );
-    // Later packets of that connection match nothing: no reply at all.
     let mut again = Packet::new(raw_header(PacketType::Data, 401, 3, their_seq.0));
     again.payload = b"more";
     probe

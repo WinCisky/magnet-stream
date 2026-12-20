@@ -1,27 +1,3 @@
-// One tunnel session: the frames of one WebSocket and the TCP connections
-// they drive. Runtime-independent (sockets come from a Connector), so the
-// same logic runs in the Durable Object and in unit tests.
-//
-// Rules (docs/tunnel-protocol.md, docs/architecture.md §Tunnel protocol and
-// request budget › Rules that keep it cheap and safe):
-//   - handshake gate: the gateway writes the 68-byte handshake itself and
-//     relays nothing, either way, until the remote's handshake is valid for
-//     the same info-hash;
-//   - at most 6 connections per WebSocket (a slot frees once its socket closed);
-//   - only public addresses on ports >= 1024 (address-policy.ts);
-//   - TCP only: an `open` over uTP fails with UNSUPPORTED_TRANSPORT;
-//   - a malformed frame closes the whole session;
-//   - bytes held for a peer and not yet written to it are bounded (4 MiB):
-//     a peer that does not read is closed (`close` WRITE_OVERFLOW), the
-//     other connections go on;
-//   - a connection with no traffic either way for the idle timeout (90 s)
-//     is closed (`close` IDLE), and so is a WebSocket on which the client
-//     sent nothing for that long (the client pings every 30 s when quiet);
-//   - the host ends the session at its maximum length (`shutdown`).
-// Timers are driven by the host calling `sweep()` (once a second in the
-// Durable Object), against an injectable clock, so tests need no real time.
-// Nothing is stored; logs carry no client IP, peer address or info-hash.
-
 import {
 	AnnounceStatus,
 	CloseReason,
@@ -42,10 +18,8 @@ import { checkAddress } from "./address-policy";
 
 export const HANDSHAKE_LENGTH = 68;
 const PROTOCOL_PREFIX = Uint8Array.of(19, ...new TextEncoder().encode("BitTorrent protocol"));
-/** How long a closed socket may take to give its slot back. */
 const CLOSE_WAIT_MS = 1_000;
 
-/** The subset of a Workers `Socket` the session needs. */
 export interface SocketLike {
 	readonly opened: Promise<unknown>;
 	readonly closed: Promise<unknown>;
@@ -57,9 +31,7 @@ export interface SocketLike {
 export type Connector = (address: PeerAddress) => SocketLike;
 
 export interface SessionIo {
-	/** Send one binary WebSocket message. */
 	send(message: Uint8Array): void;
-	/** Close the WebSocket. */
 	close(code: number, reason: string): void;
 }
 
@@ -67,20 +39,14 @@ export type LogFields = Record<string, string | number | boolean>;
 
 export interface SessionOptions {
 	connect: Connector;
-	/** Skip the private-address check (wrangler dev tests only; ports < 1024 stay forbidden). */
 	allowPrivate?: boolean;
 	connectTimeoutMs?: number;
 	handshakeTimeoutMs?: number;
 	maxConnections?: number;
-	/** Close a connection, or the WebSocket, after this long without traffic (default 90 s). */
 	idleTimeoutMs?: number;
-	/** A connect that timed out keeps its slot until this long after it started (default 20 s, OQ-03). */
 	failedConnectHoldMs?: number;
-	/** Bytes held for a peer and not yet written; past this the connection is closed (default 4 MiB). */
 	maxPendingWriteBytes?: number;
-	/** Clock for the idle checks (default Date.now). */
 	now?: () => number;
-	/** Structured log sink. Never receives addresses, info-hashes or client IPs. */
 	log?: (event: string, fields: LogFields) => void;
 }
 
@@ -90,18 +56,14 @@ interface Conn {
 	id: number;
 	state: State;
 	socket?: SocketLike;
-	/** The TCP connect completed. */
 	connected?: boolean;
 	reader?: ReadableStreamDefaultReader<Uint8Array>;
 	writer?: WritableStreamDefaultWriter<Uint8Array>;
 	writes: Promise<void>;
-	/** Bytes queued for the peer and not yet written (the TCP socket took them). */
 	pending: number;
-	/** Last byte relayed either way (or the `opened`), for the idle timeout. */
 	lastActivity: number;
 }
 
-/** A read of `state` that TypeScript won't narrow away across awaits. */
 function isClosed(c: Conn): boolean {
 	return c.state === "closed";
 }
@@ -121,10 +83,8 @@ export class TunnelSession {
 	private readonly io: SessionIo;
 	private readonly opts: Required<Omit<SessionOptions, "log">> & Pick<SessionOptions, "log">;
 	private lastMessageIn: number;
-	/** Why the session ended, once it has. */
 	endReason: string | null = null;
 	private readonly conns = new Map<number, Conn>();
-	/** Sockets not yet closed, including connections already ended on the wire. */
 	private slots = 0;
 	private ended = false;
 	private readonly started: number;
@@ -162,7 +122,6 @@ export class TunnelSession {
 		return this.ended;
 	}
 
-	/** The WebSocket close reason for `reason`, with this session's counters. */
 	closeReason(reason: string): string {
 		return formatSessionEnd({
 			reason,
@@ -170,11 +129,6 @@ export class TunnelSession {
 		});
 	}
 
-	/**
-	 * Idle checks, called periodically by the host: connections with no
-	 * traffic either way, and a WebSocket the client has not used, for the
-	 * idle timeout.
-	 */
 	sweep(): void {
 		if (this.ended) return;
 		const now = this.opts.now();
@@ -190,10 +144,6 @@ export class TunnelSession {
 		}
 	}
 
-	/**
-	 * End the session from the gateway side: a `close` with `connReason` for
-	 * every connection, then the WebSocket close with the counters.
-	 */
 	shutdown(reason: string, code: number = SessionCloseCode.SHUTDOWN, connReason: number = CloseReason.SESSION_ENDING): void {
 		if (this.ended) return;
 		const frames: Frame[] = [...this.conns.values()].map((c) => ({ type: "close", conn: c.id, reason: connReason }));
@@ -205,18 +155,15 @@ export class TunnelSession {
 		this.onClose();
 	}
 
-	/** Connections currently holding a slot (opening, open, or closing). */
 	get activeSlots(): number {
 		return this.slots;
 	}
 
-	/** A WebSocket message from the client. */
 	onMessage(data: ArrayBuffer | ArrayBufferView | string): void {
 		if (this.ended) return;
 		this.stats.messagesIn++;
 		this.lastMessageIn = this.opts.now();
 		if (typeof data === "string") return this.abort(SessionCloseCode.UNSUPPORTED_DATA, "unsupported_data");
-		// (instanceof ArrayBuffer is unreliable across realms: test for views instead.)
 		const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
 		const decoded = decodeMessage(bytes);
 		if (!decoded.ok) {
@@ -229,7 +176,6 @@ export class TunnelSession {
 		}
 	}
 
-	/** The WebSocket closed (either side) or errored: drop every connection. */
 	onClose(): void {
 		if (this.ended) return;
 		this.ended = true;
@@ -244,9 +190,8 @@ export class TunnelSession {
 				return this.open(frame);
 			case "data": {
 				const c = this.conns.get(frame.conn);
-				if (!c) return; // may race with our close
+				if (!c) return;
 				if (c.state !== "open") {
-					// Handshake gate: nothing goes to the peer before `opened`.
 					this.end(c, CloseReason.PROTOCOL_ERROR, true);
 					return;
 				}
@@ -261,13 +206,11 @@ export class TunnelSession {
 			case "ping":
 				return;
 			case "announce":
-				// No inbound peers on Workers (no listening socket): the VPS gateway does this.
 				this.log("tunnel.announce", { status: "unsupported" });
 				return this.emit([{ type: "announced", conn: 0, infoHash: frame.infoHash.slice(), status: AnnounceStatus.UNSUPPORTED }]);
 			case "withdraw":
 				return this.emit([{ type: "announced", conn: 0, infoHash: frame.infoHash.slice(), status: AnnounceStatus.STOPPED }]);
 			default:
-				// opened / failed / accept / announced only flow gateway → client.
 				this.log("tunnel.protocol_error", { code: `unexpected_${frame.type}` });
 				return this.abort(SessionCloseCode.PROTOCOL_ERROR, "protocol_error");
 		}
@@ -278,7 +221,6 @@ export class TunnelSession {
 		if (this.conns.has(frame.conn)) return this.fail(frame.conn, FailReason.CONN_IN_USE);
 		if (this.slots >= this.opts.maxConnections) return this.fail(frame.conn, FailReason.TOO_MANY_CONNECTIONS);
 		if (checkAddress(frame.address, this.opts.allowPrivate) !== "ok") return this.fail(frame.conn, FailReason.FORBIDDEN_ADDRESS);
-		// Workers have outbound TCP only: no UDP, so no uTP (docs/tunnel-protocol.md › Peer fields).
 		if ((frame.transport ?? Transport.TCP) !== Transport.TCP) return this.fail(frame.conn, FailReason.UNSUPPORTED_TRANSPORT);
 
 		const c: Conn = { id: frame.conn, state: "opening", writes: Promise.resolve(), pending: 0, lastActivity: this.opts.now() };
@@ -287,12 +229,11 @@ export class TunnelSession {
 		const started = Date.now();
 		void this.connect(c, frame).then(
 			(rest) => {
-				if (c.state === "closed") return; // the client gave up meanwhile
+				if (c.state === "closed") return;
 				c.state = "open";
 				c.lastActivity = this.opts.now();
 				this.stats.opened++;
 				this.log("tunnel.opened", { ms: Date.now() - started });
-				// The remote's peer-wire bytes that came with its handshake ride along.
 				const frames: Frame[] = [{ type: "opened", conn: c.id, reserved: rest.reserved, peerId: rest.peerId }];
 				if (rest.extra.length > 0) {
 					frames.push({ type: "data", conn: c.id, payload: rest.extra });
@@ -306,8 +247,6 @@ export class TunnelSession {
 				if (c.state === "closed") return;
 				c.state = "closed";
 				this.conns.delete(c.id);
-				// A connect still pending on the platform keeps blocking new
-				// ones for ~20 s (OQ-03): keep its slot taken that long.
 				const hold = reason === FailReason.TIMEOUT && !c.connected ? started + this.opts.failedConnectHoldMs - Date.now() : 0;
 				this.release(c, hold);
 				this.fail(c.id, reason, Date.now() - started);
@@ -315,7 +254,6 @@ export class TunnelSession {
 		);
 	}
 
-	/** Connect, write our handshake, and wait for a valid one from the remote. */
 	private async connect(c: Conn, frame: OpenFrame): Promise<{ reserved: Uint8Array; peerId: Uint8Array; extra: Uint8Array }> {
 		let socket: SocketLike;
 		try {
@@ -354,7 +292,6 @@ export class TunnelSession {
 			);
 			if (done || !value) throw new OpenFailure(FailReason.REMOTE_CLOSED);
 			buf = concat(buf, value);
-			// Fail fast on anything that isn't a BitTorrent handshake (HTTP, SSH, ...).
 			const prefix = Math.min(buf.length, PROTOCOL_PREFIX.length);
 			for (let i = 0; i < prefix; i++) if (buf[i] !== PROTOCOL_PREFIX[i]) throw new OpenFailure(FailReason.NOT_BITTORRENT);
 			if (isClosed(c)) throw new OpenFailure(FailReason.INTERNAL_ERROR);
@@ -363,7 +300,6 @@ export class TunnelSession {
 		return { reserved: buf.slice(20, 28), peerId: buf.slice(48, 68), extra: buf.slice(HANDSHAKE_LENGTH) };
 	}
 
-	/** Remote → client, one message per chunk read. */
 	private async pump(c: Conn): Promise<void> {
 		const reader = c.reader!;
 		try {
@@ -382,11 +318,6 @@ export class TunnelSession {
 		}
 	}
 
-	/**
-	 * Client → remote, writes kept in order. What the peer has not taken yet
-	 * is bounded: a peer that does not read is closed (WRITE_OVERFLOW)
-	 * instead of growing the gateway's memory.
-	 */
 	private write(c: Conn, payload: Uint8Array): void {
 		if (c.pending + payload.length > this.opts.maxPendingWriteBytes) {
 			this.stats.overflowClosed++;
@@ -417,7 +348,6 @@ export class TunnelSession {
 		this.release(c);
 	}
 
-	/** Close the socket; give the slot back once it has closed (and no sooner than `holdMs`). */
 	private release(c: Conn, holdMs = 0): void {
 		const socket = c.socket;
 		if (!socket) {
@@ -470,7 +400,6 @@ export class TunnelSession {
 	}
 }
 
-/** The 68-byte handshake the gateway writes on the client's behalf. */
 export function handshake(frame: Pick<OpenFrame, "reserved" | "infoHash" | "peerId">): Uint8Array {
 	const out = new Uint8Array(HANDSHAKE_LENGTH);
 	out.set(PROTOCOL_PREFIX, 0);

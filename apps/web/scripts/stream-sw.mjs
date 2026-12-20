@@ -1,9 +1,3 @@
-// Astro integration for the streaming service worker (src/lib/stream/sw.ts).
-// A service worker's scope can't be wider than its script's folder, so it
-// must be served from the site root, not from _astro/: it is bundled on its
-// own (one classic script, no imports) to <base>stream-sw.js, written into
-// the build output and, in dev, served by a middleware.
-
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { rolldown } from "rolldown";
@@ -11,7 +5,6 @@ import { rolldown } from "rolldown";
 export const STREAM_SW = "stream-sw.js";
 const ENTRY = fileURLToPath(new URL("../src/lib/stream/sw.ts", import.meta.url));
 
-/** The worker as one minified classic script. */
 export async function bundleStreamWorker() {
 	const bundle = await rolldown({ input: ENTRY, platform: "browser", logLevel: "warn" });
 	try {
@@ -22,7 +15,6 @@ export async function bundleStreamWorker() {
 	}
 }
 
-/** @returns {import("astro").AstroIntegration} */
 export function streamWorker() {
 	let base = "/";
 	return {

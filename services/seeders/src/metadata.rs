@@ -1,10 +1,3 @@
-//! Fetching a torrent's info dict from peers with the ut_metadata extension
-//! (BEP 9). A result is only accepted if it hashes to the info-hash (SHA-1
-//! for v1 and hybrid torrents, SHA-256 truncated to 20 bytes for v2-only
-//! ones), so a lying peer can't poison the cache (and the browser checks
-//! again). The size a peer announces is checked before anything is
-//! allocated, and allocations can be drawn from a shared memory budget.
-
 use crate::bencode::{self, Value};
 use crate::peerwire::{self, ExtensionHandshake, Message, PeerConn, WireError};
 use bytes::Bytes;
@@ -18,9 +11,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 const BLOCK: usize = 16 * 1024;
-/// Largest info dict accepted from a peer.
 pub const MAX_METADATA_SIZE: usize = 8 * 1024 * 1024;
-/// Unit of the memory budget's permits.
 pub const MEMORY_UNIT: usize = 1024;
 
 #[derive(Debug, Error, Clone)]
@@ -49,25 +40,18 @@ pub enum MetadataError {
     Wire(#[from] WireError),
 }
 
-/// Whether `bytes` is the info dict of `info_hash`: its SHA-1 (v1, hybrid)
-/// or its SHA-256 truncated to 20 bytes (v2-only, as in the handshake).
 pub fn matches_info_hash(bytes: &[u8], info_hash: &[u8; 20]) -> bool {
     Sha1::digest(bytes).as_slice() == info_hash || Sha256::digest(bytes)[..20] == info_hash[..]
 }
 
-/// A verified info dict, as served by `/metadata`.
 #[derive(Debug)]
 pub struct InfoDict {
     pub bytes: Bytes,
-    /// v1 piece hashes (0 for a v2-only torrent; tests).
     #[cfg(test)]
     pub num_pieces: u32,
 }
 
 impl InfoDict {
-    /// `bytes` must already be verified against the info-hash; this only
-    /// checks it's a dict with a sane `pieces` string (v1, hybrid) or a
-    /// `file tree` with `meta version` 2 (v2-only).
     pub fn parse(bytes: Vec<u8>) -> Result<Self, MetadataError> {
         let value = bencode::parse(&bytes).map_err(|_| MetadataError::InvalidInfo)?;
         let piece_length = value
@@ -103,9 +87,6 @@ impl InfoDict {
     }
 }
 
-/// Fetch the metadata from one peer; it must be complete before `deadline`.
-/// With `memory`, the buffer is only allocated once its size (in
-/// [`MEMORY_UNIT`]s) is granted from that budget, and given back after.
 pub async fn fetch_from_peer(
     addr: SocketAddr,
     info_hash: [u8; 20],
@@ -191,7 +172,6 @@ pub async fn fetch_from_peer(
                 }
             }
             Some(2) => return Err(MetadataError::Rejected),
-            // A request from the peer (msg_type 0): we have nothing to give.
             _ => {}
         }
     }
@@ -202,9 +182,6 @@ pub async fn fetch_from_peer(
     Ok(data)
 }
 
-/// Try `candidates` in order, `parallel` at a time; the first verified
-/// result wins and the other attempts are cancelled. (The service in
-/// `info.rs` does this with single-flight and shared limits.)
 #[cfg_attr(not(test), allow(dead_code))]
 pub async fn fetch_from_any(
     candidates: Vec<SocketAddr>,
@@ -352,7 +329,6 @@ mod tests {
         assert!(InfoDict::parse(b"d12:piece lengthi16384e6:pieces3:abce".to_vec()).is_err());
         let v2 = testpeer::fake_v2_info_dict();
         assert_eq!(InfoDict::parse(v2).unwrap().num_pieces, 0);
-        // No file tree, or not version 2: rejected.
         assert!(InfoDict::parse(b"d12:meta versioni2e12:piece lengthi16384ee".to_vec()).is_err());
         assert!(InfoDict::parse(
             b"d9:file treede12:meta versioni1e12:piece lengthi16384ee".to_vec()
@@ -388,10 +364,9 @@ mod tests {
 
     #[tokio::test]
     async fn waits_for_its_share_of_the_memory_budget() {
-        let info = testpeer::fake_info_dict(1000); // ~20 KiB
+        let info = testpeer::fake_info_dict(1000);
         let ih: [u8; 20] = Sha1::digest(&info).into();
         let addr = testpeer::spawn(FakePeer::seed_with_metadata(ih, info.clone())).await;
-        // 8 KiB of budget: never enough, the fetch gives up at the deadline.
         let small = Arc::new(Semaphore::new(8));
         let soon = Instant::now() + Duration::from_millis(300);
         let err = fetch_from_peer(
@@ -415,7 +390,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(got, info);
-        // Given back after.
         assert_eq!(enough.available_permits(), 64);
     }
 }

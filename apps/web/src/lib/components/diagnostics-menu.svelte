@@ -42,7 +42,6 @@
 	}
 
 	const total = (counts: Record<string, number>) => Object.values(counts).reduce((a, b) => a + b, 0);
-	/** "error ×5, timeout ×1": cause names and close codes only. */
 	const causes = (counts: Record<string, number>) =>
 		Object.entries(counts)
 			.sort((a, b) => b[1] - a[1])
@@ -82,9 +81,6 @@
 		}
 	}
 
-	// "Delete diagnostics" is a ConfirmDelete in menu form (docs/design.md §4.2,
-	// §4.3): the item stays open on select and turns into a destructive
-	// confirm item for CONFIRM_MS; same timings and guard (confirm-delete-state.ts).
 	let deletePhase = $state<ConfirmPhase>("idle");
 	let deleteItem: HTMLElement | null = $state(null);
 	let confirmItem: HTMLElement | null = $state(null);
@@ -92,7 +88,6 @@
 	const deletion = new ConfirmState((next, previous) => {
 		const hadFocus = confirmItem !== null && confirmItem === document.activeElement;
 		deletePhase = next;
-		// Disarmed while the confirm item had focus: back to the first item.
 		if (previous === "confirm" && next === "idle" && hadFocus) void tick().then(() => deleteItem?.focus());
 	});
 	const nothingToDelete = $derived(!visits);
@@ -122,7 +117,6 @@
 		(visits ? deleteItem : exportItem)?.focus();
 	}
 
-	/** A held key's repeat never reaches the confirm item. */
 	function holdRepeat(event: KeyboardEvent) {
 		if (event.repeat) event.preventDefault();
 	}
@@ -209,7 +203,6 @@
 				</span>
 			{/if}
 			{#if casting && casting.started > 0}
-				<!-- Counts only: no device names, no files (U4-05). -->
 				<span class="mt-1 font-medium">Casting (all recorded)</span>
 				<span class="grid grid-cols-[1fr_auto] gap-x-3 tabular-nums" data-testid="cast-metrics">
 					<span>Casts started</span>

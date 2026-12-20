@@ -1,13 +1,3 @@
-// Spike service worker (U4-01, docs/decisions/cast.md). Throw-away, not shipped.
-//
-// /spike-stream/<key>/<name>, GET/HEAD, one byte range: the bytes come from
-// the page that asked (else any page of the origin) through a MessageChannel
-// (common.js serveToWorker), 256 KiB per read, nothing read ahead of what
-// the browser takes. The same shape as apps/web/src/lib/stream/sw.ts, so a
-// <video> over it behaves like the site's native player: on the sender
-// (A: is such a URL castable?) and on the receiver (B: the bytes arrive
-// over a WebRTC data channel).
-
 const PREFIX = "/spike-stream/";
 const PIECE = 256 * 1024;
 const OPEN_TIMEOUT_MS = 5000;
@@ -53,7 +43,6 @@ function close(link) {
 	try {
 		link.port.postMessage({ t: "close" });
 	} catch {
-		// The page is gone.
 	}
 	link.port.close();
 }

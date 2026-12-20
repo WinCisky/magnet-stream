@@ -1,12 +1,3 @@
-// Encoder and decoder of tunnel frames:
-//
-//   [type u8][conn u16][length u32][payload: length bytes]   (big-endian)
-//
-// One binary WebSocket message carries one or more whole frames. The
-// decoder is explicit binary parsing only: every length is checked against
-// the bytes present and the configured limits, nothing is evaluated, and
-// malformed input yields a typed error value instead of an exception.
-
 import type { PeerAddress } from "./address.ts";
 import {
 	CLIENT_CONN_MAX,
@@ -27,56 +18,41 @@ import {
 	Transport,
 } from "./constants.ts";
 
-/** Client → gateway: connect to `address` and handshake for `infoHash`. */
 export interface OpenFrame {
 	type: "open";
 	conn: number;
 	infoHash: Uint8Array;
-	/** Reserved bytes the gateway puts in the handshake it writes. */
 	reserved: Uint8Array;
-	/** Peer id the gateway puts in the handshake it writes. */
 	peerId: Uint8Array;
 	address: PeerAddress;
-	/**
-	 * Transport to dial with (see Transport). Absent means TCP, which is how
-	 * it is decoded too: a TCP frame has no transport byte on the wire.
-	 */
 	transport?: number;
 }
 
-/** Gateway → client: the remote completed a valid handshake for the same info-hash. */
 export interface OpenedFrame {
 	type: "opened";
 	conn: number;
-	/** The remote's reserved bytes (extension bits). */
 	reserved: Uint8Array;
-	/** The remote's peer id. */
 	peerId: Uint8Array;
 }
 
-/** Gateway → client: the `open` did not succeed (see FailReason). */
 export interface FailedFrame {
 	type: "failed";
 	conn: number;
 	reason: number;
 }
 
-/** Both ways: peer-wire bytes after the handshakes. */
 export interface DataFrame {
 	type: "data";
 	conn: number;
-	/** A view into the decoded message: copy it to keep it. */
 	payload: Uint8Array;
 }
 
-/** Both ways: the connection is over (see CloseReason). */
 export interface CloseFrame {
 	type: "close";
 	conn: number;
 	reason: number;
 }
 
-/** Gateway → client (VPS only): an inbound peer handshook for `infoHash`. */
 export interface AcceptFrame {
 	type: "accept";
 	conn: number;
@@ -84,34 +60,24 @@ export interface AcceptFrame {
 	reserved: Uint8Array;
 	peerId: Uint8Array;
 	address: PeerAddress;
-	/** Transport the peer connected over (see Transport); absent means TCP. */
 	transport?: number;
 }
 
-/** Both ways, `conn` 0: keeps the session alive; opaque payload of 0..8 bytes. */
 export interface PingFrame {
 	type: "ping";
 	conn: 0;
 	payload: Uint8Array;
 }
 
-/**
- * Client → gateway, `conn` 0 (VPS gateway): join the swarm of `infoHash`:
- * announce the gateway's port to trackers and the DHT and hand inbound
- * peers for it to this WebSocket as `accept`. The gateway answers inbound
- * handshakes with `reserved` and `peerId`.
- */
 export interface AnnounceFrame {
 	type: "announce";
 	conn: 0;
 	infoHash: Uint8Array;
 	reserved: Uint8Array;
 	peerId: Uint8Array;
-	/** The magnet's trackers (`http`, `https`, `udp` URLs), at most 16 of 1..512 printable ASCII bytes. */
 	trackers: string[];
 }
 
-/** Gateway → client, `conn` 0: the state of the announce for `infoHash` (see AnnounceStatus). */
 export interface AnnouncedFrame {
 	type: "announced";
 	conn: 0;
@@ -119,7 +85,6 @@ export interface AnnouncedFrame {
 	status: number;
 }
 
-/** Client → gateway, `conn` 0: stop announcing `infoHash` and accepting peers for it. */
 export interface WithdrawFrame {
 	type: "withdraw";
 	conn: 0;
@@ -139,24 +104,16 @@ export type Frame =
 	| WithdrawFrame;
 
 export type FrameErrorCode =
-	/** The type byte is not a known frame type. */
 	| "unknown_type"
-	/** `length` is above the decoder's `maxPayload`. */
 	| "too_long"
-	/** The message ends inside a frame (header or payload). */
 	| "truncated"
-	/** The payload does not have the layout its frame type requires. */
 	| "bad_payload"
-	/** `conn` is not allowed for this frame type. */
 	| "bad_conn"
-	/** More frames than the decoder's `maxFrames` in one message/push. */
 	| "too_many_frames"
-	/** An empty message. */
 	| "empty";
 
 export class FrameError extends Error {
 	readonly code: FrameErrorCode;
-	/** Byte offset (within the message) of the offending frame. */
 	readonly offset: number;
 
 	constructor(code: FrameErrorCode, offset: number, detail?: string) {
@@ -168,20 +125,15 @@ export class FrameError extends Error {
 }
 
 export interface DecodeLimits {
-	/** Largest payload accepted (default 1 MiB). */
 	maxPayload?: number;
-	/** Most frames accepted in one message (default 1024). */
 	maxFrames?: number;
 }
 
 export type DecodeResult = { ok: true; frames: Frame[] } | { ok: false; error: FrameError; frames: Frame[] };
 
 const ADDRESS_FAMILY_LENGTH: Readonly<Record<number, number>> = { 4: 4, 6: 16 };
-const PEER_FIELDS_LENGTH = INFO_HASH_LENGTH + RESERVED_LENGTH + PEER_ID_LENGTH; // 48
+const PEER_FIELDS_LENGTH = INFO_HASH_LENGTH + RESERVED_LENGTH + PEER_ID_LENGTH;
 
-// ---------------------------------------------------------------- encoding
-
-/** Encode frames into one WebSocket message. Throws RangeError on invalid frames (a local bug). */
 export function encodeFrames(frames: readonly Frame[]): Uint8Array {
 	if (frames.length === 0) throw new RangeError("no frames to encode");
 	const payloads = frames.map(encodePayload);
@@ -271,12 +223,10 @@ function encodePayload(frame: Frame): Uint8Array {
 	}
 }
 
-/** A tracker URL as the protocol carries it: 1..512 printable ASCII bytes (0x21..0x7e), no spaces. */
 export function isTrackerUrlText(url: string): boolean {
 	return url.length >= 1 && url.length <= MAX_TRACKER_URL_LENGTH && /^[\x21-\x7e]+$/.test(url);
 }
 
-/** `info_hash[20] reserved[8] peer_id[20] count u8 (count × [len u16][url])` */
 function announcePayload(frame: AnnounceFrame): Uint8Array {
 	if (frame.trackers.length > MAX_ANNOUNCE_TRACKERS) throw new RangeError("too many trackers");
 	const urls = frame.trackers.map((t) => {
@@ -303,7 +253,6 @@ function peerFields(infoHash: Uint8Array, reserved: Uint8Array, peerId: Uint8Arr
 	if (ipLength === undefined || address.ip.length !== ipLength) throw new RangeError("bad address");
 	if (!Number.isInteger(address.port) || address.port < 1 || address.port > 65535) throw new RangeError("bad port");
 	if (!Number.isInteger(transport) || transport < 0 || transport > 255) throw new RangeError(`bad transport ${transport}`);
-	// TCP is the transport byte left out (the frame of protocol v1 before uTP).
 	const extra = transport === Transport.TCP ? 0 : 1;
 	const out = new Uint8Array(PEER_FIELDS_LENGTH + 1 + ipLength + 2 + extra);
 	out.set(fixed(infoHash, INFO_HASH_LENGTH, "infoHash"), 0);
@@ -321,9 +270,6 @@ function fixed(bytes: Uint8Array, length: number, what: string): Uint8Array {
 	return bytes;
 }
 
-// ---------------------------------------------------------------- decoding
-
-/** Which `conn` values each frame type may carry. */
 export function connAllowed(type: number, conn: number): boolean {
 	switch (type) {
 		case FrameType.PING:
@@ -340,11 +286,6 @@ export function connAllowed(type: number, conn: number): boolean {
 	}
 }
 
-/**
- * Decode one WebSocket message: it must hold whole frames only. On error,
- * `frames` holds the frames decoded before the bad one (callers normally
- * drop the session anyway).
- */
 export function decodeMessage(message: Uint8Array, limits: DecodeLimits = {}): DecodeResult {
 	if (message.length === 0) return { ok: false, error: new FrameError("empty", 0), frames: [] };
 	const { frames, consumed, error } = decodeFrom(message, 0, limits);
@@ -355,11 +296,6 @@ export function decodeMessage(message: Uint8Array, limits: DecodeLimits = {}): D
 	return { ok: true, frames };
 }
 
-/**
- * Incremental decoder for a byte stream (frames may be split across
- * chunks). After an error it stays failed: every later push returns it.
- * Decoded `data`/`ping` payloads are copies, independent of later pushes.
- */
 export class FrameDecoder {
 	private pending: Uint8Array = new Uint8Array(0);
 	private failure: FrameError | undefined;
@@ -370,7 +306,6 @@ export class FrameDecoder {
 		this.limits = limits;
 	}
 
-	/** Bytes held back waiting for the rest of a frame. */
 	get buffered(): number {
 		return this.pending.length;
 	}
@@ -390,11 +325,6 @@ export class FrameDecoder {
 	}
 }
 
-/**
- * Decode whole frames from the start of `buf`. Stops at the first
- * incomplete frame (`consumed` tells where); `truncated` is left to the
- * caller (a message must be complete, a stream may continue).
- */
 function decodeFrom(
 	buf: Uint8Array,
 	baseOffset: number,
@@ -435,7 +365,6 @@ function decodeFrom(
 	return { frames, consumed: at };
 }
 
-/** The frame, or why its payload is invalid. */
 function decodePayload(type: number, conn: number, p: Uint8Array): Frame | string {
 	switch (type) {
 		case FrameType.OPEN:
@@ -519,12 +448,10 @@ function readPeerFields(
 		address: { family: family as 4 | 6, ip: p.subarray(ipAt, ipAt + ipLength), port },
 	};
 	if (p.length === base) return fields;
-	// One encoding per frame: TCP is the byte left out, never an explicit 0.
 	if (p[base] === Transport.TCP) return "explicit tcp transport byte";
 	return { ...fields, transport: p[base] };
 }
 
-/** Detach every byte field from the decoder's buffer. */
 function copyFrame(frame: Frame): Frame {
 	switch (frame.type) {
 		case "open":

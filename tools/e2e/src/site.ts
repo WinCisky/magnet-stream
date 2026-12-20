@@ -1,7 +1,3 @@
-// The site as deployed, for the browser e2e sessions: a production build
-// with the service URLs baked in, served the way Cloudflare Pages serves it,
-// and the Chromium to open it with.
-
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -11,7 +7,6 @@ import { closedPort, startVpsGateway, startWranglerDev, type WranglerDev } from 
 
 export const ROOT = new URL("../../../", import.meta.url).pathname;
 
-/** Playwright's own Chromium (`npx playwright-core install chromium`), if installed. */
 function bundledChromium(): string | undefined {
 	try {
 		return chromium.executablePath();
@@ -20,40 +15,24 @@ function bundledChromium(): string | undefined {
 	}
 }
 
-/** A Chromium to drive: CHROMIUM_PATH, the system's, or Playwright's. */
 export function findChromium(): string | undefined {
 	return [process.env.CHROMIUM_PATH, "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", bundledChromium()].find((p) => p && existsSync(p));
 }
 
 export type SiteGatewayKind = "cloudflare" | "vps";
 
-/**
- * The site's primary gateway for the browser sessions: PUBLIC_DEFAULT_GATEWAY
- * as the build reads it (docs/operations.md › Default data path), `cloudflare`
- * when unset.
- */
 export function siteGatewayKind(): SiteGatewayKind {
 	const kind = (process.env.PUBLIC_DEFAULT_GATEWAY ?? "").trim() || "cloudflare";
 	if (kind !== "cloudflare" && kind !== "vps") throw new Error(`PUBLIC_DEFAULT_GATEWAY must be cloudflare or vps, not ${kind}`);
 	return kind;
 }
 
-/** The gateway a built site opens its tunnels to (same interface as wrangler dev). */
 export interface SiteGateway extends WranglerDev {
 	kind: SiteGatewayKind;
-	/** The Cloudflare gateway the site knows; with `vps` a closed port nobody may open a WebSocket to. */
 	cloudflareUrl: string;
-	/** The site's gateway variables (PUBLIC_DEFAULT_GATEWAY, PUBLIC_WORKER_URL, PUBLIC_VPS_GATEWAY_URL). */
 	env: Record<string, string>;
 }
 
-/**
- * Start the primary gateway siteGatewayKind() names, accepting tunnels from
- * `pageOrigin` and reaching the loopback fake peers: wrangler dev, or the VPS
- * service (services/seeders, its `/v1/tunnel`). With `vps` the site still
- * gets a Cloudflare URL (the fallback), on a closed port, so a WebSocket the
- * page opens there shows up (`cloudflareSockets`).
- */
 export async function startSiteGateway(pageOrigin: string): Promise<SiteGateway> {
 	const kind = siteGatewayKind();
 	const vars = { ALLOW_PRIVATE_PEERS: "1", ALLOWED_ORIGINS: pageOrigin };
@@ -66,7 +45,6 @@ export async function startSiteGateway(pageOrigin: string): Promise<SiteGateway>
 	return { ...vps, kind, cloudflareUrl, env: { PUBLIC_DEFAULT_GATEWAY: "vps", PUBLIC_WORKER_URL: cloudflareUrl, PUBLIC_VPS_GATEWAY_URL: vps.url } };
 }
 
-/** WebSocket URLs (of those the page opened) that went to the Cloudflare gateway although the VPS is primary. */
 export function cloudflareSockets(gateway: SiteGateway, urls: readonly string[]): string[] {
 	if (gateway.kind !== "vps") return [];
 	const cf = new URL(gateway.cloudflareUrl);
@@ -76,12 +54,6 @@ export function cloudflareSockets(gateway: SiteGateway, urls: readonly string[])
 	});
 }
 
-/**
- * Build the site as it is deployed (Cloudflare Pages layout, the service
- * URLs baked in) into a temporary directory, so a dev server someone is
- * running in apps/web neither answers for this test nor gets in its way.
- * `extraEnv`: more public build variables (e.g. the escalation's thresholds).
- */
 export function buildSite(seeders: string, gateway: Pick<SiteGateway, "env">, outDir: string, extraEnv: Record<string, string> = {}): void {
 	const r = spawnSync("npm", ["run", "build", "-w", "apps/web", "--", "--outDir", outDir], {
 		cwd: ROOT,
@@ -103,7 +75,6 @@ const TYPES: Record<string, string> = {
 	".map": "application/json",
 };
 
-/** A static server for the build, sending the headers of its `_headers` `/*` rule (as Pages does). */
 export function serveSite(dir: string, port: number): Promise<Server> {
 	const headers: Record<string, string> = {};
 	const rules = readFileSync(join(dir, "_headers"), "utf8").split("\n");

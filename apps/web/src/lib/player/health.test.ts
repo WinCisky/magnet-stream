@@ -20,7 +20,6 @@ import {
 
 const BITRATE = 400_000;
 
-/** Feeds `rate` every `stepMs` for `forMs`, starting from `from` (or nothing); returns the last result and the clock. */
 function run(
 	rate: number | ((t: number) => number),
 	forMs: number,
@@ -194,7 +193,6 @@ describe("streamHealth: colour from the ratio", () => {
 	});
 
 	it("the playback speed scales the need", () => {
-		// 1.6× the bitrate: green at 1×, under the need at 2× (0.8: red), even at 1.6×.
 		const at1 = run(1.6 * BITRATE, 30_000).health;
 		expect(at1.needed).toBe(BITRATE);
 		expect(at1.level).toBe(1);
@@ -204,7 +202,6 @@ describe("streamHealth: colour from the ratio", () => {
 		expect(at2.level).toBeLessThan(0.05);
 		const at16 = run(1.6 * BITRATE, 30_000, { playbackRate: 1.6 }).health;
 		expect(at16.ratio).toBeCloseTo(1, 2);
-		// A bad speed counts as 1×.
 		expect(run(1.6 * BITRATE, 1_000, { playbackRate: Number.NaN }).health.needed).toBe(BITRATE);
 		expect(run(1.6 * BITRATE, 1_000, { playbackRate: 0 }).health.needed).toBe(BITRATE);
 	});
@@ -213,7 +210,6 @@ describe("streamHealth: colour from the ratio", () => {
 		const fast = run(1.6 * BITRATE, 30_000);
 		const h = streamHealth({ rate: 1.6 * BITRATE, bitrate: BITRATE, playbackRate: 3, phase: "recovering", previous: fast.health, now: fast.now });
 		expect(h.state).toBe("rate");
-		// The text at once; the colour within the hysteresis band of 1.6 / 3.
 		expect(h.ratio!).toBeCloseTo(1.6 / 3, 6);
 		expect(h.held!).toBeLessThanOrEqual((1.6 / 3) * (1 + HYSTERESIS) + 1e-9);
 		expect(h.level).toBe(0);
@@ -224,7 +220,6 @@ describe("streamHealth: smoothing (EMA over time)", () => {
 	it("follows a step with the time constant, whatever the call rate", () => {
 		for (const stepMs of [100, 200, 1_000]) {
 			const before = run(BITRATE, 60_000, { stepMs });
-			// A step to 2× the bitrate: after one time constant, 1 - 1/e of the way.
 			const after = run(2 * BITRATE, RATE_TAU_MS, { stepMs, from: { health: before.health, now: before.now } });
 			const expected = BITRATE + BITRATE * (1 - Math.exp(-(RATE_TAU_MS + stepMs) / RATE_TAU_MS));
 			expect(after.health.rate! / expected).toBeCloseTo(1, 2);
@@ -234,7 +229,6 @@ describe("streamHealth: smoothing (EMA over time)", () => {
 	it("is a time-weighted average: a long gap weighs more than a short one", () => {
 		let h = run(BITRATE, 60_000).health;
 		const now = 60_000;
-		// One sample of 0 after 200 ms, then one of 0 after 5 s: the second pulls much harder.
 		const short = streamHealth({ rate: 0, bitrate: BITRATE, playbackRate: 1, phase: "recovering", previous: h, now: now + 200 });
 		h = run(BITRATE, 60_000).health;
 		const long = streamHealth({ rate: 0, bitrate: BITRATE, playbackRate: 1, phase: "recovering", previous: h, now: now + 5_000 });
@@ -248,7 +242,6 @@ describe("streamHealth: smoothing (EMA over time)", () => {
 	});
 
 	it("smooths out bursts", () => {
-		// 4× the bitrate one second, nothing the next: on average 2×, always green.
 		const { seen } = run((t) => (Math.floor(t / 1_000) % 2 === 0 ? 4 * BITRATE : 0), 60_000);
 		const late = seen.slice(Math.floor(20_000 / 200));
 		for (const h of late) {
@@ -269,7 +262,6 @@ describe("streamHealth: hysteresis", () => {
 	});
 
 	it("no flicker: a rate wavering around a threshold leaves the colour alone", () => {
-		// Settle at exactly the yellow ratio, then waver ±8 % every 3 s.
 		const settled = run(BITRATE, 60_000);
 		const { seen } = run((t) => BITRATE * (Math.floor(t / 3_000) % 2 === 0 ? 1.08 : 0.92), 120_000, { from: { health: settled.health, now: settled.now } });
 		const colors = new Set(seen.map((h) => h.color));
@@ -287,7 +279,6 @@ describe("streamHealth: hysteresis", () => {
 	it("settleRatio: held while the smoothed ratio moves, settled once it is steady for SETTLE_MS", () => {
 		let m = settleRatio({ held: null, anchor: null, anchorAt: 0 }, 1, 0);
 		expect(m).toEqual({ held: 1, anchor: 1, anchorAt: 0 });
-		// Within the band and steady: held until SETTLE_MS, then settled.
 		m = settleRatio(m, 1.03, 100);
 		expect(m.held).toBe(1);
 		expect(m.anchor).toBe(1.03);
@@ -295,10 +286,8 @@ describe("streamHealth: hysteresis", () => {
 		expect(m.held).toBe(1);
 		m = settleRatio(m, 1.032, 100 + SETTLE_MS);
 		expect(m.held).toBe(1.032);
-		// Moving (more than STEADY from the anchor): the clock restarts.
 		m = settleRatio(m, 1.045, 100 + SETTLE_MS + 100);
 		expect(m).toEqual({ held: 1.032, anchor: 1.045, anchorAt: 100 + SETTLE_MS + 100 });
-		// Out of the band: to its edge at once.
 		m = settleRatio(m, 2, 100 + SETTLE_MS + 200);
 		expect(m.held).toBeCloseTo(2 / (1 + HYSTERESIS), 10);
 	});
@@ -312,7 +301,6 @@ describe("streamHealth: hysteresis", () => {
 	});
 
 	describe("a ramp ends on its true colour and text", () => {
-		/** Flat at `from` × the bitrate for 30 s, a 20 s ramp to `to`, then flat for 30 s. */
 		const ramp = (from: number, to: number) =>
 			run((t) => BITRATE * (t < 30_000 ? from : t < 50_000 ? from + ((to - from) * (t - 30_000)) / 20_000 : to), 80_000).health;
 
@@ -344,11 +332,8 @@ describe("streamHealth: hysteresis", () => {
 		for (const halfMs of [200, 500, 1_000, 2_000, 3_000, 5_000]) {
 			const { seen } = run((t) => BITRATE * (Math.floor(t / halfMs) % 2 === 0 ? 1.04 : 0.96), 120_000, { from: { health: settled.health, now: settled.now } });
 			const levels = seen.map((h) => h.level);
-			// Slow swings keep the smoothed ratio moving: the colour doesn't change at all.
 			if (halfMs >= 2_000) expect(new Set(seen.map((h) => h.color)).size, `half-period ${halfMs} ms`).toBe(1);
-			// Fast ones barely move the average: at most a settle every few seconds, by a hair.
 			expect(Math.max(...levels) - Math.min(...levels), `half-period ${halfMs} ms`).toBeLessThanOrEqual(0.02);
-			// The text follows the smoothed ratio (within the ±4 %).
 			for (const h of seen) expect(Math.abs(h.ratio! - 1)).toBeLessThanOrEqual(0.04 + 1e-9);
 		}
 	});
@@ -362,7 +347,6 @@ describe("streamHealth: hysteresis", () => {
 		expect(fast.health.ratio!).toBeCloseTo(ratio, 10);
 		expect(fast.health.held!).toBeGreaterThanOrEqual(ratio / (1 + HYSTERESIS) - 1e-9);
 		expect(fast.health.held!).toBeLessThanOrEqual(ratio * (1 + HYSTERESIS) + 1e-9);
-		// Back down: red again.
 		const again = run(0.4 * BITRATE, 60_000, { from: { health: fast.health, now: fast.now } });
 		expect(again.health.level).toBe(0);
 	});

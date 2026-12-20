@@ -114,7 +114,7 @@ describe("decoder errors", () => {
 		expect(code(Uint8Array.of(0x04, 0, 1, 0, 0, 0, 200, ...new Uint8Array(200)), { maxPayload: 100 })).toBe("too_long");
 		expect(code(Uint8Array.of(0x04, 0, 1, 0, 0, 0, 5, 1, 2))).toBe("truncated");
 		const open = encodeFrame(samples[0]);
-		open[HEADER_LENGTH + 48] = 7; // address family
+		open[HEADER_LENGTH + 48] = 7;
 		expect(code(open)).toBe("bad_payload");
 	});
 

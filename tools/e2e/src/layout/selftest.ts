@@ -1,15 +1,3 @@
-// The layout e2e's own check, run before the states (U5-05): a synthetic
-// page at 375×667 (touch) with one known problem per rule and a negative
-// control for each, measured by metrics.ts in the browser and checked by
-// checks.ts. If a rule doesn't fire, or fires on its control, the measuring
-// is broken and no state's pass means anything: the run fails.
-//
-// It covers what the unit tests of checks.ts (synthetic metrics) can't:
-// hit areas through ::after, text and covers that take no pointer
-// (`pointer-events: none`, as the player's pills and overlays), hit areas
-// that paint nothing, an ellipsis allowed by `data-cut`, a target in a
-// scroll box, and every scroll position put back.
-
 import type { Browser } from "playwright-core";
 import { checkLayout } from "./checks.ts";
 import { collectMetrics } from "./metrics.ts";
@@ -48,7 +36,6 @@ const PAGE = `<!doctype html><meta name=viewport content="width=device-width,ini
 	<div style="height:800px"></div>
 </body>`;
 
-/** What must be reported (rule, and a piece of its detail), and what must not (a piece of a detail). */
 const MUST: [string, string][] = [
 	["overflow", "500 px wide"],
 	["offscreen", "box 0,"],
@@ -60,10 +47,8 @@ const MUST: [string, string][] = [
 	["text-clipped", "clipped long text here"],
 	["text-cut", "cut long text here"],
 ];
-// Each control by the start of its own report (`button "name" box`), not by a mention in another's ("lands on button …").
 const MUST_NOT = ['button "hit-44" box', 'button "native-off-32" box', 'button "on-top" box', 'button "in-scroll-box" box', "under a clear wrapper", "in a hit area only", "allowed cut device name", '"tag-with-hit-area" box'];
 
-/** Throws, naming what went wrong, unless every rule fires on its case and none on its control. */
 export async function selfTest(browser: Browser): Promise<void> {
 	const context = await browser.newContext({ viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });
 	try {

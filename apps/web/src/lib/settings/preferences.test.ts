@@ -1,15 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
 	PREFERENCES,
-	SHARE_KEY,
 	onPreferenceChange,
 	onShareChange,
 	parsePreference,
-	parseShare,
 	readPreference,
 	readShare,
 	writePreference,
-	writeShare,
 	type Preference,
 } from "./preferences";
 
@@ -89,24 +86,24 @@ describe("preferences", () => {
 
 describe("share with peers (former toggle's names)", () => {
 	it("is off by default, and a value stored by the old toggle is honoured", () => {
-		expect(parseShare(null)).toBe(false);
+		expect(parsePreference("shareWithPeers", null)).toBe(false);
 		expect(readShare(memory())).toBe(false);
-		expect(readShare(memory({ [SHARE_KEY]: "on" }))).toBe(true);
-		expect(readShare(memory({ [SHARE_KEY]: "off" }))).toBe(false);
+		expect(readShare(memory({ [PREFERENCES.shareWithPeers.key]: "on" }))).toBe(true);
+		expect(readShare(memory({ [PREFERENCES.shareWithPeers.key]: "off" }))).toBe(false);
 		expect(readShare(broken)).toBe(false);
-		expect(() => writeShare(true, broken)).not.toThrow();
+		expect(() => writePreference("shareWithPeers", true, broken)).not.toThrow();
 	});
 
 	it("is kept and announced through the old names", () => {
 		const store = memory();
 		const seen: boolean[] = [];
 		const off = onShareChange((on) => seen.push(on));
-		writeShare(true, store);
-		expect(store.data.get(SHARE_KEY)).toBe("on");
+		writePreference("shareWithPeers", true, store);
+		expect(store.data.get(PREFERENCES.shareWithPeers.key)).toBe("on");
 		expect(readPreference("shareWithPeers", store)).toBe(true);
 		writePreference("shareWithPeers", false, store);
 		off();
-		writeShare(true, store);
+		writePreference("shareWithPeers", true, store);
 		expect(seen).toEqual([true, false]);
 	});
 });

@@ -1,20 +1,15 @@
-// ut_metadata (BEP 9) against the fake peer over TCP: the happy path,
-// rejects, a wrong info dict, a peer hanging up midway, size limits, v2.
-
 import { afterEach, describe, expect, it } from "vitest";
 import { makeTorrent, startFakePeer, type FakePeer, type FakeTorrent, type PeerBehaviour } from "@magnet-stream/fake-peer";
 import { MetadataFetcher, PeerConnection, type ExpectedHashes } from "../src/index.ts";
 import { TcpTransport } from "../examples/tcp-transport.ts";
 
 const EXT_FAST = Uint8Array.of(0, 0, 0, 0, 0, 0x10, 0, 0x04);
-// 2048 pieces of 16 KiB: a 40 KiB info dict, 3 metadata pieces.
 const big = makeTorrent({ seed: 21, size: 32 * 1024 * 1024, pieceLength: 16 * 1024 });
 const peers: FakePeer[] = [];
 afterEach(async () => {
 	await Promise.all(peers.splice(0).map((p) => p.close()));
 });
 
-/** Connect to a fake peer and route its events to the fetcher. */
 async function connect(fetcher: MetadataFetcher, torrent: FakeTorrent, b: PeerBehaviour = {}): Promise<{ peer: FakePeer; conn: PeerConnection }> {
 	const peer = await startFakePeer({ torrent, ...b });
 	peers.push(peer);
@@ -88,7 +83,6 @@ describe("metadata from peers", () => {
 		expect(source).toBe("external");
 		expect(meta.pieceCount).toBe(2048);
 		expect(Buffer.from(bytes).equals(Buffer.from(big.info))).toBe(true);
-		// Done: a peer offering it now is not asked.
 		const { peer, conn } = await connect(f, big);
 		await new Promise((r) => setTimeout(r, 100));
 		expect(peer.stats.metadataRequests).toBe(0);

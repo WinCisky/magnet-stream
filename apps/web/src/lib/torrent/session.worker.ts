@@ -1,54 +1,3 @@
-// The torrent session, in a dedicated worker: one /peers stream, one to
-// three tunnel WebSockets, the metadata from whoever answers first (session
-// memory, the stream's `info` line, BEP 9 from peers: always checked
-// against the info-hash), and the recoveries the page
-// starts (a video, a subtitle file): the engine's deadline picker chooses
-// the blocks, verifies the pieces, stores them in OPFS (opfs-store.ts,
-// synchronous access handles: only a worker has them) and hands them over.
-// Discovery is one streamed /peers request.
-//
-// Session memory (memory-db.ts, M3-04): the verified info dict is kept as
-// soon as it is known, and notes on the peers every few seconds. The next
-// session of the torrent (a reload, a second paste) lists the files from
-// the kept dict (checked against the info-hash again), dials the peers
-// that delivered first, and, with both, asks the VPS for peers only if
-// those don't deliver.
-//
-// The file-list wait follows progress (lookup-wait.ts): it gives up only
-// when nothing is left to try, or at a hard cap. A failed lookup keeps the
-// session (sockets, peer book, fetcher): `retry` restarts the clock and
-// asks the VPS again, and addresses that failed keep their back-off.
-//
-// Reciprocation (M3-12, OQ-04): with the "Share with peers" setting on
-// (off by default), the engine uploads verified pieces to the peers that
-// trade with it, reading them from the OPFS store here, in this worker,
-// and only while a recovery runs. The verified info dict is served to
-// peers that ask for it. Off: nothing is announced or uploaded.
-//
-// Swarms with few seeders (M4-06): the engine waits for choked seeds, and
-// when fewer than 2 peers deliver (once the /peers stream is over and its
-// live addresses are used up) or the rate stays under the video's bitrate,
-// for 90 s in a row (build variables), it asks the VPS gateway to join the
-// swarm with the info-hash and the magnet's trackers. The page hears it
-// (`health`), and is told when the rate stays under the bitrate.
-//
-// Web seeds (M5-02, BEP 19): once the file list is known, the engine also
-// asks the magnet's `ws=` and the info dict's `url-list` servers for byte
-// ranges, directly (no gateway, no billed request), verified like any
-// peer's blocks; their bytes are counted on the `webseed` path.
-//
-// .torrent files (IMP-01): `start` may carry the file's bytes beside the
-// page's magnet of it. Its info dict is the metadata at once (source
-// `file`, verified like any other, kept in session memory so a reload
-// resumes from the magnet alone); its trackers and top-level `url-list`
-// join the magnet's. The /peers stream is still asked for peers.
-//
-// WebRTC peers (M5-03): with the page's go-ahead (`webrtc` in `start`: it
-// can hand data channels over, rtc-host.ts), the engine announces to the
-// magnet's `wss:` trackers beside the tunnels and connects to WebTorrent
-// peers; the page makes the RTCPeerConnections and transfers each data
-// channel here (rtc-bridge.ts). Nothing waits for them.
-
 import {
 	ConnectionManager,
 	MetadataFetcher,
@@ -92,82 +41,49 @@ const scope = self as unknown as {
 	onmessage: ((event: MessageEvent) => void) | null;
 	postMessage(message: unknown, transfer?: Transferable[]): void;
 };
-/** The lookup's facts are sampled (and its progress sent to the page) this often. */
 const LOOKUP_TICK_MS = 500;
-/** Failed addresses whose back-off ends within this long still count as candidates. */
 const SOON_MS = 15_000;
-/**
- * Another WebSocket after 30 s under this rate: 10 Mbit/s, about twice a
- * typical 1080p stream, until the player reports the video's bitrate
- * (then twice that, see ConnectionManager.setBitrate).
- */
 const PROVISIONAL_RATE_THRESHOLD = 1_250_000;
 let manager: ConnectionManager | undefined;
 let lookup: AbortController | undefined;
 
-/** The session's file-list lookup. */
 interface Lookup {
 	session: ConnectionManager;
 	fetcher: MetadataFetcher;
 	race: MetadataRace;
 	wait: LookupWait;
 	scout: ScoutStreamStats;
-	/** Ask the VPS (again): a no-op while a stream is open. */
 	discover(): void;
-	/** The first WebSocket could not be opened (nothing to dial through). */
 	tunnelDown: boolean;
 	lastConnectAt: number;
 	connectsSeen: number;
 	startedAt: number;
 	timer: ReturnType<typeof setInterval> | undefined;
-	/** The verified listing, once known (re-sent on retry). */
 	files: { listing: ReturnType<typeof listing>; bytes: Uint8Array; source: MetadataOrigin } | undefined;
 }
 let current: Lookup | undefined;
-/** Recoveries running, by the page's id. */
 const recoveries = new Map<number, Recovery>();
-/** Billing counters also go to the page on a timer, whatever the recoveries do. */
 const STATS_EVERY_MS = 5_000;
 let statsTimer: ReturnType<typeof setInterval> | undefined;
-/** Progress of each recovery (pieces being assembled) for the page's piece strip. */
 const PROGRESS_EVERY_MS = 500;
 let progressTimer: ReturnType<typeof setInterval> | undefined;
-/** The verified info dict of this session's torrent. */
 let meta: Metainfo | undefined;
-/**
- * The torrent's OPFS store. Only one handle per file can be open, and a
- * delete from the saved list needs them: closed this long after the last
- * saving recovery ended or the last read.
- */
 const STORE_IDLE_MS = 5_000;
 let store: PieceFile | undefined;
-/** The store being opened, and whether that open may create the files. */
 let storeOpening: { done: Promise<PieceFile | undefined>; create: boolean } | undefined;
 let storeTimer: ReturnType<typeof setTimeout> | undefined;
-/** Recoveries that store their pieces. */
 const saving = new Set<number>();
-/** Session memory (IndexedDB, M3-04): reads give up after this long rather than hold the lookup. */
 const MEMORY_WAIT_MS = 1_500;
-/** Remembered peers that delivered get this long to deliver again before discovery starts. */
 const DISCOVERY_DEFER_MS = 10_000;
-/** Peer notes are written at most this often (when they changed). */
 const NOTES_EVERY_MS = 5_000;
 let notesTimer: ReturnType<typeof setInterval> | undefined;
 let deferTimer: ReturnType<typeof setInterval> | undefined;
-/** The torrent whose notes are kept (its info dict verified), and the notes last written. */
 let memoryHash: string | undefined;
 let savedNotes = "";
-/** The page said nothing is wanted (sockets closed on purpose). */
 let idle = false;
-/** The "Share with peers" setting. */
 let share = false;
-/** The page's RTCPeerConnections, for this session's WebRTC peers (undefined: none). */
 let rtc: BridgedRtcProvider | undefined;
 
-/**
- * What the engine may upload: verified pieces of the open store only (the
- * store checks again: a block of at most 16 KiB, inside a verified piece).
- */
 const pieceSource: PieceSource = {
 	has: (piece) => store !== undefined && !store.isClosed && store.has(piece),
 	pieces: () => (store && !store.isClosed ? store.pieces() : []),
@@ -268,8 +184,6 @@ async function start(
 	}
 	lookup = new AbortController();
 	const signal = lookup.signal;
-	// A .torrent file (IMP-01): its info dict is the metadata, checked like
-	// any other; its trackers and top-level url-list join the magnet's.
 	let torrent: ParsedTorrentFile | undefined;
 	if (torrentBytes) {
 		try {
@@ -292,7 +206,6 @@ async function start(
 	}
 	const infoHash = magnet.infoHashHex;
 	const startedAt = Date.now();
-	// What earlier sessions kept (M3-04): the info dict and notes on the peers.
 	const memory = await within(sessionMemory(), MEMORY_WAIT_MS, null);
 	const [cached, notes] = memory
 		? await Promise.all([
@@ -302,24 +215,17 @@ async function start(
 		: [null, [] as unknown[]];
 	if (signal.aborted) return;
 	const fetcher = new MetadataFetcher({ expected: { v1: magnet.v1, v2: magnet.v2, wire: magnet.infoHashHex } });
-	// WebRTC peers through the magnet's WebSocket trackers (`wss:` only; `ws:` to loopback from a loopback http page).
 	rtc = webrtc && typeof WebSocket === "function" ? new BridgedRtcProvider((m) => post(m)) : undefined;
 	const session = new ConnectionManager({
 		gatewayUrl,
 		infoHash: magnet.infoHash,
 		allowPrivate: loopback(gatewayUrl),
-		// Another WebSocket (6 more slots) after 30 s under this rate, until
-		// the player reports the video's bitrate (the `bitrate` message).
 		rateThreshold: PROVISIONAL_RATE_THRESHOLD,
 		onExtensions: (conn) => fetcher.offer(conn),
 		onMetadata: (conn, message) => fetcher.onMessage(conn, message),
 		onPeerClose: (conn) => fetcher.onClose(conn),
 		upload: { source: pieceSource, enabled: share },
-		// Web seeds (BEP 19): the magnet's ws= and the info dict's url-list, fetched
-		// directly when their CORS allows it; the engine checks every URL
-		// (http(s), https only on an https page, public host, at most 4).
 		webSeeds: { urls: magnet.webSeeds },
-		// Swarms with few seeders: what the VPS gets is the info-hash and the magnet's trackers, nothing else.
 		escalation: escalation
 			? {
 					gatewayUrl: escalation.gatewayUrl ?? undefined,
@@ -334,12 +240,10 @@ async function start(
 	});
 	manager = session;
 	statsTimer ??= setInterval(postStats, STATS_EVERY_MS);
-	// Remembered peers first: those that delivered are dialled before anything else.
 	session.book.restore(notes);
 	session.addPeers(magnet.peers, "magnet");
 	const peersUrl = new URL("/peers", seedersUrl);
 	peersUrl.searchParams.set("ih", magnet.infoHashHex);
-	// A .torrent's trackers may be more than its page magnet held: the VPS gets them all (in a magnet within the cap).
 	if (magnet.trackers.length > 0) peersUrl.searchParams.set("magnet", torrent ? magnetLink(magnet) : magnetUri);
 	const l: Lookup = {
 		session,
@@ -356,7 +260,6 @@ async function start(
 		files: undefined,
 	};
 	current = l;
-	// The file's info dict, or the kept one, is checked against the info-hash like any other.
 	const fromFile = torrent ? await l.race.offer(torrent.infoBytes, "file") : false;
 	const fromCache = !fromFile && cached ? await l.race.offer(cached, "cache") : false;
 	const known = fromFile || fromCache;
@@ -368,7 +271,6 @@ async function start(
 		const scout = l.scout;
 		scout.state = "open";
 		scout.streams++;
-		// "Fewer than 2 peers deliver" counts only once the scout's live addresses are in and used up.
 		session.setDiscovering(true);
 		void readStream(peersUrl.toString(), signal, {
 			onPeer: (address, facts) => {
@@ -380,12 +282,10 @@ async function start(
 					if (facts.seed === true) scout.seeds++;
 				} else if (facts?.alive === false) scout.dead++;
 				else scout.unknown++;
-				// The scout's facts order the dials (OQ-21, OQ-23); the handshake gate still decides.
 				session.addPeers([address], "discovery", [facts]);
 				post({ type: "peers", count });
 			},
 			onInfo: (bytes) => {
-				// The VPS fetched the info dict (step 3): unverified until it hashes right.
 				if (fetcher.isDone) {
 					scout.info = "late";
 					return;
@@ -396,8 +296,6 @@ async function start(
 				});
 			},
 		}).then(
-			// The end of the stream is posted at once: the report leaves out sessions whose
-			// stream is still open, and the user may leave before the next periodic post.
 			(result) => {
 				scout.rejected += result.rejected;
 				if (manager !== session) return;
@@ -413,8 +311,6 @@ async function start(
 			},
 		);
 	};
-	// With the metadata and peers that delivered before, the session resumes
-	// without discovery; it asks the VPS only if they don't deliver.
 	const remembered = [...session.book.entries()].some((p) => p.remembered > 0 && !p.banned);
 	if (known && remembered) deferDiscovery(session, l.discover);
 	else l.discover();
@@ -428,7 +324,6 @@ async function start(
 	if (!known) watch(l);
 }
 
-/** The metadata is verified: list the files, keep it (M3-04). */
 function found(l: Lookup, result: MetadataResult, source: MetadataOrigin, memory: Awaited<ReturnType<typeof sessionMemory>>): void {
 	const session = l.session;
 	if (manager !== session || current !== l) return;
@@ -451,7 +346,6 @@ function postFiles(l: Lookup): void {
 	post({ type: "files", listing: l.files.listing, info, source: l.files.source }, [info]);
 }
 
-/** Sample the lookup's facts until the metadata arrives or nothing is left to try. */
 function watch(l: Lookup): void {
 	stopWatching(l);
 	l.timer = setInterval(() => judge(l), LOOKUP_TICK_MS);
@@ -477,7 +371,6 @@ function judge(l: Lookup): void {
 	postStats();
 }
 
-/** What the lookup can still hope for, and what the page shows (no addresses). */
 function sample(l: Lookup, now: number): { facts: LookupFacts; progress: LookupProgress } {
 	const { session, scout } = l;
 	const counts = hope(session.book, now);
@@ -508,7 +401,6 @@ function sample(l: Lookup, now: number): { facts: LookupFacts; progress: LookupP
 	return { facts, progress };
 }
 
-/** Live or unknown addresses still to dial (now or soon), dials in flight, addresses tried. */
 function hope(book: PeerBook, now: number): { candidates: number; dialling: number; tried: number } {
 	let dialling = 0;
 	let tried = 0;
@@ -521,11 +413,6 @@ function hope(book: PeerBook, now: number): { candidates: number; dialling: numb
 	return { candidates: book.candidates(Infinity).length + soon, dialling, tried };
 }
 
-/**
- * Look again after a failed lookup, in the same session: the open
- * WebSockets and the peer book stay (addresses that failed keep their
- * back-off), the VPS is asked again, and the cap counts from now.
- */
 function retry(): void {
 	const l = current;
 	if (!l || manager !== l.session) return;
@@ -545,7 +432,6 @@ function retry(): void {
 	judge(l);
 }
 
-/** One `/peers` stream, with its counts (a single request: no retry here). */
 async function readStream(
 	url: string,
 	signal: AbortSignal,
@@ -556,23 +442,16 @@ async function readStream(
 	return readPeerBody(res.body, handlers);
 }
 
-/**
- * Discovery waits while remembered peers serve: it starts once nothing is
- * left to dial, or when what is wanted has gone DISCOVERY_DEFER_MS without
- * a peer delivering.
- */
 function deferDiscovery(session: ConnectionManager, discover: () => void): void {
 	let served = Date.now();
 	clearDeferral();
 	deferTimer = setInterval(() => {
 		if (manager !== session) return clearDeferral();
 		const now = Date.now();
-		// Idle (nothing wanted, sockets closed on purpose): nothing to find.
 		if (idle && recoveries.size === 0) {
 			served = now;
 			return;
 		}
-		// Delivering, or connected with nothing asked of the peers yet.
 		if (session.diagnostics().delivering > 0 || (recoveries.size === 0 && session.liveCount > 0)) served = now;
 		let dialling = false;
 		for (const p of session.book.entries()) if (p.state === "connecting") dialling = true;
@@ -586,7 +465,6 @@ function clearDeferral(): void {
 	deferTimer = undefined;
 }
 
-/** Keep the session's peer notes for the next one (only when they changed). */
 async function saveNotes(): Promise<void> {
 	const session = manager;
 	const infoHash = memoryHash;
@@ -599,7 +477,6 @@ async function saveNotes(): Promise<void> {
 	try {
 		if (await memory.rememberPeers(infoHash, notes)) savedNotes = text;
 	} catch {
-		// Storage refused: the session goes on, nothing is remembered.
 	}
 }
 
@@ -630,7 +507,6 @@ async function recover(id: number, offset: number, size: number, position: numbe
 							store.write(piece, data);
 							stored = true;
 						} catch (e) {
-							// The piece stays missing in the store; the page keeps it in memory.
 							const code = toStoreError(e).code;
 							if (!reported.has(code)) post({ type: "store-error", id, code });
 							reported.add(code);
@@ -659,19 +535,12 @@ async function recover(id: number, offset: number, size: number, position: numbe
 	});
 }
 
-/**
- * Open the torrent's store (once metadata is known), or say why it can't be.
- * `create`: a saving recovery may create the files; a read only opens files
- * that are there, so a read late after the video closed (its torrent
- * discarded, OQ-13 revised) never brings them back.
- */
 async function openStore(create: boolean): Promise<{ store: PieceFile; code?: undefined } | { store?: undefined; code: StoreErrorCode }> {
 	armStoreTimer();
 	if (store && !store.isClosed) return { store };
 	const m = meta;
 	if (!m) return { code: "unavailable" };
 	if (typeof navigator === "undefined" || typeof navigator.storage?.getDirectory !== "function") return { code: "unavailable" };
-	// A read's open may not create the files: one that may waits for it, then opens again if it found none.
 	const pending = storeOpening;
 	if (pending && create && !pending.create) {
 		await pending.done;
@@ -707,7 +576,6 @@ async function openStore(create: boolean): Promise<{ store: PieceFile; code?: un
 	return opened ? { store: opened } : { code };
 }
 
-/** Close the store once nothing saves for a while (see STORE_IDLE_MS). */
 function armStoreTimer(): void {
 	if (storeTimer !== undefined) clearTimeout(storeTimer);
 	storeTimer = setTimeout(() => {
@@ -726,12 +594,10 @@ function closeStore(): void {
 	try {
 		store?.close();
 	} catch {
-		// Already gone.
 	}
 	store = undefined;
 }
 
-/** A stored piece for the page's player. */
 async function readPiece(req: number, piece: number): Promise<void> {
 	const opened = await openStore(false);
 	let data: ArrayBuffer | null = null;
@@ -769,7 +635,6 @@ function postProgress(): void {
 	}
 }
 
-/** Counters for the page's diagnostics (requests billed per GB). */
 function postStats(): void {
 	if (!manager) return;
 	const { known, delivered } = manager.book.counts();
@@ -778,7 +643,6 @@ function postStats(): void {
 	if (l && l.session === manager) post({ type: "diag", diag: diagOf(l) });
 }
 
-/** The session's counters for the diagnostics report (no address, no info-hash). */
 function diagOf(l: Lookup): SessionDiag {
 	const d = l.session.diagnostics();
 	const source = d.metadata?.source;
@@ -828,14 +692,12 @@ function diagOf(l: Lookup): SessionDiag {
 	};
 }
 
-/** Web seed failure reasons (M5-02): names only, at most 16. */
 function webSeedReasons(counts: Record<string, number>): Record<string, number> {
 	const out: Record<string, number> = {};
 	for (const [k, v] of Object.entries(counts).slice(0, 16)) if (WEB_SEED_REASON.test(k) && !(k in Object.prototype) && Number.isInteger(v) && v >= 0) out[k] = v;
 	return out;
 }
 
-/** Failed VPS attempts by outcome (M4-10): cause names and close codes only, at most 16 each. */
 function vpsAttempts(a: VpsAttempts): VpsAttemptsDiag {
 	const keep = (counts: Record<string, number>) => {
 		const out: Record<string, number> = {};
@@ -882,7 +744,6 @@ function loopback(url: string): boolean {
 	}
 }
 
-/** `promise`, or `fallback` if it takes longer than `ms`. */
 function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
 	return new Promise((resolve) => {
 		const timer = setTimeout(() => resolve(fallback), ms);

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from "svelte";
 	import type { EngineSnapshot } from "$lib/torrent/engine";
-	import { PieceState } from "$lib/torrent/scheduler";
+	import { PieceState } from "$lib/torrent/piece-state";
 	import { mode } from "mode-watcher";
 	import { palette, PIECE_LABELS, type Palette } from "$lib/torrent/palette";
 	import { formatBytes } from "$lib/magnet/files";
@@ -11,14 +11,11 @@
 	let container: HTMLDivElement | undefined = $state();
 	let canvas: HTMLCanvasElement | undefined = $state();
 	let width = $state(0);
-	/** The piece under the pointer (or tapped, `touch`), and where, in the container. */
 	let hovered: { index: number; x: number; y: number; touch: boolean } | null = $state(null);
 
 	const count = $derived(snapshot.states.length);
 	const colors = $derived(palette(mode.current !== "light"));
 
-	// Largest square cell (with a gap once cells are big enough to afford
-	// one) that fits every piece within maxHeight.
 	const layout = $derived.by(() => {
 		for (let cell = 14; cell >= 2; cell--) {
 			const gap = cell >= 6 ? 2 : cell >= 4 ? 1 : 0;
@@ -30,14 +27,12 @@
 		return { cell: 2, gap: 0, cols: 1, rows: count, height: count * 2 };
 	});
 
-	/** Fewer pieces than a row: the canvas is as wide as they are, centred under the text (design §5.4). */
 	const drawnWidth = $derived(layout.rows <= 1 ? Math.min(width, Math.max(0, count * (layout.cell + layout.gap) - layout.gap)) : width);
 
 	$effect(() => {
 		draw(snapshot, layout, drawnWidth, hovered?.index ?? -1, colors);
 	});
 
-	// A tap shows the detail on touch screens (no hover there); a tap anywhere else hides it.
 	$effect(() => {
 		if (!hovered?.touch) return;
 		const away = (e: PointerEvent) => {
@@ -62,7 +57,6 @@
 			const y = Math.floor(i / l.cols) * step;
 			const state = s.states[i];
 			if (state === PieceState.Downloading) {
-				// Partial fill, bottom-up, over the pending color.
 				ctx.fillStyle = c.pieces[PieceState.Pending];
 				ctx.fillRect(x, y, l.cell, l.cell);
 				const filled = Math.max(1, Math.round((l.cell * s.progress[i]) / 255));
@@ -97,7 +91,6 @@
 		if (e.pointerType === "mouse") hovered = pieceAt(e, false);
 	}
 
-	/** A tap (touch, pen): the detail of that piece, until a tap elsewhere. */
 	function onPointerDown(e: PointerEvent) {
 		if (e.pointerType !== "mouse") hovered = pieceAt(e, true);
 	}
@@ -143,7 +136,6 @@
 		}}
 	></canvas>
 	{#if hovered && tooltip}
-		<!-- The look of the app's Tooltip content (design §4.1). -->
 		<div
 			class="pointer-events-none absolute z-10 min-w-40 -translate-x-1/2 rounded-md bg-foreground px-3 py-1.5 text-left text-xs text-background"
 			style:left="{Math.min(Math.max(hovered.x, 80), width - 80)}px"

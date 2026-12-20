@@ -15,10 +15,6 @@ afterEach(async () => {
 	await Promise.all(peers.splice(0).map((p) => p.close()));
 });
 
-/**
- * A peer that holds the pieces `holds` says, unchokes the other side, serves
- * what it asks, and asks for piece 0 once unchoked.
- */
 function trader(port: number, holds: (piece: number) => boolean): Promise<{ leecherAsked: number; unchoked: boolean; gotGood: boolean }> {
 	const out = { leecherAsked: 0, unchoked: false, gotGood: false };
 	return new Promise((resolve) => {
@@ -94,7 +90,6 @@ describe("makeTorrent", () => {
 		expect(a.infoHashHex).toBe(b.infoHashHex);
 		expect(a.data).toEqual(b.data);
 		expect(c.infoHashHex).not.toBe(a.infoHashHex);
-		// A fixed vector, so a change to the generator is noticed.
 		expect(makeTorrent({ seed: 1, size: 8 * 1024 * 1024 }).infoHashHex).toMatchInlineSnapshot(`"aed25b198b720409b5b1e88fb9fd73ffa537e631"`);
 	});
 
@@ -194,11 +189,9 @@ describe("fake peer over TCP", () => {
 	it("tit-for-tat leecher: unchokes only a peer that uploads to it", async () => {
 		const mine = [0, 1, 2, 3];
 		const p = await peer({ titForTat: true, have: mine });
-		// Interest alone gets nothing.
 		const idle = await download(torrent, { port: p.port, timeoutMs: 400 });
 		expect(idle.unchoked).toBe(false);
 		expect(p.stats.titForTatUnchokes).toBe(0);
-		// A peer that has the other pieces and serves them gets unchoked, then served.
 		const r = await trader(p.port, (piece) => !mine.includes(piece));
 		expect(r.leecherAsked).toBeGreaterThan(0);
 		expect(r.unchoked).toBe(true);
@@ -262,7 +255,7 @@ describe("fake peer over TCP", () => {
 	});
 
 	it("serves the info dict over ut_metadata (BEP 9)", async () => {
-		const big = makeTorrent({ seed: 3, size: 20 * 1024 * 1024, pieceLength: 16 * 1024 }); // info > 16 KiB: several metadata pieces
+		const big = makeTorrent({ seed: 3, size: 20 * 1024 * 1024, pieceLength: 16 * 1024 });
 		const p = await startFakePeer({ torrent: big });
 		peers.push(p);
 		const r = await download(big, { port: p.port, metadata: true });
@@ -273,7 +266,6 @@ describe("fake peer over TCP", () => {
 
 	it("rejects ut_metadata requests when metadata is off", async () => {
 		const p = await peer({ metadata: false });
-		// metadata_size is absent then; ask for piece 0 anyway.
 		const r = await rawMetadataRequest(p.port);
 		expect(r).toBe(2);
 	});
@@ -286,7 +278,6 @@ describe("fake peer over TCP", () => {
 	});
 });
 
-/** Send a ut_metadata request for piece 0 using id 1 (the fake peer's), return the reply's msg_type. */
 function rawMetadataRequest(port: number): Promise<number | undefined> {
 	return new Promise((resolve) => {
 		const s = net.connect({ port, host: "127.0.0.1" });
@@ -370,7 +361,6 @@ describe("v2, hybrid and multi-file torrents", () => {
 		const info = bdecode(t.info)!.value as Map<string, unknown>;
 		expect(info.get("meta version")).toBe(2);
 		expect(info.has("pieces")).toBe(false);
-		// Piece layers only for files larger than one piece; each matches its root.
 		const movie = t.files.find((f) => f.path === "b/movie.mkv")!;
 		const layer = t.pieceLayers.get(Buffer.from(movie.piecesRoot!).toString("hex"))!;
 		expect(layer.length).toBe(Math.ceil(300_000 / (32 * 1024)) * 32);
@@ -388,7 +378,6 @@ describe("v2, hybrid and multi-file torrents", () => {
 		req.writeUInt32BE(4, 40);
 		req.writeUInt32BE(10, 44);
 		const answer = hashAnswer(t, req, "serve")!;
-		// 4 hashes, then uncles from the subtree's level up to (not including) the root.
 		const hashes = (answer.length - 48) / 32;
 		expect(hashes).toBe(4 + (tree.layers.length - 1 - (tree.pieceLayer + 2)));
 		let node = createHash("sha256")
@@ -400,7 +389,7 @@ describe("v2, hybrid and multi-file torrents", () => {
 		}
 		expect(node.equals(Buffer.from(movie.piecesRoot!))).toBe(true);
 		expect(hashAnswer(t, req, "reject")).toBeUndefined();
-		req.writeUInt32BE(3, 36); // not a multiple of the length
+		req.writeUInt32BE(3, 36);
 		expect(hashAnswer(t, req, "serve")).toBeUndefined();
 	});
 
@@ -417,7 +406,6 @@ describe("v2, hybrid and multi-file torrents", () => {
 });
 
 describe("outbound only (behind NAT)", () => {
-	/** A listener that answers a handshake and reports the peer's first bytes. */
 	function listener(): Promise<{ port: number; got: Promise<Buffer>; server: net.Server }> {
 		return new Promise((resolve) => {
 			let deliver!: (b: Buffer) => void;
@@ -431,7 +419,6 @@ describe("outbound only (behind NAT)", () => {
 						hs.write("-GW0001-gatewaygatewa", 48, "latin1");
 						socket.write(hs);
 					}
-					// The handshake, then the extension handshake and have-all after ours.
 					if (buf.length > 68 + 5) deliver(buf);
 				});
 			});
@@ -466,7 +453,6 @@ describe("outbound only (behind NAT)", () => {
 		const p = await peer({ listen: false, tracker: url, announceIntervalMs: 100 });
 		await gw.got;
 		await until(() => p.stats.handshakes === 1 && announces >= 2);
-		// One connection per address, however often the tracker names it.
 		expect(p.stats.connections).toBe(1);
 		tracker.close();
 		gw.server.close();

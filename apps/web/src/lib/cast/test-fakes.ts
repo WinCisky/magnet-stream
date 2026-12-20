@@ -1,11 +1,3 @@
-// Test doubles for the Cast code (used by *.test.ts only, never bundled):
-// - a data channel pair with a bufferedAmount and an optional link rate;
-// - RTCPeerConnections that pair up through their SDP, in memory;
-// - the Cast Web Sender SDK (CastContext / CastSession) whose sessions run
-//   the real receiver session (receiver/session.ts) as the TV would, with a
-//   fake <video> that reads the file through the receiver's byte source;
-// - a page environment for the SDK loader (sdk.ts).
-
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import type { ByteSource } from "../player/source.ts";
@@ -34,21 +26,15 @@ class Emitter {
 	}
 }
 
-// ---------------------------------------------------------------- data channel
-
 export class FakeChannel extends Emitter {
 	readyState = "connecting";
 	bufferedAmount = 0;
 	bufferedAmountLowThreshold = 0;
 	binaryType = "blob";
 	peer: FakeChannel | null = null;
-	/** Highest bufferedAmount seen. */
 	maxBuffered = 0;
-	/** Text messages sent, parsed. */
 	readonly texts: any[] = [];
-	/** Bytes delivered per tick (Infinity: everything). */
 	rate = Infinity;
-	/** Hold deliveries (a silent peer). */
 	held = false;
 	private readonly queue: (string | ArrayBuffer)[] = [];
 	private scheduled = false;
@@ -121,7 +107,6 @@ export class FakeChannel extends Emitter {
 	}
 }
 
-/** Two open channels, each the other's peer. */
 export function channelPair(label = "bytes"): [FakeChannel, FakeChannel] {
 	const a = new FakeChannel(label);
 	const b = new FakeChannel(label);
@@ -132,14 +117,11 @@ export function channelPair(label = "bytes"): [FakeChannel, FakeChannel] {
 	return [a, b];
 }
 
-// ---------------------------------------------------------------- RTCPeerConnection
-
 export class FakePeerConnection extends Emitter {
 	connectionState = "new";
 	sctp = { maxMessageSize: 262_144 };
 	channel: FakeChannel | null = null;
 	remoteCandidates: unknown[] = [];
-	/** setRemoteDescription calls. */
 	remoteDescriptions = 0;
 	private id = "";
 	private answered = false;
@@ -222,7 +204,6 @@ export interface FakeNetwork {
 	create: CreatePeerConnection;
 }
 
-/** Peer connections that connect (or, with `connect: false`, never do: ICE fails silently). */
 export function fakeNetwork(connect = true): FakeNetwork {
 	const net: FakeNetwork = {
 		counter: 0,
@@ -235,9 +216,6 @@ export function fakeNetwork(connect = true): FakeNetwork {
 	return net;
 }
 
-// ---------------------------------------------------------------- the file
-
-/** A file in memory as the page's ByteSource; `reads` records each read. */
 export function memorySource(bytes: Uint8Array, chunk = 100_000): ByteSource & { reads: [number, number][]; aborted: number } {
 	const reads: [number, number][] = [];
 	const source = {
@@ -260,9 +238,6 @@ export function memorySource(bytes: Uint8Array, chunk = 100_000): ByteSource & {
 
 export const testBytes = (n: number) => new Uint8Array(n).map((_, i) => (i * 31 + (i >> 8)) % 251);
 
-// ---------------------------------------------------------------- the TV's <video>
-
-/** A <video> that reads the head and the tail of its source (as a demuxer opening a file), then plays. */
 export class FakeMedia extends Emitter {
 	currentTime = 0;
 	duration = NaN;
@@ -273,13 +248,9 @@ export class FakeMedia extends Emitter {
 	playbackRate = 1;
 	defaultPlaybackRate = 1;
 	error: { code: number } | null = null;
-	/** `audioTracks`, where the "browser" has it (FakeTv `audioTracks`): set per load, the first enabled. */
 	audioTracks: { enabled: boolean; language: string }[] | undefined = undefined;
-	/** The languages of the file's audio tracks (with `audioTracks`). */
 	fileAudio: string[] = ["ita", "eng"];
-	/** The next load fails with this MediaError code. */
 	failWith: number | null = null;
-	/** What each load read: head and tail bytes. */
 	readonly opened: { url: string; head: Uint8Array; tail: Uint8Array }[] = [];
 	private current = "";
 	private readonly sources: Map<string, CastByteSource>;
@@ -365,8 +336,6 @@ export class FakeMedia extends Emitter {
 	}
 }
 
-// ---------------------------------------------------------------- the Cast sender SDK, with a TV behind it
-
 export const FRAMEWORK_CONSTANTS = {
 	CastContextEventType: { CAST_STATE_CHANGED: "caststatechanged", SESSION_STATE_CHANGED: "sessionstatechanged" },
 	CastState: { NO_DEVICES_AVAILABLE: "NO_DEVICES_AVAILABLE", NOT_CONNECTED: "NOT_CONNECTED", CONNECTING: "CONNECTING", CONNECTED: "CONNECTED" },
@@ -382,18 +351,12 @@ export const FRAMEWORK_CONSTANTS = {
 };
 
 export interface TvOptions {
-	/** How the picker ends: a device picked, or a chrome.cast.ErrorCode. */
 	pick?: "ok" | "cancel" | "session_error" | "hang";
-	/** The receiver page registers its namespace this long after the launch (sendMessage fails with invalid_parameter until then). Never: null. */
 	launchMs?: number | null;
 	deviceName?: string;
-	/** The data channel connects. */
 	connect?: boolean;
-	/** The receiver's browser has `HTMLMediaElement.audioTracks`. Default false (as Chromium without its flag). */
 	audioTracks?: boolean;
-	/** The SDK's cast state when it is set up. Default NOT_CONNECTED. */
 	castState?: string;
-	/** Rewrites each receiver → sender message (a receiver speaking another protocol). */
 	toSender?: (message: string) => string;
 }
 
@@ -435,7 +398,6 @@ export class FakeSession extends Emitter {
 		setTimeout(() => receiver.onSignal(message, "sender-1"), 1);
 		this.tv.toReceiver.push({ ns, message });
 	}
-	/** A message from the receiver to the sender page. */
 	deliver(message: string) {
 		message = this.tv.options.toSender?.(message) ?? message;
 		setTimeout(() => {
@@ -493,7 +455,6 @@ export class FakeContext extends Emitter {
 	}
 }
 
-/** The sender SDK's globals, and a TV whose receiver app is the real receiver session. */
 export class FakeTv {
 	readonly context: FakeContext;
 	readonly net: FakeNetwork;
@@ -522,12 +483,10 @@ export class FakeTv {
 		return this.context.session;
 	}
 
-	/** The receiver's data channel (the answering side). */
 	receiverChannel(): FakeChannel | null {
 		return [...this.net.answerers.values()].at(-1)?.channel ?? null;
 	}
 
-	/** The sender's data channel (the offering side). */
 	senderChannel(): FakeChannel | null {
 		return [...this.net.offers.values()].at(-1)?.channel ?? null;
 	}
@@ -565,8 +524,6 @@ export class FakeTv {
 	}
 }
 
-// ---------------------------------------------------------------- the page, for the SDK loader
-
 export class FakeAvailability extends Emitter implements PresentationAvailabilityLike {
 	value: boolean;
 
@@ -582,7 +539,6 @@ export class FakeAvailability extends Emitter implements PresentationAvailabilit
 
 export interface FakePage {
 	env: CastEnvironment;
-	/** Hide or show the page (fires `visibilitychange`). */
 	setVisible(visible: boolean): void;
 	scripts: { src: string; async: boolean; onerror: ((e: unknown) => void) | null }[];
 	availability: FakeAvailability;
@@ -591,10 +547,6 @@ export interface FakePage {
 
 export const CHROME_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
-/**
- * A page whose script loads run `onScript` (the SDK appearing: `tv` set →
- * its globals, then `__onGCastApiAvailable(true)`).
- */
 export function fakePage(
 	options: {
 		tv?: FakeTv;
@@ -604,9 +556,7 @@ export function fakePage(
 		presentation?: boolean;
 		secure?: boolean;
 		availabilityError?: string;
-		/** The first this many script loads fail (network). */
 		failScripts?: number;
-		/** Each getAvailability() resolves a new object (as Chrome does for a new request) that starts with the page's value. */
 		freshAvailability?: boolean;
 	} = {},
 ): FakePage {

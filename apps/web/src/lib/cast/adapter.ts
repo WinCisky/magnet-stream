@@ -1,54 +1,3 @@
-// The Cast transport adapter (U4-04, path B of docs/decisions/cast.md):
-// the Cast Web Sender SDK for the session, our receiver page on the TV
-// (src/pages/receiver.astro), a LAN WebRTC data channel for control and for
-// the file's bytes. The Cast state machine (machine.ts, U4-03) drives it:
-// its adapter commands map one to one onto the methods below (`load` adds
-// the page's ByteSource and the format), and the adapter emits exactly the
-// machine's adapter events (`AdapterEvent`), so the host needs no
-// translation (docs/player.md › Casting).
-//
-// Contract (docs/player.md › Casting › What the adapter must do):
-// - Nothing is watched or loaded until the host says the current file may
-//   be cast (`setCastable(true)`, from `canCast`: every file but an empty
-//   one): only then does the adapter ask the browser for devices and, once
-//   one is around, load the sender SDK (never on an unsupported browser,
-//   without a valid App ID, or with no device). A file that may not be cast
-//   never brings a third-party script into the page (`setCastable(false)` stops the watching; an SDK already
-//   loaded stays, as scripts can't be unloaded).
-// - Devices (`devices` events): available once the SDK is set up and either
-//   the browser's own watch (Presentation API, kept running for as long as
-//   the file may be cast) or the SDK's cast state says a device is around.
-//   Chrome's discovery flaps for its first seconds (false, true, false,
-//   true…) and the SDK, set up in the middle of it, may stay on
-//   NO_DEVICES_AVAILABLE: either source is enough. A device that appears is
-//   reported at once; a loss only once both sources have said "none" for
-//   `DEVICES_LOSS_MS` (a flap doesn't hide the button). An SDK load that
-//   fails is tried again while a device is around (`SDK_ATTEMPTS`).
-// - Commands are fire-and-forget; every outcome comes back as an event.
-//   Outcomes known at once (load while not connected, disconnect with no
-//   session…) are emitted in a microtask, never from inside the call.
-// - Every event but `devices` carries the `cast` of the `connect` or
-//   `rejoin` that caused it. After `disconnect` nothing more comes for that
-//   cast but its one `sessionEnded` (a picker still open is given up: a
-//   session it starts later is ended silently).
-// - `connect()` must be called from the click handler: the SDK's device
-//   picker needs the user gesture. `rejoin()` never opens the picker: it
-//   signals a new data channel over the Cast session still up. Neither is
-//   ever ignored: what can't be served gets `sessionFailed`.
-// - `sessionStarted` only once the data channel is open (a load can start);
-//   nothing more from a link after its `receiverGone`; the SDK runs with
-//   the PAGE_SCOPED auto-join policy (no session the page didn't ask for);
-//   `chrome.cast.ErrorCode.CANCEL` → `cancelled`, every other failure →
-//   `error`.
-// - Positions are in ms, as the machine's; `seq` goes to the receiver with
-//   each command and comes back as the statuses' `ack`.
-// - `load()` serves the page's own ByteSource: the TV's reads reach the
-//   piece store as the local player's do (and steer the recovery).
-// - Every message from the receiver is checked (protocol.ts); messages for
-//   another load or data-channel attempt are dropped.
-// - Logs: none. The device's name only travels as the machine's opaque
-//   `DeviceLabel`; no file name, info-hash or magnet is sent to the receiver.
-
 import type { ByteSource } from "../player/source.ts";
 import { MAX_RATE, MIN_RATE } from "../player/speed.ts";
 import { createByteServer, type ByteServer } from "./byte-server.ts";
@@ -83,98 +32,53 @@ import {
 	type DeviceAvailability,
 } from "./sdk.ts";
 
-// ---------------------------------------------------------------- the interface the machine drives
-
-/** The machine's adapter events (machine.ts `CastEvent`), exactly. */
 export type AdapterEvent = Extract<CastEvent, { type: "devices" | "sessionStarting" | "sessionStarted" | "sessionFailed" | "sessionEnded" | "mediaStatus" | "loadFailed" | "receiverGone" }>;
 type CastBound = Exclude<AdapterEvent, { type: "devices" }>;
-/** An event without its `cast` (added by the adapter). */
 type Unbound = CastBound extends infer E ? (E extends unknown ? Omit<E, "cast"> : never) : never;
 
-/** The machine's `load` command, plus what only the page has: the file's bytes and container. */
 export interface CastLoad {
-	/** Start position, ms. */
 	at: number;
 	play: boolean;
-	/** Playback rate (clamped to the player's 1–3). */
 	rate: number;
 	seq: number;
-	/** The page's ByteSource for the file (the player's). */
 	source: ByteSource;
-	/** From `canCast(file).format`: only the name the receiver serves the file under (its Content-Type); the TV decides what plays. */
 	format: CastFormat;
-	/** The audio track to play (null or absent: the file's default). */
 	audio?: AudioChoice | null;
 }
 
 export interface CastAdapter {
-	/** Whether a device may be picked now (the last `devices` event). */
 	readonly available: boolean;
-	/**
-	 * Whether the current file may be cast, `canCast` (default false). Device
-	 * monitoring, and the SDK once a device is around, start only while it
-	 * is true; call it whenever the file changes.
-	 */
 	setCastable(castable: boolean): void;
-	/** Events, in order; returns the unsubscribe function. */
 	subscribe(listener: (event: AdapterEvent) => void): () => void;
-	/** Machine `connect`: the device picker (call it inside the click), then the receiver and the data channel. */
 	connect(command: { cast: number }): void;
-	/** Machine `rejoin`: a new data channel over the Cast session still up (no picker); else `sessionFailed`. */
 	rejoin(command: { cast: number }): void;
-	/** Machine `load` (+ source and format). */
 	load(command: CastLoad): void;
 	play(command: { seq: number }): void;
 	pause(command: { seq: number }): void;
-	/** `at` in ms. */
 	seek(command: { at: number; seq: number }): void;
 	setRate(command: { rate: number; seq: number }): void;
-	/** Machine `setAudio` (null: the file's default track). */
 	setAudio(command: { audio: AudioChoice | null; seq: number }): void;
-	/** Machine `disconnect`: one `sessionEnded` follows (at once with no session); nothing else for that cast after it. */
 	disconnect(command?: { cast?: number }): void;
-	/** Stop watching for devices and end any session (no events after this). */
 	dispose(): void;
 }
 
 export interface CastAdapterOptions {
-	/** Default: PUBLIC_CAST_APP_ID. Missing or not 8 hex digits: Cast unavailable. */
 	appId?: unknown;
-	/** The current file can be cast from the start (as `setCastable(true)`). Default false. */
 	castable?: boolean;
-	/** Default: this page. Null: Cast unavailable. */
 	env?: CastEnvironment | null;
-	/** Default: the browser's RTCPeerConnection. */
 	createPeerConnection?: CreatePeerConnection | null;
-	/** Receiver hello + data channel open, after the Cast session exists. Default 20 s (the machine's connect timer is 30 s). */
 	connectTimeoutMs?: number;
 }
 
-// ---------------------------------------------------------------- timings
-
 export const CONNECT_TIMEOUT_MS = 20_000;
-/** The picker: a little less than the machine waits for it (`pickMs`), so the adapter reports first. */
 export const REQUEST_TIMEOUT_MS = PICK_TIMEOUT_MS - 2_000;
-/** `hello` again until the receiver answers (its namespace may not be up yet: `invalid_parameter`). */
 export const HELLO_RETRY_MS = 1_000;
-/** Each side sends something at least this often… */
 export const PING_MS = 2_000;
-/** …and gives the other up after this long without a message (under the machine's 10 s `statusMs`, grace included). */
 export const SILENCE_MS = 8_000;
-/** `disconnect()` reports the end after this long if the SDK says nothing. */
 export const END_FALLBACK_MS = 3_000;
-/**
- * A data channel that closes may be the session ending (the TV stopped the
- * receiver app: its page and channel go first, the SDK's SESSION_ENDED
- * follows): `receiverGone` waits this long for it, so the machine hears
- * `sessionEnded` instead.
- */
 export const GONE_GRACE_MS = 1_000;
-/** A device gone is reported once no source has seen one for this long (Chrome's discovery flaps at first). */
 export const DEVICES_LOSS_MS = 1_500;
-/** SDK loads tried per adapter while a device is around… */
 export const SDK_ATTEMPTS = 3;
-/** …this long apart. */
 export const SDK_RETRY_MS = 5_000;
 
 const clampMs = (ms: number) => Math.round(Math.min(MAX_MS, Math.max(0, ms)));
@@ -194,13 +98,10 @@ function safeText(value: unknown): string | null {
 	}
 }
 
-/** chrome.cast.ErrorCode (a string, or an object with `code`): only the picker closed is `cancelled`. */
 function requestFailure(error: unknown): "cancelled" | "error" {
 	const code = typeof error === "string" ? error : typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
 	return code === "cancel" ? "cancelled" : "error";
 }
-
-// ---------------------------------------------------------------- the adapter
 
 interface Rtc {
 	rtc: number;
@@ -215,7 +116,6 @@ interface Attempt {
 	timer: ReturnType<typeof setTimeout>;
 	hello: ReturnType<typeof setTimeout> | undefined;
 	answered: boolean;
-	/** The receiver's hello says it can pick the audio track. */
 	audioTracks: boolean;
 	conn: Rtc | null;
 }
@@ -230,7 +130,6 @@ interface Link {
 
 interface Request {
 	cast: number;
-	/** Given up (disconnect or timeout): whatever the picker does next is ended silently. */
 	done: boolean;
 	timer: ReturnType<typeof setTimeout>;
 }
@@ -245,9 +144,7 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 	let disposed = false;
 	let available = false;
 	let watcher: { stop(): void } | null = null;
-	/** The browser's own watch (null: not watching). */
 	let presence: DeviceAvailability | null = null;
-	/** The SDK's cast state says a device is around. */
 	let sdkDevices = false;
 	let lossTimer: ReturnType<typeof setTimeout> | undefined;
 	let sdkLoading = false;
@@ -258,9 +155,7 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 	let session: CastSessionLike | null = null;
 	let sessionListener: ((namespace: string, message: unknown) => void) | null = null;
 	let device: DeviceLabel | null = null;
-	/** The cast whose session this is (its events carry it). */
 	let owner = 0;
-	/** The cast of the last connect or rejoin: the one the machine is on. */
 	let latest = 0;
 	let castable = false;
 	let requesting: Request | null = null;
@@ -285,12 +180,8 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		deliver({ type: "devices", available: value } as AdapterEvent);
 	}
 
-	// ------------------------------------------------ SDK and devices
-
-	/** A device can be picked now: the SDK is set up and a source sees one. */
 	const seen = () => sdk !== null && (presence === "available" || sdkDevices);
 
-	/** Report what the sources say: a device at once, a loss after `DEVICES_LOSS_MS` of "none". */
 	function settle(): void {
 		if (disposed) return;
 		if (seen()) {
@@ -319,7 +210,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 			return;
 		}
 		if (gone !== null) {
-			// The channel went first: the session ended, it was not lost.
 			const g = gone;
 			clearTimeout(g.timer);
 			gone = null;
@@ -333,7 +223,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		const live = link !== null;
 		dropRtc();
 		detachSession();
-		// After `receiverGone` the machine has heard the last of this session (it rejoins or gives up).
 		if (connecting) emit(cast, { type: "sessionFailed", reason: "error" });
 		else if (live) emit(cast, { type: "sessionEnded" });
 	};
@@ -343,14 +232,12 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		let ctx: CastContextLike;
 		try {
 			ctx = loaded.framework.CastContext.getInstance();
-			// PAGE_SCOPED: no session the page didn't ask for; a reload never joins the old one (the receiver ends itself).
 			ctx.setOptions({ receiverApplicationId: appId, autoJoinPolicy: loaded.chromeCast.AutoJoinPolicy.PAGE_SCOPED, resumeSavedSession: false });
 		} catch {
 			return;
 		}
 		sdk = loaded;
 		context = ctx;
-		// The browser's watch goes on: the SDK's cast state alone can stay on NO_DEVICES_AVAILABLE.
 		ctx.addEventListener(loaded.framework.CastContextEventType.CAST_STATE_CHANGED, onCastState);
 		ctx.addEventListener(loaded.framework.CastContextEventType.SESSION_STATE_CHANGED, onSessionState);
 		onCastState({ castState: ctx.getCastState() });
@@ -358,7 +245,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 
 	const supported = appId !== null && env !== null && castPlatform(env);
 
-	/** The SDK, once a device may be around (not again once set up; a failed load is tried again, `SDK_ATTEMPTS` in all). */
 	function askSdk(): void {
 		if (!env || sdk || sdkLoading || !castable || disposed || sdkAttempts >= SDK_ATTEMPTS) return;
 		clearTimeout(sdkRetry);
@@ -372,12 +258,10 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 				useSdk(loaded);
 				return;
 			}
-			// Not loaded (network, timeout): again in a while if a device is still around.
 			if (sdkAttempts < SDK_ATTEMPTS) sdkRetry = setTimeout(() => presence !== "unavailable" && askSdk(), SDK_RETRY_MS);
 		});
 	}
 
-	/** Watch for devices while the file can be cast (the SDK set up or not). */
 	function watch(): void {
 		if (!supported || !env || !appId || disposed) return;
 		if (!castable) {
@@ -398,8 +282,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 	castable = options.castable === true;
 	watch();
 
-	// ------------------------------------------------ signalling
-
 	function sendSignal(m: SenderSignal): Promise<unknown> {
 		const s = session;
 		if (!s) return Promise.reject(new Error("no session"));
@@ -415,7 +297,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		if (session === s && sessionListener) return;
 		detachSession();
 		session = s;
-		// The SDK hands the receiver's message as text; should it ever hand it parsed, it is checked as text all the same.
 		sessionListener = (_namespace, message) => onSignal(typeof message === "string" ? message : safeText(message));
 		s.addMessageListener(NAMESPACE, sessionListener);
 		try {
@@ -466,15 +347,12 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		}
 	}
 
-	// ------------------------------------------------ connecting
-
 	function begin(s: CastSessionLike, cast: number): void {
 		attachSession(s, cast);
 		const a: Attempt = { cast, rtc: ++rtcCounter, answered: false, audioTracks: false, conn: null, hello: undefined, timer: setTimeout(() => failAttempt(), connectTimeoutMs) };
 		attempt = a;
 		const hello = () => {
 			if (attempt !== a || a.answered) return;
-			// Rejected (`invalid_parameter`) while the receiver page is still starting: try again.
 			sendSignal({ t: "hello", v: PROTOCOL_VERSION }).catch(() => {});
 			a.hello = setTimeout(hello, HELLO_RETRY_MS);
 		};
@@ -558,7 +436,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		} catch {}
 	}
 
-	/** Close the attempt and the link (the Cast session stays). */
 	function dropRtc(): void {
 		if (attempt) {
 			clearTimeout(attempt.timer);
@@ -585,7 +462,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		} catch {}
 	}
 
-	/** The receiver didn't answer, WebRTC failed, a protocol mismatch or the timeout: no receiver left waiting on the TV. */
 	function failAttempt(): void {
 		const a = attempt;
 		if (!a) return;
@@ -594,7 +470,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		emit(a.cast, { type: "sessionFailed", reason: "error" });
 	}
 
-	/** The data channel closed, failed or went silent. */
 	function lost(conn: Rtc): void {
 		if (attempt?.conn === conn) {
 			failAttempt();
@@ -629,8 +504,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		emit(e.cast, { type: "sessionEnded" });
 	}
 
-	// ------------------------------------------------ data channel
-
 	function sendControl(m: SenderControl): void {
 		const dc = link?.conn.dc;
 		if (dc && dc.readyState === "open") {
@@ -663,8 +536,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		}
 	}
 
-	// ------------------------------------------------ commands
-
 	function request(ctx: CastContextLike, cast: number): void {
 		const r: Request = {
 			cast,
@@ -679,7 +550,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		requesting = r;
 		let asked: Promise<unknown>;
 		try {
-			// Synchronously, inside the click: the picker needs the user gesture.
 			asked = Promise.resolve(ctx.requestSession());
 		} catch (e) {
 			asked = Promise.reject(e);
@@ -690,7 +560,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 				clearTimeout(r.timer);
 				if (requesting === r) requesting = null;
 				if (r.done || disposed) {
-					// Given up meanwhile: no session left behind, and nothing said.
 					s?.endSession(true);
 					return;
 				}
@@ -712,7 +581,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		);
 	}
 
-	/** The SDK's session, if one is up. */
 	function liveSession(): CastSessionLike | null {
 		if (!context || !sdk) return null;
 		const s = context.getCurrentSession();
@@ -724,7 +592,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		}
 	}
 
-	/** A connect or rejoin can't start now: it fails, it is never ignored. */
 	const busy = () => requesting !== null || attempt !== null || ending !== null || gone !== null;
 
 	return {
@@ -755,8 +622,6 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 			if (disposed) return;
 			const cast = castOf(command);
 			latest = cast;
-			// The machine may give the receiver up (its status timer) while this cast's
-			// lost channel is still in its grace: the rejoin answers that.
 			if (gone !== null && gone.cast === cast) clearGone();
 			const s = busy() ? null : liveSession();
 			if (!s) {
@@ -828,12 +693,10 @@ export function createCastAdapter(options: CastAdapterOptions = {}): CastAdapter
 		disconnect(command) {
 			if (disposed) return;
 			const given = castOf(command);
-			// Its end is on its way already: that one `sessionEnded` answers this call too.
 			if (ending !== null) return;
 			clearGone();
 			const r = requesting;
 			if (r) {
-				// The picker is open: given up; a session it starts later is ended silently.
 				r.done = true;
 				clearTimeout(r.timer);
 				requesting = null;

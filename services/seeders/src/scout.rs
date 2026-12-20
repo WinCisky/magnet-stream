@@ -1,25 +1,3 @@
-//! Scouting for the streamed `/peers` (docs/architecture.md §Chunk recovery
-//! › Scouting on the VPS; decisions OQ-21, OQ-22). Every address discovery
-//! finds is probed once (`probe::probe`: connect, handshake, first
-//! messages), scored from 0 to 1, and remembered in memory so a later
-//! stream for the same info-hash gets the ranked list at once.
-//!
-//! - **Score.** About 0.5 for a completed handshake, more for a seed (or the
-//!   share of pieces), for offering the metadata, for unchoking the probe and
-//!   for a short round trip; near 0 for a dead address; [`UNKNOWN_SCORE`]
-//!   for one never probed. Scores fade toward [`UNKNOWN_SCORE`] with a
-//!   half-life, because home addresses and ports change within hours.
-//! - **Memory.** One record per info-hash, weighed in bytes (moka), with a
-//!   cap on addresses per info-hash and an idle expiry. Nothing on disk.
-//! - **Limits.** A global pool of probes (`PROBE_CONCURRENCY`), at most
-//!   `max_per_hash` probes per info-hash per `reprobe_after` window, and one
-//!   probe per (info-hash, address) at a time, shared by concurrent streams.
-//!   The per-stream limit is applied by the stream (`discovery`).
-//!
-//! Scores are advice for the browser's dial order, nothing more: the
-//! tunnel's handshake gate still decides what may be reached. Nothing here
-//! logs addresses or info-hashes.
-
 use crate::peerwire::WireError;
 use crate::probe::{self, Availability, PeerProbe, ProbeTimeouts};
 use std::collections::HashMap;
@@ -30,31 +8,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, Semaphore};
 
-/// The score of an address nobody has probed (and what every score fades to).
 pub const UNKNOWN_SCORE: f32 = 0.2;
-/// The score of an address whose probe failed, when fresh.
 const DEAD_SCORE: f32 = 0.02;
-/// Estimated bytes per remembered address: the key (32), the entry (~32)
-/// and the hash table's overhead.
 pub const ENTRY_WEIGHT: u32 = 96;
-/// Estimated fixed bytes per remembered info-hash.
 pub const SWARM_WEIGHT: u32 = 256;
-/// A probe that outlives its own deadline by this much is abandoned.
 const PROBE_SLACK: Duration = Duration::from_secs(1);
 
-/// What one probe learned about an address.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Facts {
-    /// It completed the BitTorrent handshake for this info-hash.
     pub alive: bool,
     pub seed: bool,
-    /// Share of pieces it has (0..1), if it said.
     pub have: Option<f32>,
-    /// It offers the metadata (`ut_metadata` with a `metadata_size`).
     pub md: bool,
-    /// It unchoked the probe.
     pub unchoked: bool,
-    /// TCP connect time, a round trip.
     pub rtt_ms: Option<u16>,
 }
 
@@ -71,7 +37,6 @@ impl Facts {
     }
 
     pub fn from_probe(p: &PeerProbe) -> Self {
-        // A handshake completed, then the peer went quiet: still reachable.
         let alive = p.connect_ms.is_some() && matches!(p.error, None | Some(WireError::Timeout));
         if !alive {
             return Self::dead();
@@ -101,7 +66,6 @@ impl Facts {
         }
     }
 
-    /// The score when just probed, in 0..=1.
     pub fn base_score(&self) -> f32 {
         if !self.alive {
             return DEAD_SCORE;
@@ -125,7 +89,6 @@ impl Facts {
     }
 }
 
-/// A remembered probe result.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Entry {
     pub facts: Facts,
@@ -133,7 +96,6 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// The score now: the base score faded toward [`UNKNOWN_SCORE`].
     pub fn score(&self, now: Instant, half_life: Duration) -> f32 {
         decay(
             self.facts.base_score(),
@@ -154,34 +116,24 @@ pub fn decay(base: f32, age: Duration, half_life: Duration) -> f32 {
 #[derive(Debug, Clone)]
 pub struct ScoutSettings {
     pub timeouts: ProbeTimeouts,
-    /// Probes per info-hash within one `reprobe_after` window.
     pub max_per_hash: usize,
-    /// An address probed more recently than this is not probed again.
     pub reprobe_after: Duration,
     pub half_life: Duration,
-    /// A record nobody used for this long is dropped.
     pub idle: Duration,
-    /// Byte budget of the whole memory.
     pub cache_bytes: u64,
-    /// Addresses remembered per info-hash.
     pub max_addrs: usize,
 }
 
 pub type ProbeFuture = Pin<Box<dyn Future<Output = PeerProbe> + Send>>;
-/// How an address is probed (the real `probe::probe`, or a fake in tests).
 pub type Prober = Arc<dyn Fn(SocketAddr, [u8; 20], ProbeTimeouts) -> ProbeFuture + Send + Sync>;
 
 pub fn real_prober() -> Prober {
     Arc::new(|addr, info_hash, timeouts| Box::pin(probe::probe(addr, info_hash, timeouts)))
 }
 
-/// What [`Scout::ask`] decided for an address.
 pub enum Ask {
-    /// Probed recently: here is what we know.
     Fresh(Entry),
-    /// A probe is running (perhaps for another stream): wait for it.
     Wait(watch::Receiver<Option<Entry>>),
-    /// This info-hash used its probe budget: report the address unprobed.
     OverBudget,
 }
 
@@ -203,7 +155,6 @@ pub struct Scout {
 }
 
 impl Scout {
-    /// `permits` is the global probe pool (`PROBE_CONCURRENCY`).
     pub fn new(settings: ScoutSettings, prober: Prober, permits: Arc<Semaphore>) -> Arc<Self> {
         let memory = moka::future::Cache::builder()
             .weigher(|_: &[u8; 20], record: &Record| weigh(record))
@@ -223,8 +174,6 @@ impl Scout {
         &self.settings
     }
 
-    /// Every address of `info_hash` probed within `reprobe_after`, best
-    /// first (alive ones by score, then the dead).
     pub async fn fresh(&self, info_hash: [u8; 20]) -> Vec<(SocketAddr, Entry)> {
         let Some(record) = self.memory.get(&info_hash).await else {
             return Vec::new();
@@ -250,8 +199,6 @@ impl Scout {
         out
     }
 
-    /// Fresh facts, a probe to wait for (started now or shared), or "over
-    /// budget".
     pub async fn ask(self: &Arc<Self>, info_hash: [u8; 20], addr: SocketAddr) -> Ask {
         let key = (info_hash, addr);
         if let Some(tx) = lock(&self.inflight).get(&key) {
@@ -297,7 +244,6 @@ impl Scout {
         let Ok(_permit) = self.permits.clone().acquire_owned().await else {
             return;
         };
-        // Every stream waiting for it went away while it queued: skip it.
         let wanted = lock(&self.inflight)
             .get(&key)
             .is_some_and(|tx| tx.receiver_count() > 0);
@@ -320,16 +266,12 @@ impl Scout {
             probed_at: Instant::now(),
         };
         self.remember(info_hash, addr, entry).await;
-        // Bound first: as the tail expression, the guard would outlive
-        // `_cleanup`, whose drop takes the same lock.
         let waiting = lock(&self.inflight).remove(&key);
         if let Some(tx) = waiting {
             tx.send_replace(Some(entry));
         }
     }
 
-    /// Store a probe result, keeping at most `max_addrs` per info-hash
-    /// (the oldest dead entry goes first, then the oldest of all).
     pub async fn remember(&self, info_hash: [u8; 20], addr: SocketAddr, entry: Entry) {
         let record = self.record(info_hash).await;
         {
@@ -348,7 +290,6 @@ impl Scout {
             }
             memory.entries.insert(addr, entry);
         }
-        // Insert again so the cache re-weighs the record.
         self.memory.insert(info_hash, record).await;
     }
 
@@ -364,7 +305,6 @@ impl Scout {
             .await
     }
 
-    /// Bytes the memory holds by its own estimate (after pending evictions).
     #[cfg(test)]
     pub async fn weighted_size(&self) -> u64 {
         self.memory.run_pending_tasks().await;
@@ -389,8 +329,6 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Removes an in-flight probe however its task ends (done, skipped,
-/// panicked), so waiters see the sender drop instead of hanging.
 struct InflightGuard {
     scout: Arc<Scout>,
     key: ProbeKey,
@@ -443,7 +381,6 @@ mod tests {
         SocketAddr::from(([10, (i >> 16) as u8, (i >> 8) as u8, i as u8], 6881))
     }
 
-    /// A prober that answers "alive seed" after `delay` and counts calls.
     fn counting(delay: Duration, calls: Arc<AtomicUsize>) -> Prober {
         Arc::new(move |_, _, _| {
             let calls = calls.clone();
@@ -470,7 +407,6 @@ mod tests {
         assert!(partial.alive && !partial.seed && !partial.md && !partial.unchoked);
         assert_eq!(partial.have, Some(0.25));
 
-        // Handshake done, then silence: reachable.
         let quiet = PeerProbe {
             error: Some(WireError::Timeout),
             ..alive_probe(Availability::Unknown, false, false)
@@ -543,7 +479,6 @@ mod tests {
         assert!(ea.facts.alive);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(matches!(scout.ask([1; 20], addr(1)).await, Ask::Fresh(_)));
-        // Another info-hash is another probe.
         assert!(matches!(scout.ask([2; 20], addr(1)).await, Ask::Wait(_)));
         assert_eq!(scout.fresh([1; 20]).await.len(), 1);
     }
@@ -559,7 +494,6 @@ mod tests {
         drop(held);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(calls.load(Ordering::SeqCst), 0);
-        // And a new ask starts over rather than waiting on a dead probe.
         let Ask::Wait(mut rx) = scout.ask([1; 20], addr(1)).await else {
             panic!("expected a wait");
         };
@@ -638,7 +572,6 @@ mod tests {
         let kept = scout.fresh([1; 20]).await;
         assert_eq!(kept.len(), 10);
         assert!(kept.iter().all(|(_, e)| e.facts.alive));
-        // Best first.
         assert!(kept
             .windows(2)
             .all(|w| w[0].1.score(now, settings().half_life)
@@ -680,7 +613,6 @@ mod tests {
         let size = scout.weighted_size().await;
         assert!(size <= budget, "{size} > {budget}");
         assert!(size > 0);
-        // A full record weighs what the estimate says.
         assert_eq!(
             u64::from(SWARM_WEIGHT + 100 * ENTRY_WEIGHT),
             u64::from(weigh(&Arc::new(Mutex::new(Memory {

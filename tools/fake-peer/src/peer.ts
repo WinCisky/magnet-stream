@@ -1,10 +1,3 @@
-// A scriptable BitTorrent peer for tests: serves a FakeTorrent over the
-// peer-wire protocol on TCP, with configurable misbehaviour. Listens on
-// loopback and an ephemeral port unless told otherwise. With `listen:
-// false` it is reachable only by its own outbound connections (a peer
-// behind NAT): it dials `connectTo` and the peers an HTTP `tracker` names,
-// and starts the handshake itself.
-
 import { randomBytes } from "node:crypto";
 import net from "node:net";
 import { bdecode, bencode, concat, type BDecoded } from "./bencode.ts";
@@ -29,7 +22,6 @@ export const MSG = {
 	HASH_REJECT: 23,
 } as const;
 
-/** Extension ids this peer assigns in its BEP 10 handshake (`m`). */
 export const OUR_EXTENSIONS = { ut_metadata: 1, ut_pex: 2 } as const;
 export const METADATA_PIECE = 16 * 1024;
 const MAX_MESSAGE = 1 << 20;
@@ -37,78 +29,40 @@ const MAX_REQUEST = 128 * 1024;
 const PROTOCOL = Buffer.from("BitTorrent protocol", "latin1");
 
 export interface PeerBehaviour {
-	/** Listen address (default 127.0.0.1). */
 	host?: string;
-	/** Listen port (default 0: ephemeral). */
 	port?: number;
-	/** Pieces held: all (default), none, or a list (partial peer, sent as a bitfield). */
 	have?: "all" | "none" | readonly number[];
-	/** BEP 6 fast extension (default true): have-all/none, reject. */
 	fast?: boolean;
-	/** BEP 10 extension protocol (default true): reqq, ut_metadata, ut_pex. */
 	extensions?: boolean;
-	/** Request queue depth advertised in the extension handshake (default 500). */
 	reqq?: number;
-	/** Unchoke on interested (default true). false: never unchoke. */
 	unchoke?: boolean;
-	/** Delay before the unchoke (default 0). */
 	unchokeDelayMs?: number;
-	/** Minimum gap between served blocks, so a download lasts long enough to interrupt. */
 	blockGapMs?: number;
-	/** Choke (and reject, with fast) once this many blocks were served. */
 	chokeAfterBlocks?: number;
-	/** Hang up right after the handshake. */
 	closeAfterHandshake?: boolean;
-	/** Hang up once this many blocks were served. */
 	closeAfterBlocks?: number;
-	/** Serve corrupted bytes: for every piece (true) or the listed ones. */
 	corrupt?: boolean | readonly number[];
-	/** Answer the handshake with another info-hash. */
 	wrongInfoHash?: boolean;
-	/** Wait this long before answering the handshake. */
 	handshakeDelayMs?: number;
-	/** Never answer the handshake (the connection stays open, silent). */
 	silent?: boolean;
-	/** Answer with these bytes instead of a handshake (a non-BitTorrent server). */
 	respondWith?: Uint8Array;
-	/** Serve the info dict over ut_metadata, BEP 9 (default true). */
 	metadata?: boolean;
-	/** Serve an info dict with one byte flipped (its hash no longer matches). */
 	metadataCorrupt?: boolean;
-	/** Hang up after serving this many ut_metadata pieces. */
 	closeAfterMetadataPieces?: number;
-	/** Advertise this `metadata_size` instead of the real one. */
 	metadataSize?: number;
-	/** BEP 52 hash requests: answer (default), reject them, or answer with corrupted hashes. */
 	hashes?: "serve" | "reject" | "corrupt";
-	/** Addresses (`ip:port`, `[ip6]:port`) to announce with ut_pex, BEP 11. */
 	pex?: readonly string[];
-	/** 20-byte peer id (default `-FP0001-` + random). */
 	peerId?: Uint8Array;
-	/**
-	 * Tit-for-tat leecher (M3-12): never unchoke on interest alone; unchoke a
-	 * connection once it uploaded `titForTatBytes` of good blocks to us. It
-	 * is interested in what the remote has and it lacks (`have`), and
-	 * requests it while unchoked.
-	 */
 	titForTat?: boolean;
-	/** Bytes a connection must upload to a tit-for-tat leecher before it unchokes it (default 16 KiB). */
 	titForTatBytes?: number;
-	/** Requests a tit-for-tat leecher keeps outstanding per connection (default 8). */
 	leechQueue?: number;
-	/** Stop reading right after answering the handshake (a peer that never reads: its TCP window fills). */
 	noRead?: boolean;
-	/** Accept inbound connections (default true). false: outbound only, like a peer behind NAT. */
 	listen?: boolean;
-	/** Dial these addresses (`ip:port`) and serve them, starting the handshake. */
 	connectTo?: readonly string[];
-	/** HTTP tracker announce URL: announce, then dial every peer it returns (once per address). */
 	tracker?: string;
-	/** Re-announce period to `tracker` (default 500 ms). */
 	announceIntervalMs?: number;
 }
 
-/** What a peer received from the other side (all connections). */
 export interface ReceivedStats {
 	bitfield: number;
 	have: number;
@@ -119,11 +73,8 @@ export interface ReceivedStats {
 	interested: number;
 	piece: number;
 	reject: number;
-	/** Payload bytes of `piece` messages received. */
 	bytes: number;
-	/** Blocks received that differ from the torrent's data. */
 	badBlocks: number;
-	/** ut_metadata pieces received (data). */
 	metadataPieces: number;
 }
 
@@ -134,32 +85,22 @@ export interface PeerStats {
 	requests: number;
 	served: number;
 	rejected: number;
-	/** Ids of the first two messages each connection received after the handshake. */
 	firstMessages: number[];
 	metadataRequests: number;
 	hashRequests: number;
 	pexSent: number;
-	/** Messages received that this peer never expects from a leecher that doesn't upload (piece, unchoke...). */
 	unexpected: number[];
-	/** `cancel` messages received. */
 	cancels: number;
-	/** Delayed blocks (blockGapMs) not sent because they were cancelled first. */
 	cancelled: number;
-	/** Piece of every block sent, in order (the first 100,000). */
 	servedPieces: number[];
-	/** Messages received from the other side. */
 	received: ReceivedStats;
-	/** Tit-for-tat leecher: connections it unchoked because they uploaded to it. */
 	titForTatUnchokes: number;
 }
 
 export interface FakePeer {
 	host: string;
-	/** 0 when it does not listen. */
 	port: number;
-	/** `127.0.0.1:6881` or `[::1]:6881`; empty when it does not listen. */
 	addr: string;
-	/** Magnet with an `x.pe` hint pointing at this peer. */
 	magnet: string;
 	torrent: FakeTorrent;
 	stats: PeerStats;
@@ -183,7 +124,6 @@ export function extended(extId: number, dict: Parameters<typeof bencode>[0], tra
 	return frame(MSG.EXTENDED, concat([Uint8Array.of(extId), body, trailer ?? new Uint8Array(0)]));
 }
 
-/** Start a fake peer serving `torrent`. */
 export async function startFakePeer(options: StartOptions): Promise<FakePeer> {
 	const { torrent } = options;
 	const b = {
@@ -252,10 +192,8 @@ export async function startFakePeer(options: StartOptions): Promise<FakePeer> {
 		let remoteExt: Map<string, BDecoded> | undefined;
 		let served = 0;
 		let metadataServed = 0;
-		/** Paced blocks (blockGapMs) not sent yet, in request order. */
 		const queue: { key: string; deliver: () => void }[] = [];
 		let pumping = false;
-		// Tit-for-tat leecher: what the remote has, what we asked of it, what it gave us.
 		let remoteInterested = false;
 		let remoteAll = false;
 		let remoteBits: Uint8Array | undefined;
@@ -299,7 +237,7 @@ export async function startFakePeer(options: StartOptions): Promise<FakePeer> {
 			PROTOCOL.copy(reply, 1);
 			if (b.extensions) reply[25] |= 0x10;
 			if (b.fast) reply[27] |= 0x04;
-			if (torrent.version !== 1) reply[27] |= 0x10; // BEP 52 v2 bit
+			if (torrent.version !== 1) reply[27] |= 0x10;
 			(b.wrongInfoHash ? randomBytes(20) : Buffer.from(torrent.infoHash)).copy(reply, 28);
 			Buffer.from(peerId).copy(reply, 48);
 			send(reply);
@@ -323,7 +261,6 @@ export async function startFakePeer(options: StartOptions): Promise<FakePeer> {
 			afterHandshake();
 		};
 
-		// The initiator speaks first; the remote's handshake then completes it.
 		if (initiator) writeHandshake();
 
 		const onExtended = (payload: Buffer) => {
@@ -369,7 +306,6 @@ export async function startFakePeer(options: StartOptions): Promise<FakePeer> {
 			if (b.fast) send(frame(MSG.REJECT, payload.subarray(0, 12)));
 		};
 
-		/** BEP 52 hash request: `pieces root[32] base u32 index u32 length u32 proof layers u32`. */
 		const onHashRequest = (payload: Buffer) => {
 			if (payload.length !== 48) return;
 			stats.hashRequests++;
@@ -411,8 +347,6 @@ export async function startFakePeer(options: StartOptions): Promise<FakePeer> {
 				send(pieceFrame);
 				if (b.closeAfterBlocks !== undefined && served >= b.closeAfterBlocks) socket.end();
 			};
-			// Paced: one block per gap, in request order; a cancelled block
-			// leaves the queue without using a slot.
 			if ((b.blockGapMs ?? 0) > 0) {
 				queue.push({ key: `${piece}:${begin}`, deliver });
 				if (!pumping) pump();
@@ -430,7 +364,6 @@ export async function startFakePeer(options: StartOptions): Promise<FakePeer> {
 		const remoteHas = (p: number) => remoteAll || remoteHaves.has(p) || (remoteBits !== undefined && (remoteBits[p >> 3] & (0x80 >> (p & 7))) !== 0);
 		const wanted = (p: number) => !holds(p) && remoteHas(p);
 
-		/** Tit-for-tat leecher: unchoke a connection that uploaded enough to us. */
 		const titForTat = () => {
 			if (!b.titForTat || unchoked || !remoteInterested || uploadedToUs < (b.titForTatBytes ?? 16 * 1024)) return;
 			unchoked = true;
@@ -438,7 +371,6 @@ export async function startFakePeer(options: StartOptions): Promise<FakePeer> {
 			send(frame(MSG.UNCHOKE));
 		};
 
-		/** Tit-for-tat leecher: be interested in what the remote has and ask for it while unchoked. */
 		const leech = () => {
 			if (!b.titForTat || socket.destroyed) return;
 			let any = false;
@@ -608,7 +540,6 @@ export async function startFakePeer(options: StartOptions): Promise<FakePeer> {
 	const port = listening ? (server.address() as net.AddressInfo).port : 0;
 	const addr = !listening ? "" : b.host.includes(":") ? `[${b.host}]:${port}` : `${b.host}:${port}`;
 
-	// Outbound: one connection per address at a time.
 	let stopped = false;
 	const dialled = new Set<string>();
 	const dial = (address: string) => {
@@ -655,7 +586,6 @@ export async function startFakePeer(options: StartOptions): Promise<FakePeer> {
 	};
 }
 
-/** One HTTP tracker announce (BEP 3, compact): the IPv4 peers it returns. */
 export async function trackerPeers(tracker: string, infoHash: Uint8Array, peerId: Uint8Array, port: number): Promise<string[]> {
 	const enc = (bytes: Uint8Array) => Array.from(bytes, (x) => `%${x.toString(16).padStart(2, "0")}`).join("");
 	const sep = tracker.includes("?") ? "&" : "?";
@@ -671,12 +601,6 @@ export async function trackerPeers(tracker: string, infoHash: Uint8Array, peerId
 	return out;
 }
 
-/**
- * The `hashes` payload for a hash request, or undefined to reject it: the
- * request header, `length` hashes of layer `base` from `index`, then up to
- * `proof layers` uncle hashes from the requested subtree's root upwards
- * (the root itself is never sent).
- */
 export function hashAnswer(torrent: FakeTorrent, request: Uint8Array, mode: "serve" | "reject" | "corrupt"): Uint8Array | undefined {
 	if (mode === "reject" || request.length !== 48) return undefined;
 	const view = new DataView(request.buffer, request.byteOffset, request.byteLength);
@@ -705,7 +629,6 @@ function havePredicate(have: "all" | "none" | readonly number[], pieceCount: num
 	return (p) => set.has(p);
 }
 
-/** ut_pex payload announcing `addrs` (IPv4 in `added`, IPv6 in `added6`). */
 export function pexMessage(addrs: readonly string[]): Parameters<typeof bencode>[0] {
 	const v4: Uint8Array[] = [];
 	const v6: Uint8Array[] = [];

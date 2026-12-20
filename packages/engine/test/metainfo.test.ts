@@ -3,7 +3,6 @@ import { blockCount, blockLength, fileRange, parseInfoDict, pieceSize, verifyPie
 import { encode, sha1, toHex } from "./helpers.ts";
 
 async function multiFile() {
-	// Three files across 5 pieces of 32 KiB; total 150_000 bytes.
 	const lengths = [1_000, 140_000, 9_000];
 	const total = lengths.reduce((a, b) => a + b, 0);
 	const pieces = new Uint8Array(Math.ceil(total / 32_768) * 20).fill(7);
@@ -78,7 +77,6 @@ describe("parseInfoDict", () => {
 			firstPiece: 4,
 			lastPiece: 4,
 		});
-		// The verified info dict wins over a listing with a stale offset.
 		expect(fileRange(meta, { path: "movie.mkv", offset: 5, size: 140_000 })).toMatchObject({ offset: 1_000 });
 	});
 

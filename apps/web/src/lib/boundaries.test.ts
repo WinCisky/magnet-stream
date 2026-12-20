@@ -1,7 +1,3 @@
-// The player and chunk recovery stay independent: the video page is the
-// only place that joins them (a torrent file's stream is the player's
-// ByteSource), so either side can be reworked alone.
-
 import { describe, expect, it } from "vitest";
 
 const player = import.meta.glob<string>("./player/*.{ts,svelte}", { query: "?raw", import: "default", eager: true });

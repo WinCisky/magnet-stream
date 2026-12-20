@@ -20,7 +20,6 @@ function receiver() {
 		show: (s) => screen.push(s),
 		stop: () => stopped++,
 	});
-	// An offerer for the receiver to answer (the sender's side).
 	const offerer = net.create({}) as unknown as FakePeerConnection;
 	offerer.createDataChannel("bytes");
 	return { session, net, sent, screen, media, offerer, stopped: () => stopped, run: (ms: number) => vi.advanceTimersByTimeAsync(ms) };
@@ -34,7 +33,7 @@ describe("receiver session", () => {
 		await r.offerer.createOffer();
 		r.session.onSignal(encode({ t: "offer", rtc: 1, sdp: SDP }), "stranger");
 		await r.run(10);
-		expect(r.net.all).toHaveLength(1); // no answering connection made
+		expect(r.net.all).toHaveLength(1);
 		r.session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION }), "sender-a");
 		expect(r.sent).toEqual([{ to: "sender-a", text: encode({ t: "hello", v: PROTOCOL_VERSION, audioTracks: false }) }]);
 		r.session.onSignal(encode({ t: "offer", rtc: 1, sdp: SDP }), "sender-b");
@@ -86,7 +85,6 @@ describe("receiver session", () => {
 	});
 });
 
-/** A receiver with its data channel open to an in-memory sender; `serve` may be held back. */
 async function connected(serve?: Parameters<typeof createReceiverSession>[0]["serve"], options: { audioTracks?: boolean } = {}) {
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
 	const net = fakeNetwork();
@@ -244,7 +242,6 @@ describe("receiver session: loads and commands", () => {
 	});
 });
 
-/** The element has the file's metadata and first frame (what FakeMedia does once it has read a real source). */
 function loadedMedia(media: FakeMedia, tracks: string[] | null = null): void {
 	media.duration = 120;
 	media.readyState = 4;
@@ -268,14 +265,11 @@ describe("receiver session: the audio track", () => {
 		const r = receiver();
 		r.session.onSignal(encode({ t: "hello", v: 1 }), "old-page");
 		expect(r.sent).toEqual([{ to: "old-page", text: encode({ t: "hello", v: PROTOCOL_VERSION }) }]);
-		// What an old sender's parser accepts: exactly {t, v}.
 		expect(Object.keys(JSON.parse(r.sent[0].text))).toEqual(["t", "v"]);
 		expect(r.screen.at(-1)).toBe("outdated");
-		// A sender of a newer version: the full hello (it judges), the same line on the TV.
 		r.session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION + 1 }), "new-page");
 		expect(JSON.parse(r.sent[1].text)).toEqual({ t: "hello", v: PROTOCOL_VERSION, audioTracks: false });
 		expect(r.screen.at(-1)).toBe("outdated");
-		// The current version: connecting.
 		r.session.onSignal(encode({ t: "hello", v: PROTOCOL_VERSION }), "page");
 		expect(r.screen.at(-1)).toBe("connecting");
 		r.session.dispose();
@@ -293,7 +287,6 @@ describe("receiver session: the audio track", () => {
 		await r.run(10);
 		expect(r.media.audioTracks!.map((t) => t.enabled)).toEqual([true, false]);
 		expect(r.statuses().at(-1)).toMatchObject({ ack: 5 });
-		// Another load's command, or a malformed one: nothing changes.
 		r.send({ t: "audio", id: 2, audio: { index: 1, lang: "eng", codec: "aac" }, seq: 6 });
 		r.send({ t: "audio", id: 1, audio: { index: 1, lang: "English", codec: "aac" }, seq: 7 });
 		await r.run(10);
@@ -319,7 +312,6 @@ describe("receiver session: the TV's remote (local commands)", () => {
 		const r = await connected();
 		r.send(load(1, 0, 3));
 		await r.run(10);
-		// Not loaded yet: nothing to act on.
 		expect(r.session.local({ t: "toggle" })).toBe(false);
 		loadedMedia(r.media);
 		await r.run(1);
@@ -333,7 +325,6 @@ describe("receiver session: the TV's remote (local commands)", () => {
 		await r.run(5);
 		expect(r.media.currentTime).toBe(70);
 		expect(r.statuses().at(-1)).toMatchObject({ state: "paused", at: 70_000, ack: 3 });
-		// Past the end: at the end.
 		r.session.local({ t: "seek", at: 500_000 });
 		expect(r.media.currentTime).toBe(120);
 		r.session.local({ t: "seek", at: -5 });

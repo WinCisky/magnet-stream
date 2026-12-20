@@ -1,24 +1,3 @@
-// .torrent files as input (IMP-01; docs/improvements.md):
-//
-//   chromium (system or CHROMIUM_PATH) + one local web seed + /peers stub
-//   (no peer, no info line) + the site's primary gateway + the site's
-//   production build
-//
-// A torrent nobody seeds over BitTorrent and the VPS knows nothing about:
-// its only data source is a web seed named by the .torrent file's
-// top-level `url-list` (outside the info dict: the info dict names none,
-// and the magnet of the same torrent would carry none). A file that is not
-// a torrent is refused first (picked with the file input), then the real
-// one is dropped on the input box. The file list comes from the file at
-// once: the stub has no `info` line to give, nothing asks `/metadata`, and
-// no peer is ever dialled (so no `ut_metadata`). The `/peers` stream is
-// still asked, with the file's tracker. Every piece is verified, the
-// bytes are on the `webseed` path, and the session's metadata source is
-// `file`. A reload (the URL holds the file's magnet) lists the files again
-// from session memory, without the file.
-//
-//   npm run e2e:torrent-file -w tools/e2e
-
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -28,7 +7,6 @@ import { freePort, startPeersStub } from "@magnet-stream/harness";
 import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
 const MiB = 1024 * 1024;
-/** The file list must show this soon after the drop (no metadata wait). */
 const LIST_MS = 5_000;
 const TRACKER = "udp://tracker.example.invalid:6969/announce";
 
@@ -49,7 +27,6 @@ async function main(): Promise<void> {
 	seed = await startFakeWebSeed(torrent);
 	const file = torrentFile(torrent, { announce: TRACKER, urlList: [seed.url], comment: "e2e" });
 
-	// No peer, no info line: the file is the only way to the file list.
 	const stub = await startPeersStub(() => []);
 	try {
 		const port = await freePort();
@@ -74,13 +51,11 @@ async function main(): Promise<void> {
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
 		await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 30_000 });
 
-		// 1. Not a torrent (through the file picker): refused, nothing started.
 		await page.getByTestId("torrent-file-input").setInputFiles({ name: "notes.torrent", mimeType: "application/x-bittorrent", buffer: Buffer.from("not bencode at all") });
 		const refused = await page.getByTestId("lookup-error").innerText({ timeout: 10_000 });
 		check(/not a valid \.torrent/i.test(refused), `a file that is not a torrent: "${refused}"`);
 		check(peersRequests.length === 0, "a refused file started a session");
 
-		// 2. The real file, dropped on the input box.
 		const started = Date.now();
 		await drop(page, "film.torrent", file);
 		await page.locator("p", { hasText: "recovered" }).first().waitFor({ timeout: LIST_MS });
@@ -95,21 +70,17 @@ async function main(): Promise<void> {
 		check(peersRequests.length === 1 && peersRequests[0].searchParams.get("ih") === torrent.infoHashHex, `/peers requests: ${peersRequests.length}`);
 		const sent = peersRequests[0]?.searchParams.get("magnet") ?? "";
 		check(new URLSearchParams(sent.slice(sent.indexOf("?") + 1)).getAll("tr").includes(TRACKER), "the /peers request doesn't carry the file's tracker");
-		// The URL holds the file's magnet: the info-hash and the web seed, for a reload.
 		const url = new URL(page.url());
 		const magnet = url.searchParams.get("magnet") ?? "";
 		check(magnet.includes(`urn:btih:${torrent.infoHashHex}`) && magnet.includes(`ws=${encodeURIComponent(seed.url)}`), `the page's URL: ${url.search.slice(0, 120)}`);
 		console.log(`.torrent file: file list in ${listMs} ms, ${torrent.totalLength} bytes in ${(ms / 1000).toFixed(1)} s from the url-list web seed (${seed.stats.requests} range requests)`);
 
-		// 3. Reload: the magnet in the URL, the info dict from session memory.
 		const servedBefore = seed.stats.served;
-		// The diagnostics are written 15 s after a change (recorder.ts): let the file's session be kept.
 		await page.waitForTimeout(16_000);
 		await page.reload({ waitUntil: "domcontentloaded" });
 		await page.locator("p", { hasText: "recovered" }).first().waitFor({ timeout: 30_000 });
 		check(metadataRequests.length === 0, `${metadataRequests.length} /metadata requests after the reload`);
 
-		// 4. The diagnostics: metadata from the file, then the cache; bytes on the web seed path only.
 		await page.getByRole("button", { name: "Home" }).click();
 		await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 10_000 });
 		await page.waitForTimeout(5_500);
@@ -134,12 +105,10 @@ async function main(): Promise<void> {
 	}
 }
 
-/** Drop a file on the magnet box, as a user dragging it from the desktop. */
 async function drop(page: Page, name: string, bytes: Uint8Array): Promise<void> {
 	const box = page.getByTestId("magnet-box");
 	const dataTransfer = await page.evaluateHandle(
 		([fileName, b64]) => {
-			// Browser-side code: the DOM types aren't loaded here.
 			const g = globalThis as unknown as {
 				DataTransfer: new () => { items: { add(file: unknown): void } };
 				File: new (parts: unknown[], name: string, opts: { type: string }) => unknown;

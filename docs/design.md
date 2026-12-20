@@ -1,9 +1,9 @@
 # UI design
 
-The reference for every screen of `apps/web`. Each task of the UX round
-(`implementation-plan.json`, milestones U1…U5) follows this document, and
-U5 audits the whole app against it (`docs/design-audit.md`). If a task and
-this document disagree on layout, ask the human. Don't pick one.
+The reference for every screen of `apps/web`: UI work follows this
+document, and `npm run e2e:layout -w tools/e2e` checks the app against it.
+If a change and this document disagree on layout, ask the human. Don't
+pick one.
 
 Most of what the app looks like today is right: a neutral shadcn-svelte
 theme, one content width, a prompt-like home, a dark video frame. This

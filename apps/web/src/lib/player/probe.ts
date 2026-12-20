@@ -1,25 +1,11 @@
-// Which codecs an MP4 or WebM file holds, read from its own index (MP4:
-// the sample descriptions in `moov`; WebM: the `Tracks` element) through
-// the player's ByteSource, so the page can pick the browser's own player
-// or libmedia before either loads (codecs.ts `nativePlayable`). Reads wait
-// for their pieces like any player read (the picker fetches a file's head
-// and tail first); nothing here touches the network. Every size read from
-// the file is checked: a malformed or unusual file gives null (libmedia
-// plays it), never a wrong answer.
-
 import type { MediaCodecs } from "./codecs";
 import type { ByteSource } from "./source";
 
-/** Largest `moov` read (a 3 h film's is a few MiB). */
 const MAX_MOOV = 64 * 1024 * 1024;
-/** Largest WebM `Tracks` read. */
 const MAX_TRACKS = 1024 * 1024;
-/** Top-level boxes (or Segment children) looked at before giving up. */
 const MAX_ELEMENTS = 64;
-/** Tracks reported, at most. */
 const MAX_TRACK_COUNT = 64;
 
-/** The codecs of an MP4 (`mp4`, `m4v`) or WebM (`webm`) file; null: another container, or unreadable. */
 export async function probeCodecs(source: ByteSource, ext: string, signal?: AbortSignal): Promise<MediaCodecs | null> {
 	try {
 		if (ext === "mp4" || ext === "m4v") return await probeMp4(source, signal);
@@ -30,7 +16,6 @@ export async function probeCodecs(source: ByteSource, ext: string, signal?: Abor
 	return null;
 }
 
-/** Exactly `length` bytes at `offset` (fewer only at the end of the file). */
 async function readAt(source: ByteSource, offset: number, length: number, signal?: AbortSignal): Promise<Uint8Array> {
 	const out = new Uint8Array(length);
 	let got = 0;
@@ -44,8 +29,6 @@ async function readAt(source: ByteSource, offset: number, length: number, signal
 
 const fourcc = (d: Uint8Array, at: number) => String.fromCharCode(d[at], d[at + 1], d[at + 2], d[at + 3]);
 const u32 = (d: Uint8Array, at: number) => ((d[at] << 24) | (d[at + 1] << 16) | (d[at + 2] << 8) | d[at + 3]) >>> 0;
-
-// --- MP4 ---------------------------------------------------------------------
 
 const MP4_CODECS: Record<string, string> = {
 	avc1: "h264",
@@ -94,12 +77,10 @@ async function probeMp4(source: ByteSource, signal?: AbortSignal): Promise<Media
 
 interface Box {
 	type: string;
-	/** Payload [start, end) within the buffer. */
 	start: number;
 	end: number;
 }
 
-/** The boxes in d[start, end), or null if a size doesn't fit. */
 function boxes(d: Uint8Array, start: number, end: number): Box[] | null {
 	const out: Box[] = [];
 	for (let at = start; at + 8 <= end; ) {
@@ -132,7 +113,6 @@ function parseMoov(d: Uint8Array): MediaCodecs | null {
 		const stsd = mdia && pathOf(d, mdia, ["minf", "stbl", "stsd"]);
 		if (!hdlr || !stsd || hdlr.end - hdlr.start < 12 || stsd.end - stsd.start < 8) return null;
 		const handler = fourcc(d, hdlr.start + 8);
-		// Full box: version and flags, then the entry count, then the entries.
 		const entries = boxes(d, stsd.start + 8, stsd.end);
 		if (!entries || entries.length === 0) return null;
 		const codec = sampleCodec(d, entries[0]);
@@ -152,19 +132,16 @@ function pathOf(d: Uint8Array, from: Box, path: string[]): Box | null {
 	return box;
 }
 
-/** A sample entry's codec name ("h264", "aac"…), or "?" and its fourcc. */
 function sampleCodec(d: Uint8Array, entry: Box): string {
 	if (entry.type === "mp4a") return mp4aCodec(d, entry);
 	return MP4_CODECS[entry.type] ?? `?${entry.type.replace(/[^\x20-\x7e]/g, "_")}`;
 }
 
-/** AAC or MP3 in `mp4a`, from the esds object type (AAC if it can't be read). */
 function mp4aCodec(d: Uint8Array, entry: Box): string {
-	// AudioSampleEntry: 28 bytes of fields, then its boxes (esds).
 	const inner = boxes(d, entry.start + 28, entry.end);
 	const esds = inner?.find((b) => b.type === "esds");
 	if (!esds) return "aac";
-	let at = esds.start + 4; // version and flags
+	let at = esds.start + 4;
 	const descriptor = (tag: number): boolean => {
 		if (at >= esds.end || d[at] !== tag) return false;
 		at++;
@@ -174,16 +151,14 @@ function mp4aCodec(d: Uint8Array, entry: Box): string {
 	if (!descriptor(0x03)) return "aac";
 	if (at + 3 > esds.end) return "aac";
 	const flags = d[at + 2];
-	at += 3; // ES_ID, flags
-	if (flags & 0x80) at += 2; // dependsOn_ES_ID
-	if (flags & 0x40) at += 1 + (d[at] ?? 0); // URL
-	if (flags & 0x20) at += 2; // OCR_ES_ID
+	at += 3;
+	if (flags & 0x80) at += 2;
+	if (flags & 0x40) at += 1 + (d[at] ?? 0);
+	if (flags & 0x20) at += 2;
 	if (!descriptor(0x04) || at >= esds.end) return "aac";
 	const objectType = d[at];
 	return objectType === 0x69 || objectType === 0x6b ? "mp3" : "aac";
 }
-
-// --- WebM (Matroska) ---------------------------------------------------------
 
 const EBML = 0x1a45dfa3;
 const SEGMENT = 0x18538067;
@@ -210,11 +185,9 @@ const WEBM_CODECS: Record<string, string> = {
 interface Vint {
 	value: number;
 	length: number;
-	/** All value bits set: an unknown size. */
 	unknown: boolean;
 }
 
-/** An EBML variable-size integer at d[at] (`raw`: keep the length marker, as element IDs do). */
 function vint(d: Uint8Array, at: number, raw = false): Vint | null {
 	const first = d[at];
 	if (first === undefined || first === 0) return null;
@@ -231,9 +204,7 @@ function vint(d: Uint8Array, at: number, raw = false): Vint | null {
 
 interface Element {
 	id: number;
-	/** Header length; the payload follows. */
 	header: number;
-	/** Payload size (-1: unknown). */
 	size: number;
 }
 

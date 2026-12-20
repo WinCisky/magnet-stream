@@ -1,11 +1,3 @@
-// Spike B, sender side (U4-01, docs/decisions/cast.md). Throw-away, not shipped.
-//
-// Loads the Cast Web Sender SDK in this (cross-origin isolated) page, starts
-// a session with the custom receiver (App ID from ?appId=, never in the
-// code), signals a WebRTC data channel on the spike's custom namespace and
-// answers the receiver's reads from a local file, as the site would answer
-// them from its piece store.
-
 import {
 	castAppId,
 	connectAsSender,
@@ -39,8 +31,6 @@ const env = results.environment;
 $("env").textContent = `crossOriginIsolated=${env.crossOriginIsolated} · secureContext=${env.secureContext} · presentation=${env.presentationApi} · webrtc=${env.webrtc}`;
 const since = () => Math.round(performance.now());
 
-// ---------------------------------------------------------------- messages from the receiver (namespace or data channel)
-
 let helloSeen = false;
 
 function onReceiverMessage(m) {
@@ -71,8 +61,6 @@ if (loopback) {
 	listen(signal);
 	signal.send({ t: "hi" });
 }
-
-// ---------------------------------------------------------------- the Cast SDK, loaded as the site would load it
 
 const sdkT0 = performance.now();
 const sdk = loopback
@@ -151,8 +139,6 @@ function attach(session) {
 		},
 	};
 	listen(signal);
-	// The receiver page may not have registered its namespace yet (sendMessage then fails
-	// with invalid_parameter): repeat the greeting until it answers.
 	helloSeen = false;
 	let tries = 0;
 	const greet = () => {
@@ -192,8 +178,6 @@ $("cast").addEventListener("click", async () => {
 		log.line("requestSession failed", { error: errorText(e), ms });
 	}
 });
-
-// ---------------------------------------------------------------- WebRTC and the file
 
 $("file").addEventListener("change", () => {
 	const file = $("file").files?.[0];

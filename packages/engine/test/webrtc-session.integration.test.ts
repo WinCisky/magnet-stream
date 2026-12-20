@@ -1,14 +1,3 @@
-// WebRTC peers in a session (M5-03): with a WebSocket tracker of the
-// magnet and a peer that answers our offer, the session fetches the
-// metadata and downloads and verifies every piece over the data channel,
-// with no gateway at all (the tunnel's address is a closed port); the
-// peer joins the choker and the upload like a tunnelled one (a tit-for-tat
-// leecher trades with us); and a tracker that never answers delays nothing.
-//
-// The data channels are in-memory pairs (rtc-helpers.ts) whose far end is
-// piped to a fake peer over TCP; the tracker is the harness's
-// (startFakeWsTracker); the remote's side of the signalling is played here.
-
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { makeTorrent, startFakePeer, type FakePeer, type FakeTorrent } from "@magnet-stream/fake-peer";
 import { closedPort, freePort, startFakeWsTracker, startWranglerDev, startWsServer, type FakeWsTracker, type WranglerDev, type WsServer } from "@magnet-stream/harness";
@@ -23,11 +12,6 @@ afterEach(async () => {
 	await Promise.all(closers.splice(0).map((c) => c()));
 });
 
-/**
- * The remote WebTorrent peer's signalling: it joins the tracker's swarm
- * (no offers of its own), answers each offer relayed to it by taking the
- * offer's far end and piping it to `seed` over TCP.
- */
 async function remotePeer(tracker: FakeWsTracker, torrent: FakeTorrent, switchboard: SwitchboardProvider, seed: FakePeer): Promise<{ answered: number }> {
 	const ws = new WebSocket(tracker.url);
 	const state = { answered: 0 };
@@ -50,7 +34,6 @@ async function remotePeer(tracker: FakeWsTracker, torrent: FakeTorrent, switchbo
 		ws.send(JSON.stringify({ action: "announce", info_hash: infoHash, peer_id: peerId, to_peer_id: m.peer_id, offer_id: m.offer_id, answer: { type: "answer", sdp: sdpWith(token) } }));
 	});
 	ws.send(JSON.stringify({ action: "announce", info_hash: infoHash, peer_id: peerId, numwant: 0, offers: [], left: 0, uploaded: 0, downloaded: 0, event: "started" }));
-	// The tracker's answer: we are in its swarm.
 	await new Promise((resolve) => ws.addEventListener("message", resolve, { once: true }));
 	return state;
 }
@@ -69,13 +52,11 @@ describe("WebRTC peers with no gateway", () => {
 
 		const fetcher = new MetadataFetcher({ expected: { v1: torrent.infoHashHex, wire: torrent.infoHashHex } });
 		const mgr = new ConnectionManager({
-			// No gateway: nothing listens there.
 			gatewayUrl: `ws://127.0.0.1:${await closedPort()}`,
 			infoHash: torrent.infoHash,
 			onExtensions: (c) => fetcher.offer(c),
 			onMetadata: (c, m) => fetcher.onMessage(c, m),
 			onPeerClose: (c) => fetcher.onClose(c),
-			// Only the ws: tracker on loopback is contacted (a local test); the udp: one never is.
 			webrtc: { provider: switchboard, trackers: ["udp://127.0.0.1:1/announce", tracker.url], allowLocal: true, offersPerAnnounce: 2 },
 		});
 		closers.push(() => mgr.stop());
@@ -100,18 +81,15 @@ describe("WebRTC peers with no gateway", () => {
 		expect(complete).toBe(true);
 		expect(bad).toBe(0);
 		expect(got.size).toBe(torrent.pieceCount);
-		// Every byte came over WebRTC, none through a gateway.
 		expect(paths.webrtc.downloaded).toBe(torrent.totalLength);
 		expect(paths.webrtc.connections).toBe(1);
 		expect(paths.cloudflare.downloaded + paths.vps.downloaded).toBe(0);
 		expect(mgr.socketsOpen).toBe(0);
 		expect(web).toMatchObject({ trackers: 1, offersSent: 2, answersReceived: 1, connected: 1 });
 		expect(remote.answered).toBe(1);
-		// The tracker saw our announce for this torrent, with the offers.
 		const ours = tracker.announces.filter((a) => a.offers > 0);
 		expect(ours[0]).toMatchObject({ infoHash: torrent.infoHashHex, offers: 2, numwant: 2, event: "started" });
 		expect(tracker.connections).toBe(2);
-		// The offer nobody took is closed when the session stops.
 		mgr.stop();
 		expect(switchboard.closed).toBeGreaterThanOrEqual(1);
 	}, 60_000);
@@ -157,7 +135,6 @@ describe("absent WebRTC peers", () => {
 
 	beforeAll(async () => {
 		dev = await startWranglerDev({ port: await freePort(), vars: { ALLOW_PRIVATE_PEERS: "1" } });
-		// A WebSocket tracker that accepts and never says a word.
 		silent = await startWsServer({ onConnection: () => {} });
 	}, 120_000);
 
@@ -187,7 +164,6 @@ describe("absent WebRTC peers", () => {
 		const complete = await Promise.race([recovery.done, new Promise<false>((r) => setTimeout(() => r(false), 20_000))]);
 		const elapsed = Date.now() - started;
 		expect(complete).toBe(true);
-		// The tracker is still waited on (it never answered), and nothing waited for it.
 		expect(silent.connections.size).toBe(1);
 		expect(mgr.webrtcPending).toBeGreaterThan(0);
 		expect(mgr.webrtcStats).toMatchObject({ trackers: 1, connected: 0, answersReceived: 0 });

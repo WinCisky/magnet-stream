@@ -1,16 +1,8 @@
-// The receiver's side of the audio track (cast/audio.ts): which of its
-// <video>'s `audioTracks` matches the sender's choice, and enabling only that
-// one. `HTMLMediaElement.audioTracks` is behind a flag in Chromium
-// (AudioVideoTracks); where the receiver's browser lacks it the file's
-// default track plays, and the receiver says so in its hello
-// (`audioTracks: false`) so the sender's menu tells the truth.
-
 import type { AudioChoice } from "../audio.ts";
 
 export interface AudioTrackLike {
 	enabled: boolean;
 	readonly language: string;
-	/** The track's name from the file, if the browser gives it (may name the codec). */
 	readonly label?: string;
 }
 
@@ -19,17 +11,10 @@ export interface AudioTrackListLike {
 	readonly [index: number]: AudioTrackLike | undefined;
 }
 
-/** The receiver's browser can pick an audio track (feature check on the prototype, not on a <video>). */
 export function canPickAudio(proto: object | null | undefined): boolean {
 	return !!proto && "audioTracks" in proto;
 }
 
-/**
- * ISO 639-2 (bibliographic and terminology codes, as Matroska and MP4 name
- * tracks) to ISO 639-1 (as browsers often report them), for the common
- * languages. A code not in the table is compared as it is: "fil" stays
- * "fil" and never matches "fi".
- */
 const ISO_639_1: Readonly<Record<string, string>> = {
 	eng: "en", ita: "it", fre: "fr", fra: "fr", ger: "de", deu: "de", spa: "es", por: "pt", dut: "nl", nld: "nl",
 	rus: "ru", pol: "pl", cze: "cs", ces: "cs", slo: "sk", slk: "sk", hun: "hu", rum: "ro", ron: "ro", gre: "el", ell: "el",
@@ -39,7 +24,6 @@ const ISO_639_1: Readonly<Record<string, string>> = {
 	hrv: "hr", srp: "sr", slv: "sl", cat: "ca", baq: "eu", eus: "eu", glg: "gl", lit: "lt", lav: "lv", est: "et",
 };
 
-/** "ita" / "it" / "it-IT" → "it": the primary subtag, as ISO 639-1 where the table knows it; null when undetermined. */
 export function languageKey(lang: string | null | undefined): string | null {
 	const p = lang?.trim().toLowerCase().split("-")[0] ?? "";
 	if (!/^[a-z]{2,3}$/.test(p) || /^(und|zxx|mul|mis)$/.test(p)) return null;
@@ -51,14 +35,6 @@ function sameLanguage(a: string | null | undefined, b: string | null | undefined
 	return x !== null && x === languageKey(b);
 }
 
-/**
- * The track to enable for `choice`, or -1 (leave the element as it is: no
- * choice, no tracks yet). By place first, as files list their tracks in
- * container order, unless the languages there disagree; then by language,
- * several tracks of that language decided by the codec named in the
- * track's label (HTML's AudioTrack has no codec field), then by the place
- * nearest the one asked; then by place anyway.
- */
 export function pickAudioTrack(tracks: readonly { language: string; label?: string }[], choice: AudioChoice | null): number {
 	if (!choice || tracks.length === 0) return -1;
 	const at = tracks[choice.index];
@@ -76,7 +52,6 @@ export function pickAudioTrack(tracks: readonly { language: string; label?: stri
 	return at ? choice.index : -1;
 }
 
-/** Enable only the track picked for `choice`. Returns the enabled track (-1: nothing changed). */
 export function applyAudioChoice(list: AudioTrackListLike | null | undefined, choice: AudioChoice | null): number {
 	if (!list || typeof list.length !== "number") return -1;
 	const tracks: AudioTrackLike[] = [];
@@ -87,7 +62,6 @@ export function applyAudioChoice(list: AudioTrackListLike | null | undefined, ch
 	}
 	const pick = pickAudioTrack(tracks, choice);
 	if (pick < 0) return -1;
-	// Enable the new one first: a moment with no track enabled may stall the audio renderer.
 	tracks[pick].enabled = true;
 	tracks.forEach((t, i) => {
 		if (i !== pick && t.enabled) t.enabled = false;
@@ -95,7 +69,6 @@ export function applyAudioChoice(list: AudioTrackListLike | null | undefined, ch
 	return pick;
 }
 
-/** Which track plays (the first enabled), and how many there are; null without the API. */
 export function audioInfo(list: AudioTrackListLike | null | undefined): { count: number; playing: number } | null {
 	if (!list || typeof list.length !== "number") return null;
 	let playing = -1;

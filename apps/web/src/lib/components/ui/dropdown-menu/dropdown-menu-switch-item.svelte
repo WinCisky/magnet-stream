@@ -4,11 +4,6 @@
 	import { switchThumbClass, switchTrackClass } from "$lib/components/ui/switch/index.js";
 	import type { Snippet } from "svelte";
 
-	// A menu row that is an on/off preference: label (children) and an
-	// optional sub-line on the left, a switch on the right, the whole row
-	// clickable. It is a bits-ui CheckboxItem, so `role="menuitemcheckbox"`,
-	// `aria-checked` and the keyboard behaviour stay; the menu stays open
-	// while toggling unless `closeOnSelect` is set.
 	let {
 		ref = $bindable(null),
 		checked = $bindable(false),
@@ -18,7 +13,6 @@
 		children: childrenProp,
 		...restProps
 	}: WithoutChildrenOrChild<DropdownMenuPrimitive.CheckboxItemProps> & {
-		/** The sub-line under the label (`text-xs text-muted-foreground`). */
 		description?: string;
 		children?: Snippet;
 	} = $props();

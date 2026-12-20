@@ -1,15 +1,3 @@
-<!--
-	The status line inside the player frame (docs/design.md §4.2 StatusLine,
-	in-frame variant): a pill over the picture, white at 80 % on black at
-	60 %, with an optional spinner or alert icon. One look for every in-frame
-	status: the player's "Loading…" / "Waiting for data…", the Cast lines.
-
-	With `onclick` it is the one in-frame action ("Turn on sound"): a button
-	in the same shape, light (white at 90 % on black text) so it reads as
-	something to press; it takes clicks inside the frame's click-through
-	containers. The Cast line and this action share one slot at the top of
-	the frame (design §6.3), stacked, so they never overlap.
--->
 <script lang="ts">
 	import type { Snippet } from "svelte";
 	import type { HTMLAttributes } from "svelte/elements";
@@ -22,9 +10,7 @@
 		children,
 		...rest
 	}: HTMLAttributes<HTMLElement> & {
-		/** `spinner`: work in progress; `alert`: something failed. */
 		icon?: "spinner" | "alert" | null;
-		/** Makes the pill a button (the one action in the frame). */
 		onclick?: () => void;
 		children: Snippet;
 	} = $props();

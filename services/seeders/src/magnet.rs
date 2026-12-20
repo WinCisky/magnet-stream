@@ -1,18 +1,8 @@
-//! Parsing of `magnet:` URIs (BEP 9) and bare info-hash strings.
-//!
-//! We only care about extracting the info-hash and the list of trackers
-//! (`tr=`) — everything else in the magnet link (display name, exact
-//! length, ...) is ignored. The info-hash is the v1 (SHA-1) `urn:btih:`
-//! one, or for a v2-only torrent (BEP 52) the SHA-256 `urn:btmh:1220…`
-//! truncated to its first 20 bytes, which is what DHT and trackers use.
-
 use data_encoding::BASE32_NOPAD;
 use thiserror::Error;
 
 pub const INFO_HASH_LEN: usize = 20;
-/// Longest magnet accepted (bytes); longer input is refused unparsed.
 pub const MAX_MAGNET_LEN: usize = 8 * 1024;
-/// `tr=` entries kept from one magnet; the rest are ignored.
 pub const MAX_MAGNET_TRACKERS: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +25,6 @@ pub enum MagnetError {
     InvalidInfoHash,
 }
 
-/// Parse a full `magnet:?xt=urn:btih:...&tr=...` URI.
 pub fn parse_magnet(input: &str) -> Result<ParsedMagnet, MagnetError> {
     let input = input.trim();
     if input.is_empty() {
@@ -56,8 +45,6 @@ pub fn parse_magnet(input: &str) -> Result<ParsedMagnet, MagnetError> {
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
         match key.as_ref() {
             "xt" => {
-                // First valid hash of each kind wins; malformed ones are
-                // ignored (a hybrid magnet carries one btih and one btmh).
                 if let Some(hash_part) = value.strip_prefix("urn:btih:") {
                     if v1.is_none() {
                         v1 = decode_v1(hash_part).ok();
@@ -75,7 +62,6 @@ pub fn parse_magnet(input: &str) -> Result<ParsedMagnet, MagnetError> {
         }
     }
 
-    // A hybrid's swarm is reachable under both; the v1 hash has more peers.
     let info_hash = v1.or(v2).ok_or(MagnetError::NoInfoHash)?;
     Ok(ParsedMagnet {
         info_hash,
@@ -83,9 +69,6 @@ pub fn parse_magnet(input: &str) -> Result<ParsedMagnet, MagnetError> {
     })
 }
 
-/// Decode a bare info-hash: 40 hex chars, 32 base32 chars (BEP 9 alt
-/// form), or a v2 SHA-256 info-hash as 64 hex chars, truncated to its first
-/// 20 bytes (BEP 52: what DHT, trackers and the handshake use).
 pub fn decode_info_hash(s: &str) -> Result<[u8; INFO_HASH_LEN], MagnetError> {
     let s = s.trim();
     if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -107,7 +90,6 @@ fn decode_v1(s: &str) -> Result<[u8; INFO_HASH_LEN], MagnetError> {
     bytes.try_into().map_err(|_| MagnetError::InvalidInfoHash)
 }
 
-/// `1220` + 64 hex: the multihash of a SHA-256 v2 info-hash.
 fn decode_btmh(multihash: &str) -> Option<[u8; INFO_HASH_LEN]> {
     let digest = multihash.strip_prefix("1220")?;
     if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -126,8 +108,8 @@ fn truncate_v2(hex64: &str) -> Result<[u8; INFO_HASH_LEN], MagnetError> {
 mod tests {
     use super::*;
 
-    const HEX_HASH: &str = "c9e15763f722f23e98a29decdfae341b98d53056"; // Ubuntu-style example
-    const BASE32_HASH: &str = "ZHQVOY7XELZD5GFCTXWN7LRUDOMNKMCW"; // same 20 bytes as HEX_HASH
+    const HEX_HASH: &str = "c9e15763f722f23e98a29decdfae341b98d53056";
+    const BASE32_HASH: &str = "ZHQVOY7XELZD5GFCTXWN7LRUDOMNKMCW";
 
     #[test]
     fn parses_hex_hash_and_trackers() {
@@ -149,7 +131,6 @@ mod tests {
     fn parses_base32_hash() {
         let magnet = format!("magnet:?xt=urn:btih:{BASE32_HASH}");
         let parsed = parse_magnet(&magnet).unwrap();
-        // Base32 and hex encode the same 20 bytes; round-trip through hex for comparison.
         assert_eq!(parsed.info_hash.len(), 20);
         assert_eq!(decode_info_hash(BASE32_HASH).unwrap(), parsed.info_hash);
     }
@@ -201,7 +182,6 @@ mod tests {
     fn parses_v2_only_and_hybrid_magnets() {
         let v2 = parse_magnet(&format!("magnet:?xt=urn:btmh:1220{V2_HEX}")).unwrap();
         assert_eq!(hex::encode(v2.info_hash), &V2_HEX[..40]);
-        // Hybrid: the v1 hash wins, in either order.
         for magnet in [
             format!("magnet:?xt=urn:btmh:1220{V2_HEX}&xt=urn:btih:{HEX_HASH}"),
             format!("magnet:?xt=urn:btih:{HEX_HASH}&xt=urn:btmh:1220{V2_HEX}"),
@@ -211,7 +191,6 @@ mod tests {
                 HEX_HASH
             );
         }
-        // Not SHA-256, or the wrong length: no usable hash.
         for bad in [
             format!("magnet:?xt=urn:btmh:1114{V2_HEX}"),
             format!("magnet:?xt=urn:btmh:1220{}", &V2_HEX[..62]),

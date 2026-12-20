@@ -1,7 +1,3 @@
-//! Integration tests of the uTP multiplexer on loopback: a lossy UDP relay
-//! (loss, duplication, reordering) for echo and bulk transfers both ways,
-//! raw UDP sockets for the no-reply rules and the limits.
-
 use super::*;
 use crate::utp::packet::Header;
 use crate::utp::testutil::{relay, LOSSY};
@@ -72,7 +68,6 @@ async fn echo_through_a_lossy_relay() {
         .unwrap();
 }
 
-/// Sends `out` and reads everything the other side sends, at once.
 async fn exchange(s: UtpStream, out: Vec<u8>) -> Vec<u8> {
     let (mut r, mut w) = tokio::io::split(s);
     let writer = tokio::spawn(async move {
@@ -85,7 +80,6 @@ async fn exchange(s: UtpStream, out: Vec<u8>) -> Vec<u8> {
     let mut got = Vec::new();
     r.read_to_end(&mut got).await.unwrap();
     let w = writer.await.unwrap();
-    // Keep the stream until both directions are done.
     drop(r.unsplit(w));
     got
 }
@@ -128,7 +122,6 @@ async fn outbound_and_inbound_connections_share_the_local_port() {
     let a_in = a.listen(None).unwrap();
     let c_in = c.listen(None).unwrap();
 
-    // B → A (inbound for A) and A → C (outbound from A), at the same time.
     let (from_b, to_c) = tokio::join!(b.connect(a.local_addr()), a.connect(c.local_addr()));
     let (mut from_b, mut to_c) = (from_b.unwrap(), to_c.unwrap());
     let mut at_a = a_in.accept().await.unwrap();
@@ -136,7 +129,6 @@ async fn outbound_and_inbound_connections_share_the_local_port() {
 
     assert_eq!(from_b.peer_addr(), a.local_addr());
     assert_eq!(at_a.peer_addr(), b.local_addr());
-    // C sees A's outbound connection come from A's (listening) port.
     assert_eq!(at_c.peer_addr(), a.local_addr());
     assert_eq!(to_c.local_addr(), a.local_addr());
 
@@ -177,7 +169,6 @@ async fn raw() -> UdpSocket {
     UdpSocket::bind(local()).await.unwrap()
 }
 
-/// Datagrams received within `wait`.
 async fn received(sock: &UdpSocket, wait: Duration) -> Vec<Vec<u8>> {
     let mut got = Vec::new();
     let mut buf = vec![0u8; MAX_DATAGRAM];
@@ -199,9 +190,9 @@ async fn unsolicited_packets_get_no_reply() {
         raw_packet(PacketType::Data, 102, 1, 0),
         raw_packet(PacketType::Fin, 103, 1, 0),
         raw_packet(PacketType::Reset, 104, 1, 0),
-        vec![0x41; 20],           // bad version
-        vec![0x01, 0x00],         // too short
-        b"d1:ad2:id20:".to_vec(), // a DHT query on the wrong port
+        vec![0x41; 20],
+        vec![0x01, 0x00],
+        b"d1:ad2:id20:".to_vec(),
     ];
     for p in &strangers {
         probe.send_to(p, to).await.unwrap();
@@ -215,8 +206,6 @@ async fn unsolicited_packets_get_no_reply() {
     assert_eq!(st.dropped_malformed, 3);
     assert_eq!(st.datagrams_sent, 0);
 
-    // With the listener open, only a SYN opens a connection: the rest of
-    // the strangers still get nothing.
     let _gate = server.listen(None).unwrap();
     for p in &strangers[1..] {
         probe.send_to(p, to).await.unwrap();
@@ -227,7 +216,6 @@ async fn unsolicited_packets_get_no_reply() {
     assert_eq!(server.stats().datagrams_sent, 0);
     assert_eq!(server.connection_counts(), (0, 0));
 
-    // A filter that refuses the address keeps the gate shut for it.
     drop(_gate);
     let _gate = server.listen(Some(Arc::new(|_| false))).unwrap();
     probe
@@ -247,7 +235,6 @@ async fn a_syn_draws_at_most_one_state() {
     let probe = raw().await;
     let syn = raw_packet(PacketType::Syn, 500, 42, 0);
     probe.send_to(&syn, server.local_addr()).await.unwrap();
-    // Longer than the initial retransmission timeout: nothing is resent.
     let got = received(&probe, Duration::from_millis(1500)).await;
     assert_eq!(got.len(), 1, "one reply");
     let reply = Packet::decode(&got[0]).unwrap();
@@ -256,7 +243,6 @@ async fn a_syn_draws_at_most_one_state() {
     assert_eq!(reply.header.ack_nr, SeqNr(42));
     assert_eq!(got[0].len(), syn.len(), "no amplification");
 
-    // A retransmitted SYN: again exactly one.
     probe.send_to(&syn, server.local_addr()).await.unwrap();
     assert_eq!(received(&probe, Duration::from_millis(1200)).await.len(), 1);
     assert_eq!(server.connection_counts(), (1, 1));
@@ -264,7 +250,6 @@ async fn a_syn_draws_at_most_one_state() {
 
 #[tokio::test]
 async fn syns_beyond_the_limits_are_ignored() {
-    // Half-open per IP (every probe is 127.0.0.1).
     let cfg = SocketConfig {
         max_half_open_per_ip: 2,
         ..SocketConfig::default()
@@ -282,7 +267,6 @@ async fn syns_beyond_the_limits_are_ignored() {
     assert_eq!(server.stats().dropped_syn_limit, 2);
     assert_eq!(server.connection_counts(), (2, 2));
 
-    // Half-open in total, from several ports.
     let cfg = SocketConfig {
         max_half_open: 3,
         max_half_open_per_ip: 100,
@@ -306,7 +290,6 @@ async fn syns_beyond_the_limits_are_ignored() {
     assert_eq!(replies, 3);
     assert_eq!(server.connection_counts(), (3, 3));
 
-    // The acceptor's backlog.
     let cfg = SocketConfig {
         accept_backlog: 1,
         ..SocketConfig::default()
@@ -321,7 +304,6 @@ async fn syns_beyond_the_limits_are_ignored() {
     }
     assert_eq!(received(&probe, Duration::from_millis(300)).await.len(), 1);
 
-    // An expired handshake frees its slot.
     let cfg = SocketConfig {
         max_half_open: 1,
         conn: conn::Config {
@@ -370,7 +352,6 @@ async fn connection_limits_bound_connects() {
     assert_eq!(err.kind(), io::ErrorKind::Other);
     first.abort();
     let _ = first.await;
-    // The abandoned connect leaves nothing behind.
     assert_eq!(client.connection_counts(), (0, 0));
 }
 
@@ -398,7 +379,6 @@ async fn an_expected_address_opens_the_gate_for_it_only() {
     assert_eq!(got.len(), 1);
     let state = Packet::decode(&got[0]).unwrap().header;
 
-    // Completing the handshake hands the connection to the acceptor.
     let mut data = Packet::new(header(
         PacketType::Data,
         10,
@@ -419,14 +399,12 @@ async fn an_expected_address_opens_the_gate_for_it_only() {
     s.read_exact(&mut buf).await.unwrap();
     assert_eq!(&buf, b"hello");
 
-    // Closing the gate: the address is a stranger again.
     drop(s);
     drop(acceptor);
     expected
         .send_to(&raw_packet(PacketType::Syn, 30, 1, 0), to)
         .await
         .unwrap();
-    // (The dropped stream's own FIN may still arrive: it is no answer.)
     let answers = received(&expected, Duration::from_millis(300)).await;
     assert!(answers
         .iter()
@@ -435,9 +413,6 @@ async fn an_expected_address_opens_the_gate_for_it_only() {
 
 #[tokio::test]
 async fn a_pending_connect_accepts_the_remotes_syn() {
-    // The remote's first SYN is lost at its NAT; ours never gets an
-    // answer; its next SYN reaches us while our connect is pending, and the
-    // connection it opens completes the connect (BEP 55).
     let client = bind(SocketConfig::default()).await;
     let remote = raw().await;
     let to_remote = remote.local_addr().unwrap();
@@ -485,7 +460,6 @@ async fn a_pending_connect_accepts_the_remotes_syn() {
     let mut got = [0u8; 7];
     s.read_exact(&mut got).await.unwrap();
     assert_eq!(&got, b"punched");
-    // Our own outbound attempt was abandoned without a word.
     assert_eq!(client.connection_counts(), (1, 0));
     assert_eq!(client.stats().inbound_connected, 1);
 }
@@ -514,8 +488,6 @@ async fn a_dropped_stream_closes_gracefully() {
     assert_eq!(got, b"last words");
     at_server.shutdown().await.unwrap();
     drop(at_server);
-    // Both sides forget the connection once the FINs are acknowledged
-    // (time wait included).
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while client.connection_counts().0 + server.connection_counts().0 > 0 {
         assert!(tokio::time::Instant::now() < deadline, "connections linger");
@@ -534,7 +506,6 @@ async fn a_dropped_stream_is_aborted_after_the_linger_time() {
     let client = bind(cfg).await;
     let s = client.connect(server.local_addr()).await.unwrap();
     let mut at_server = acceptor.accept().await.unwrap();
-    // The server never closes its side: the client's close cannot finish.
     drop(s);
     let mut got = Vec::new();
     let end = timeout(Duration::from_secs(3), at_server.read_to_end(&mut got))
@@ -545,7 +516,6 @@ async fn a_dropped_stream_is_aborted_after_the_linger_time() {
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(client.connection_counts(), (0, 0));
     assert_eq!(client.stats().linger_aborted, 1);
-    // The ST_RESET reached the established remote.
     let err = at_server.write_all(b"too late").await.unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
 }

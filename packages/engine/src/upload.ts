@@ -1,68 +1,27 @@
-// Reciprocation (docs/architecture.md §Chunk recovery › Reciprocation
-// (upload), decision OQ-04, M3-12): the browser uploads verified pieces so
-// that leechers unchoke it as a trading partner, not only on their
-// optimistic slot.
-//
-// - What: only pieces the host says are verified and readable (a
-//   PieceSource: the OPFS store in the page's worker), announced with a
-//   bitfield (or have_none + have) and a `have` per new piece; the verified
-//   info dict to `ut_metadata` requests.
-// - Whom (Choker): every 10 s the 4 interested peers that delivered most
-//   to us over the last 20 s, plus one optimistic slot rotated every 30 s
-//   that favours new connections. Seeds are never unchoked.
-// - Which requests (checkRequest): from a peer we unchoked, for a piece we
-//   have, inside the piece, blocks of at most 16 KiB, at most 250 requests
-//   (the `reqq` we announce) and 2 MiB queued per peer. Anything else is
-//   rejected (BEP 6) or ignored, and never read from storage.
-// - Cost: a token bucket caps the total rate (2 MiB/s); everything rides on
-//   the batched upstream messages as lazy frames (upstream.ts), flushed alone
-//   at most every 2 s per socket. Upload runs only while a download is
-//   active: otherwise every peer is choked.
-//
-// Nothing here logs: no address, no info-hash.
-
 import { METADATA_PIECE_SIZE } from "./extension.ts";
 import { MAX_BLOCK, pieceSizeOf, type Geometry } from "./peer-wire.ts";
 
-/** Verified pieces the engine may upload (the host's store). */
 export interface PieceSource {
-	/** The piece is verified and can be read now. */
 	has(piece: number): boolean;
-	/** Verified pieces known now (e.g. kept from an earlier session). */
 	pieces?(): Iterable<number>;
-	/** Bytes [begin, begin + length) of a verified piece. Throws (or rejects) if it can't. */
 	read(piece: number, begin: number, length: number): Uint8Array | Promise<Uint8Array>;
 }
 
 export interface UploadOptions {
-	/** Where verified pieces are read from. Without one the engine never uploads (as M1-06). */
 	source?: PieceSource;
-	/** The user's setting (default true). Off: no bitfield, `have`, unchoke or piece. */
 	enabled?: boolean;
-	/** Total upload rate, bytes per second (default 2 MiB/s). */
 	rate?: number;
-	/** Regular unchoke slots (default 4). */
 	regularSlots?: number;
-	/** Regular slots are chosen this often (default 10 s). */
 	rechokeMs?: number;
-	/** The optimistic slot rotates this often (default 30 s). */
 	optimisticMs?: number;
-	/** "Delivered most" counts over this window (default 20 s). */
 	deliveredWindowMs?: number;
-	/** Connections younger than this weigh `newPeerWeight` in the optimistic draw (default 60 s, 3). */
 	newPeerMs?: number;
 	newPeerWeight?: number;
-	/** Requests queued per peer (default 250: the `reqq` we announce). */
 	maxQueuedRequests?: number;
-	/** Bytes queued per peer (default 2 MiB). */
 	maxQueuedBytes?: number;
-	/** Upload frames alone are flushed at most this often per socket (default 2 s). */
 	flushMs?: number;
-	/** Reads from the source in flight at once (default 16). */
 	maxReads?: number;
-	/** Rejects sent to one peer before its further bad requests are just ignored (default 1000). */
 	maxRejects?: number;
-	/** For the optimistic draw (tests). */
 	random?: () => number;
 }
 
@@ -82,14 +41,11 @@ export const UPLOAD_DEFAULTS = {
 	maxRejects: 1_000,
 } as const;
 
-// ------------------------------------------------------------------ choker
-
 export interface ChokerPeer {
 	id: string;
 	interested: boolean;
 	seed: boolean;
 	connectedAt: number;
-	/** Bytes it delivered to us over the window. */
 	delivered: number;
 }
 
@@ -102,14 +58,6 @@ export interface ChokerOptions {
 	random?: () => number;
 }
 
-/**
- * Tit-for-tat choker on an injected clock. `tick` returns the peers to keep
- * unchoked: the regular slots, recomputed every `rechokeMs` among the
- * interested non-seeds that delivered something, most first; and one
- * optimistic slot among the other interested non-seeds, redrawn every
- * `optimisticMs` (or at once when its peer leaves, loses interest or earns
- * a regular slot), new connections weighing more.
- */
 export class Choker {
 	regular = new Set<string>();
 	optimistic: string | undefined;
@@ -172,9 +120,6 @@ export class Choker {
 	}
 }
 
-// ------------------------------------------------------------ token bucket
-
-/** Bytes allowed per second, with a burst of `burst` bytes. */
 export class TokenBucket {
 	private tokens: number;
 	private at: number;
@@ -193,7 +138,6 @@ export class TokenBucket {
 		return this.tokens;
 	}
 
-	/** Spend `n` bytes if the bucket holds them. */
 	take(n: number, now: number): boolean {
 		this.refill(now);
 		if (n > this.tokens) return false;
@@ -207,28 +151,18 @@ export class TokenBucket {
 	}
 }
 
-// ----------------------------------------------------- request validation
-
 export type RequestVerdict = "serve" | "choked" | "no_metadata" | "bad_piece" | "too_large" | "bad_range" | "missing" | "queue_full";
 
 export interface RequestContext {
-	/** We choke the peer. */
 	choking: boolean;
 	geometry: Geometry | undefined;
-	/** A verified piece we may serve. */
 	available(piece: number): boolean;
-	/** Requests and bytes the peer has queued with us already. */
 	queued: number;
 	queuedBytes: number;
 	maxQueued: number;
 	maxQueuedBytes: number;
 }
 
-/**
- * Whether a peer's `request` may be served. Checked before any read: a
- * choked peer, a piece we lack, a block outside its piece or over 16 KiB,
- * or a full queue never reach storage.
- */
 export function checkRequest(r: { piece: number; begin: number; length: number }, ctx: RequestContext): RequestVerdict {
 	if (ctx.choking) return "choked";
 	const g = ctx.geometry;
@@ -241,16 +175,11 @@ export function checkRequest(r: { piece: number; begin: number; length: number }
 	return "serve";
 }
 
-// --------------------------------------------------------------- uploader
-
-/** What the uploader needs of a connection (PeerConnection implements it). */
 export interface UploadPeer {
 	readonly fast: boolean;
 	readonly closed: boolean;
 	readonly isSeed: boolean;
-	/** The peer told us it is interested. */
 	readonly peerInterested: boolean;
-	/** We choke the peer (true until `unchokePeer`). */
 	readonly amChoking: boolean;
 	has(piece: number): boolean;
 	chokePeer(): void;
@@ -273,31 +202,22 @@ interface PeerState {
 	peer: UploadPeer;
 	connectedAt: number;
 	queue: Request[];
-	/** Requests read from the source right now, by `piece:begin`. */
 	reading: Map<string, Request>;
-	/** Bytes of `queue` and `reading`. */
 	queuedBytes: number;
 	rejects: number;
-	/** Bytes it delivered to us, sampled about once a second: [at, total]. */
 	history: [number, number][];
 	uploaded: number;
 }
 
 export interface UploadStats {
-	/** Piece bytes sent to peers. */
 	bytes: number;
 	blocks: number;
-	/** Requests refused with a reject, or ignored. */
 	rejected: number;
 	ignored: number;
-	/** Requests refused, by reason (checkRequest's verdicts, `read_failed`, `cancelled`). */
 	refused: Record<string, number>;
-	/** ut_metadata pieces sent, and refused. */
 	metadataPieces: number;
 	metadataRejected: number;
-	/** Unchoke messages sent. */
 	unchokes: number;
-	/** Reads from the source (only for requests that passed every check). */
 	reads: number;
 }
 
@@ -305,7 +225,6 @@ const key = (piece: number, begin: number) => `${piece}:${begin}`;
 
 export class Uploader {
 	readonly stats: UploadStats = { bytes: 0, blocks: 0, rejected: 0, ignored: 0, refused: {}, metadataPieces: 0, metadataRejected: 0, unchokes: 0, reads: 0 };
-	/** Piece bytes just sent to peer `id` (the session counts them per gateway path). */
 	onSent: ((id: string, bytes: number) => void) | undefined;
 	private readonly opts: Required<Omit<UploadOptions, "source" | "random">> & Pick<UploadOptions, "source" | "random">;
 	private readonly now: () => number;
@@ -316,7 +235,6 @@ export class Uploader {
 	private geometry: Geometry | undefined;
 	private infoDict: Uint8Array | undefined;
 	private setting: boolean;
-	/** A download is running (set by `tick`). */
 	private active = false;
 	private reads = 0;
 	private turn = 0;
@@ -334,16 +252,13 @@ export class Uploader {
 			...(this.opts.random ? { random: this.opts.random } : {}),
 		});
 		const rate = Math.max(MAX_BLOCK, this.opts.rate);
-		// Half a second of rate: the 250 ms sweep never leaves the bucket full.
 		this.bucket = new TokenBucket(rate, Math.max(METADATA_PIECE_SIZE, MAX_BLOCK, rate / 2), now());
 	}
 
-	/** Uploading is possible: the setting is on and there is a source. */
 	get on(): boolean {
 		return this.setting && this.opts.source !== undefined;
 	}
 
-	/** The user's setting. */
 	get enabled(): boolean {
 		return this.setting;
 	}
@@ -352,14 +267,12 @@ export class Uploader {
 		return this.active;
 	}
 
-	/** Peers we unchoke now. */
 	get unchoked(): number {
 		let n = 0;
 		for (const s of this.peers.values()) if (!s.peer.amChoking && !s.peer.closed) n++;
 		return n;
 	}
 
-	/** Pieces we may serve. */
 	get availableCount(): number {
 		return this.availableSet.size;
 	}
@@ -368,7 +281,6 @@ export class Uploader {
 		return this.availableSet.has(piece);
 	}
 
-	/** The upload setting changed: on announces what we have, off chokes everyone. */
 	setEnabled(on: boolean): void {
 		if (on === this.setting) return;
 		this.setting = on;
@@ -379,22 +291,16 @@ export class Uploader {
 		for (const s of this.peers.values()) for (const piece of this.availableSet) if (!s.peer.has(piece)) s.peer.sendHave(piece);
 	}
 
-	/** The torrent's layout and verified info dict (served over ut_metadata). */
 	setInfo(geometry: Geometry, infoDict?: Uint8Array): void {
 		this.geometry = geometry;
 		if (infoDict && infoDict.length > 0) this.infoDict = infoDict;
 		for (const piece of this.opts.source?.pieces?.() ?? []) this.offer(piece);
 	}
 
-	/** Size of the info dict we can serve (announced in our extended handshake). */
 	get metadataSize(): number | undefined {
 		return this.on ? this.infoDict?.length : undefined;
 	}
 
-	/**
-	 * A verified piece may be uploaded if the source can read it: announce
-	 * it (`have`) to the peers that lack it. Returns whether it was new.
-	 */
 	offer(piece: number): boolean {
 		const g = this.geometry;
 		const source = this.opts.source;
@@ -405,7 +311,6 @@ export class Uploader {
 		return true;
 	}
 
-	/** Our bitfield for a new connection (undefined: say nothing, or have_none with the fast extension). */
 	bitfield(): Uint8Array | undefined {
 		const g = this.geometry;
 		if (!this.on || !g || this.availableSet.size === 0) return undefined;
@@ -422,11 +327,9 @@ export class Uploader {
 		this.peers.delete(id);
 	}
 
-	/** A peer's `request`: validated, then queued or refused, never read before. */
 	onRequest(id: string, piece: number, begin: number, length: number): void {
 		const s = this.peers.get(id);
 		if (!s) return;
-		// Upload off: as before M3-12, requests are ignored.
 		if (!this.on) {
 			this.refuse(s, { piece, begin, length }, "off", false);
 			return;
@@ -454,7 +357,6 @@ export class Uploader {
 		this.pump();
 	}
 
-	/** A peer's `cancel`: the request leaves the queue (BEP 6: answered with a reject). */
 	onCancel(id: string, piece: number, begin: number, length: number): void {
 		const s = this.peers.get(id);
 		if (!s) return;
@@ -471,7 +373,6 @@ export class Uploader {
 		if (s.peer.fast) s.peer.rejectRequest(piece, begin, length);
 	}
 
-	/** A peer's ut_metadata request: the verified info dict while upload is on, else a reject. */
 	onMetadataRequest(id: string, piece: number): void {
 		const s = this.peers.get(id);
 		if (!s) return;
@@ -491,11 +392,6 @@ export class Uploader {
 		if (s.peer.sendMetadataPiece(piece, info.length, data)) this.stats.metadataPieces++;
 	}
 
-	/**
-	 * Called from the sweep. `active`: a download is running (otherwise, and
-	 * with upload off, every peer is choked). `delivered`: bytes a peer has
-	 * delivered to us so far (its running total).
-	 */
 	tick(active: boolean, delivered: (id: string) => number, now = this.now()): void {
 		for (const s of this.peers.values()) this.sample(s, delivered(s.id), now);
 		this.active = active;
@@ -522,25 +418,21 @@ export class Uploader {
 		this.pump();
 	}
 
-	/** Choke everyone and drop every queue (upload off, session idle, suspended or done). */
 	chokeAll(): void {
 		this.choker.reset();
 		for (const s of this.peers.values()) if (!s.peer.amChoking || s.queue.length > 0 || s.reading.size > 0) this.choke(s);
 	}
 
-	/** Forget every peer (the connections are gone). */
 	reset(): void {
 		this.chokeAll();
 		this.peers.clear();
 		this.active = false;
 	}
 
-	/** Bytes uploaded to one peer (tests, diagnostics). */
 	uploadedTo(id: string): number {
 		return this.peers.get(id)?.uploaded ?? 0;
 	}
 
-	/** Requests queued for one peer, reads included (tests). */
 	queuedFor(id: string): number {
 		const s = this.peers.get(id);
 		return s ? s.queue.length + s.reading.size : 0;
@@ -548,7 +440,6 @@ export class Uploader {
 
 	private choke(s: PeerState): void {
 		if (!s.peer.closed && !s.peer.amChoking) s.peer.chokePeer();
-		// BEP 6: with the fast extension a choke does not void requests: reject each one.
 		for (const r of [...s.queue, ...s.reading.values()]) if (s.peer.fast && !s.peer.closed) s.peer.rejectRequest(r.piece, r.begin, r.length);
 		s.queue = [];
 		s.reading.clear();
@@ -571,7 +462,6 @@ export class Uploader {
 		while (s.history.length > 1 && s.history[1][0] <= cutoff) s.history.shift();
 	}
 
-	/** Bytes delivered since `from`: the total now minus the last sample at or before it. */
 	private deliveredSince(s: PeerState, from: number, total: number): number {
 		let base = s.history[0]?.[1] ?? total;
 		for (const [at, value] of s.history) {
@@ -581,7 +471,6 @@ export class Uploader {
 		return Math.max(0, total - base);
 	}
 
-	/** Serve queued requests, round robin across peers, while the bucket and the read budget allow. */
 	private pump(): void {
 		const source = this.opts.source;
 		if (!this.on || !this.active || !source) return;
@@ -628,7 +517,6 @@ export class Uploader {
 
 	private served(s: PeerState, r: Request, k: string, data: Uint8Array | undefined): void {
 		this.reads--;
-		// Cancelled, choked or gone meanwhile: the reject (if any) was sent then.
 		if (s.reading.get(k) !== r || this.peers.get(s.id) !== s) {
 			this.pump();
 			return;

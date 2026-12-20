@@ -1,27 +1,3 @@
-//! Streamed discovery, `GET /peers?ih=…` (docs/discovery-api.md): every
-//! tracker and the DHT are queried in parallel, and each address they return
-//! (deduplicated, public, port >= 1024) is scouted (`scout`): probed, scored
-//! and written as one NDJSON line. Addresses the scout knows from the last
-//! minutes come first, best first; live addresses are written as their
-//! probe ends; addresses left unprobed are written as unknown shortly before
-//! the deadline (or at once when the info-hash used its probe budget), and
-//! dead ones last. The response closes when every source and probe has
-//! finished, or at the stream deadline (~30 s). No tokens.
-//!
-//! The info dict (`info`): live peers offering `ut_metadata` are handed to
-//! the metadata fetcher as they are found, and one line
-//! `{"info":"<base64>","size":n}` is written as soon as a verified info dict
-//! is in (first of all when it is already cached). The stream stays open
-//! for a fetch in the air, up to its deadline.
-//!
-//! A finished lookup is cached for 5 minutes (30 s if empty): a later
-//! request for the same info-hash replays its addresses at once, with their
-//! current scores.
-//!
-//! Abuse limits (OQ-14), checked before any lookup starts: requests per
-//! minute and concurrent streams per client IP, and concurrent streams in
-//! total. Logs carry no info-hash, magnet or IP.
-
 use crate::cache::PeerCache;
 use crate::config::Config;
 use crate::info::{self, InfoService, Outcome};
@@ -38,8 +14,6 @@ use tokio::sync::mpsc::{channel, unbounded_channel, Sender};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
-/// The sources stop this long before the stream's deadline, so a lookup
-/// that runs to the deadline still completes (and is cached).
 const SOURCE_SLACK: Duration = Duration::from_millis(500);
 const WINDOW: Duration = Duration::from_secs(60);
 const MAX_TRACKED_IPS: usize = 10_000;
@@ -80,7 +54,6 @@ pub struct Limiter {
     state: Mutex<LimiterState>,
 }
 
-/// One admitted stream; dropping it gives its slots back.
 pub struct Permit {
     limiter: Arc<Limiter>,
     ip: IpAddr,
@@ -111,8 +84,6 @@ impl Limiter {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Admit one request from `ip`, or say which limit it hit. A refused
-    /// request does not count against the per-minute budget.
     pub fn try_acquire(self: &Arc<Self>, ip: IpAddr, now: Instant) -> Result<Permit, Refusal> {
         let mut st = self.lock();
         if st.total >= self.limits.total_streams {
@@ -142,15 +113,10 @@ impl Limiter {
     }
 }
 
-/// Whether discovery hands out this address: a public IP the gateways may
-/// dial (they refuse ports below 1024). `allow_private` (local tests and
-/// development only, `ALLOW_PRIVATE_PEERS`) lifts the public-IP rule.
 pub fn is_dialable(addr: &SocketAddr, allow_private: bool) -> bool {
     netguard::tunnel_may_dial(addr, allow_private)
 }
 
-/// A probed address: `{"peer":…,"score":…,"alive":true,"seed":…,…}` for a
-/// live one, `{"peer":…,"score":…,"alive":false}` for a dead one.
 pub fn scouted_line(addr: &SocketAddr, entry: &Entry, now: Instant, half_life: Duration) -> String {
     let score = entry.score(now, half_life);
     let f = &entry.facts;
@@ -171,14 +137,10 @@ pub fn scouted_line(addr: &SocketAddr, entry: &Entry, now: Instant, half_life: D
     line
 }
 
-/// An address nobody probed: `{"peer":…,"score":0.2}`.
 pub fn unknown_line(addr: &SocketAddr) -> String {
     format!("{{\"peer\":\"{addr}\",\"score\":{UNKNOWN_SCORE:.2}}}\n")
 }
 
-/// The last line: how many addresses were sent (and how many of them
-/// alive, dead or unknown), whether the lookup came from the cache, and
-/// whether every source finished (false: cut at the deadline).
 pub fn end_line(counts: &Counts, cached: bool, complete: bool) -> String {
     format!(
         "{{\"done\":true,\"count\":{},\"cached\":{cached},\"complete\":{complete},\"alive\":{},\"dead\":{},\"unknown\":{}}}\n",
@@ -196,7 +158,6 @@ pub struct Counts {
     pub unknown: usize,
 }
 
-/// Aborts a task when dropped (the response went away).
 struct AbortOnDrop(JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -205,26 +166,18 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// Where a stream's addresses come from.
 pub enum Source {
-    /// A new lookup (trackers + DHT); its result is cached when it finishes.
     Lookup {
         lookup: Arc<Lookup>,
         cache: Arc<PeerCache>,
         trackers: Vec<String>,
     },
-    /// A lookup finished within the cache's TTL.
     Cached(Arc<LookupResult>),
 }
 
-/// Unprobed addresses are written as unknown this long before the deadline.
 const FLUSH_BEFORE: Duration = Duration::from_secs(1);
-/// A finished lookup gets this long to land in the cache once the stream ends.
 const CACHE_GRACE: Duration = Duration::from_secs(1);
 
-/// Start a stream and return its NDJSON body as a stream of chunks. The
-/// work runs in a task that ends (with its lookup and its waits) when the
-/// body is dropped; probes already started finish and are remembered.
 pub fn stream(
     scout: Arc<Scout>,
     info: Arc<InfoService>,
@@ -244,7 +197,6 @@ pub fn stream(
     })
 }
 
-/// One stream's state: what was written, what waits for a probe.
 struct Run {
     tx: Sender<Bytes>,
     half_life: Duration,
@@ -254,9 +206,7 @@ struct Run {
     dead: Vec<(SocketAddr, Entry)>,
     counts: Counts,
     out: String,
-    /// Live peers offering ut_metadata, in the order found.
     md_peers: Vec<SocketAddr>,
-    /// New ones since the last offer to the metadata fetcher.
     md_new: bool,
 }
 
@@ -280,7 +230,6 @@ impl Run {
         self.out.push_str(&unknown_line(&addr));
     }
 
-    /// Send what was written so far. False: the client went away.
     async fn flush(&mut self) -> bool {
         if self.out.is_empty() {
             return true;
@@ -290,15 +239,12 @@ impl Run {
     }
 }
 
-/// The metadata side of a stream: written yet, or the fetch to wait for.
 struct InfoState {
     written: bool,
     waiting: Option<watch::Receiver<Option<Outcome>>>,
 }
 
 impl InfoState {
-    /// Hand new md peers to the fetcher and follow its flight (or write
-    /// the info dict, if a flight just put it in the cache).
     async fn offer(&mut self, service: &Arc<InfoService>, info_hash: [u8; 20], st: &mut Run) {
         if self.written || !st.md_new {
             return;
@@ -321,7 +267,6 @@ impl InfoState {
     }
 }
 
-/// The flight's outcome (None: the flight went away without one).
 async fn outcome_of(waiting: &mut Option<watch::Receiver<Option<Outcome>>>) -> Option<Outcome> {
     let rx = waiting.as_mut()?;
     match rx.wait_for(Option::is_some).await {
@@ -366,7 +311,6 @@ async fn run(
         }
         Source::Cached(result) => {
             let _ = found_tx.send(result.peers.clone());
-            // The only batch: closing the channel ends the sources.
             drop(found_tx);
             None
         }
@@ -388,13 +332,11 @@ async fn run(
         written: false,
         waiting: None,
     };
-    // A cached info dict goes first of all.
     if let Some(dict) = service.cached(&info_hash).await {
         st.out.push_str(&info::info_line(&dict));
         meta.written = true;
     }
 
-    // What the scout already knows comes first, best first.
     for (addr, entry) in scout.fresh(info_hash).await {
         if is_dialable(&addr, allow_private) && st.seen.insert(addr) {
             st.found(entry, addr);
@@ -410,7 +352,6 @@ async fn run(
     let mut flushing = false;
     let mut complete = true;
     loop {
-        // Start probes (or reuse fresh results) up to the per-stream limit.
         while !flushing && waits.len() < per_stream {
             let Some(addr) = st.queue.pop_front() else {
                 break;
@@ -455,7 +396,6 @@ async fn run(
                     st.probing.remove(&addr);
                     match entry {
                         Some(entry) => st.found(entry, addr),
-                        // The probe's task died: nothing learned.
                         None => st.unknown(addr),
                     }
                 }
@@ -466,14 +406,10 @@ async fn run(
                         st.out.push_str(&info::info_line(&dict));
                         meta.written = true;
                     }
-                    // That flight failed (or is gone): a peer found later
-                    // may start another.
                     _ => meta.waiting = None,
                 }
             },
             _ = tokio::time::sleep_until(flush_at), if !flushing => {
-                // Too late to probe: what is left goes out unprobed. Probes
-                // already running finish and are remembered for next time.
                 flushing = true;
                 waits.abort_all();
                 waits = JoinSet::new();
@@ -511,7 +447,6 @@ async fn run(
         complete,
         "peers stream done"
     );
-    // A lookup whose sources all finished is about to land in the cache.
     if let Some(task) = lookup_task.as_mut() {
         if sources_done {
             let _ = tokio::time::timeout(CACHE_GRACE, &mut task.0).await;
@@ -519,8 +454,6 @@ async fn run(
     }
 }
 
-/// The client IP for the limits: the trusted proxy's header (nginx's
-/// `X-Real-IP`) when the request comes from loopback, else the TCP peer.
 pub fn client_ip(peer: Option<SocketAddr>, header: Option<&str>) -> IpAddr {
     let peer_ip = peer.map(|p| p.ip());
     match (peer_ip, header) {
@@ -599,7 +532,6 @@ mod tests {
         ] {
             assert!(!is_dialable(&bad.parse().unwrap(), false), "{bad}");
         }
-        // Local tests and development may reach private peers, never low ports.
         assert!(is_dialable(&"127.0.0.1:6881".parse().unwrap(), true));
         assert!(!is_dialable(&"127.0.0.1:80".parse().unwrap(), true));
     }

@@ -1,6 +1,3 @@
-//! Test helpers shared by the uTP socket tests and the tunnel's uTP tests:
-//! a lossy UDP relay on loopback.
-
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::net::SocketAddr;
@@ -8,27 +5,21 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UdpSocket;
 
-/// Largest UDP payload.
 const MAX_DATAGRAM: usize = 65_535;
 
 #[derive(Clone, Copy)]
 pub struct Link {
     pub loss: f64,
     pub dup: f64,
-    /// Each datagram is delayed by a uniform 0..jitter (reordering).
     pub jitter: Duration,
 }
 
-/// 5 % loss, 2 % duplication, up to 4 ms of reordering, both ways.
 pub const LOSSY: Link = Link {
     loss: 0.05,
     dup: 0.02,
     jitter: Duration::from_millis(4),
 };
 
-/// A UDP relay between one client and `server`: the client sends to the
-/// returned address, the server sees the relay's other socket. Every
-/// datagram, both ways, may be dropped, duplicated or delayed.
 pub async fn relay(server: SocketAddr, link: Link, seed: u64) -> SocketAddr {
     let local: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let front = Arc::new(UdpSocket::bind(local).await.unwrap());

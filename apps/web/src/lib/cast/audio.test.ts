@@ -7,7 +7,6 @@ describe("the audio track as it travels to the receiver", () => {
 		expect(audioChoiceOf({ index: 0, language: "und", codec: "aac" })).toEqual({ index: 0, lang: null, codec: "aac" });
 		expect(audioChoiceOf({ index: 0, language: null, codec: "weird codec!" })).toEqual({ index: 0, lang: null, codec: null });
 		expect(audioChoiceOf({ index: 2, language: "pt-BR", codec: "eac3" })).toEqual({ index: 2, lang: "pt-br", codec: "eac3" });
-		// Without a place it can't be named.
 		expect(audioChoiceOf({ language: "ita", codec: "ac3" })).toBeNull();
 		expect(audioChoiceOf(undefined)).toBeNull();
 	});

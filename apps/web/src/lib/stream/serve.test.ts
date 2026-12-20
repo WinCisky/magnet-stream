@@ -6,7 +6,6 @@ const IH = "0123456789abcdef0123456789abcdef01234567";
 const DATA = new Uint8Array(600_000).map((_, i) => (i * 7) % 256);
 const ORIGIN = "http://localhost";
 
-/** A file that hands out at most `chunk` bytes per read, as the page may. */
 function fakeFile(chunk = 100_000) {
 	const reads: [number, number][] = [];
 	let closed = 0;

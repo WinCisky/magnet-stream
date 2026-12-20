@@ -1,8 +1,3 @@
-// A minimal WebSocket server (RFC 6455) on node:http, for tests: text and
-// binary messages, fragmented frames, ping/pong, close. No extensions, no
-// dependency. Used by the fake WebSocket tracker and the WebSocket-to-TCP
-// bridge (M5-03).
-
 import { createHash } from "node:crypto";
 import http from "node:http";
 import type { Duplex } from "node:stream";
@@ -10,9 +5,7 @@ import type { Duplex } from "node:stream";
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 export interface WsConnection {
-	/** The request path and query (`/announce`, `/bridge?…`). */
 	readonly path: string;
-	/** The `Origin` header, if any. */
 	readonly origin: string | undefined;
 	send(data: string | Uint8Array): void;
 	close(code?: number): void;
@@ -22,7 +15,6 @@ export interface WsConnection {
 }
 
 export interface WsServer {
-	/** `ws://<host>:<port>` */
 	url: string;
 	port: number;
 	connections: Set<WsConnection>;
@@ -32,10 +24,8 @@ export interface WsServer {
 export interface WsServerOptions {
 	host?: string;
 	port?: number;
-	/** Largest message accepted (default 1 MiB): a larger one closes the connection. */
 	maxMessage?: number;
 	onConnection(conn: WsConnection): void;
-	/** Plain HTTP requests (default 404). */
 	onRequest?(req: http.IncomingMessage, res: http.ServerResponse): void;
 }
 

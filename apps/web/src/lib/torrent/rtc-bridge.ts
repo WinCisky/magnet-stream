@@ -1,21 +1,7 @@
-// The session worker's RtcProvider (M5-03): the engine's WebRTC offers and
-// answers are made by the page (rtc-host.ts: a dedicated worker has no
-// RTCPeerConnection in Chromium), which transfers each data channel here.
-// One id per connection; the engine closes what it does not use.
-
 import type { DataChannelLike, RtcAnswer, RtcOffer, RtcProvider } from "@magnet-stream/engine";
 import type { PageMessage, WorkerMessage } from "./session-protocol.ts";
 
-/** Connections asked of the page and not closed yet, at most (the page caps them too). */
 export const MAX_BRIDGED = 16;
-/**
- * The page's SDP (rtc-local) for a connection asked of it, at most this
- * long after the request (IMP-02): above the page's own 5 s ICE gathering
- * cap. A page that never replies (busy, a browser bug, a reply lost in a
- * reload) would otherwise hold the slot forever: the engine's own timeout
- * only closes what the provider has handed back. The channel itself is the
- * engine's to wait for (webrtc.ts, connectTimeoutMs).
- */
 export const SDP_TIMEOUT_MS = 20_000;
 
 type RtcRequest = Extract<WorkerMessage, { type: "rtc-create" | "rtc-remote" | "rtc-close" }>;
@@ -34,7 +20,6 @@ function deferred<T>(): Deferred<T> {
 		resolve = ok;
 		reject = ko;
 	});
-	// Nobody may be waiting yet (an offer nobody answered never asks for its channel).
 	promise.catch(() => {});
 	return { promise, resolve, reject };
 }
@@ -42,17 +27,10 @@ function deferred<T>(): Deferred<T> {
 interface Slot {
 	local: Deferred<string>;
 	channel: Deferred<DataChannelLike>;
-	/** The channel, once here (closed with the slot). */
 	got: DataChannelLike | undefined;
-	/** Until the page's SDP arrives (SDP_TIMEOUT_MS). */
 	timer: ReturnType<typeof setTimeout> | undefined;
 }
 
-/**
- * Connection ids, unique for the worker's lifetime (not per provider): a
- * reply the page sent for a connection of an earlier session (rtc-local,
- * rtc-channel, crossing our rtc-close) must never match a new slot.
- */
 let nextId = 1;
 
 export class BridgedRtcProvider implements RtcProvider {
@@ -86,17 +64,14 @@ export class BridgedRtcProvider implements RtcProvider {
 		return slot.local.promise.then((sdp) => ({ sdp, channel: slot.channel.promise, close: () => this.close(id) }));
 	}
 
-	/** A reply from the page (already validated by parsePageMessage). */
 	handle(msg: RtcReply): void {
 		const slot = this.slots.get(msg.rtc);
 		if (msg.type === "rtc-channel") {
 			const channel = msg.channel as unknown as DataChannelLike;
 			if (!slot || slot.got) {
-				// Not ours (any more), or a second one: closed.
 				try {
 					channel.close();
 				} catch {
-					// Already closed.
 				}
 				return;
 			}
@@ -112,7 +87,6 @@ export class BridgedRtcProvider implements RtcProvider {
 		} else this.close(msg.rtc, new Error("connection failed"));
 	}
 
-	/** Close every connection (the session ends). */
 	closeAll(): void {
 		for (const id of [...this.slots.keys()]) this.close(id);
 	}
@@ -141,7 +115,6 @@ export class BridgedRtcProvider implements RtcProvider {
 		try {
 			slot.got?.close();
 		} catch {
-			// Already closed.
 		}
 		this.post({ type: "rtc-close", rtc: id });
 	}

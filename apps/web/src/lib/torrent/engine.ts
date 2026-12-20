@@ -1,12 +1,7 @@
-// Recovers the pieces of one file through the tunnel session: the engine's
-// deadline picker (in the session worker) chooses and verifies the blocks,
-// this stores the verified pieces, steers the picker (seeks, playback
-// position) and reports progress.
-
 import { fileRange, type FileRange, type Metainfo } from "@magnet-stream/engine/metainfo";
 import { libraryAvailable, rememberFile } from "./library";
 import type { StoreErrorCode } from "./piece-file.ts";
-import { PieceState } from "./scheduler";
+import { PieceState } from "./piece-state";
 import { MemoryPieceStore, SessionPieceStore, readableWhileStoring, type PieceStore } from "./store";
 import { fileBytes } from "./download";
 import { FileStream } from "./stream";
@@ -15,9 +10,7 @@ import { PieceTracker } from "./tracker";
 import { MAX_BITRATE, MIN_BITRATE, type SwarmHealth } from "./session-protocol";
 
 const SNAPSHOT_MS = 200;
-/** The picker's window follows playback: a position goes to the worker at most this often. */
 const POSITION_MS = 1_000;
-/** Block keys pack the block index in 12 bits (see scheduler). */
 const MAX_PIECE_LENGTH = 64 * 1024 * 1024;
 
 export type EnginePhase = "metadata" | "peers" | "recovering" | "complete" | "error";
@@ -29,41 +22,29 @@ export interface EngineSnapshot {
 	pieceLength: number;
 	fileOffset: number;
 	fileSize: number;
-	/** Per piece of the file: a `PieceState`. */
 	states: Uint8Array;
-	/** Per piece: 0–255 share of blocks received (downloading pieces). */
 	progress: Uint8Array;
-	/** Per piece: how many known peers hold it. */
 	availability: Uint16Array;
 	cursor: number;
-	/** First unverified piece at or after the cursor. */
 	front: number;
-	/** Times the cursor was moved (seeks, reads playback waited on). */
 	seeks: number;
-	/** The cursor went back to the start by itself, all past it being in. */
 	wrapped: boolean;
 	verifiedPieces: number;
 	verifiedBytes: number;
 	contiguousBytes: number;
-	/** Bytes/second received from peers. */
 	rate: number;
-	/** Bytes received from peers so far (this session). */
 	bytesReceived: number;
 	etaSeconds: number | null;
 	activeRequests: number;
 	requests: number;
 	hashFailures: number;
-	/** Verified pieces the browser refused to store. */
 	storeErrors: number;
-	/** Why pieces aren't being saved (they're kept in memory meanwhile), or null. */
 	storageError: string | null;
 	peers: {
 		known: number;
 		reachable: number;
 		seeds: number;
-		/** Peers with at least one open request. */
 		active: number;
-		/** Open peer connections (fast peers can have several). */
 		connections: number;
 		usable: number;
 		backedOff: number;
@@ -71,64 +52,40 @@ export interface EngineSnapshot {
 	};
 	storage: "opfs" | "memory" | null;
 	swarmError: string | null;
-	/**
-	 * This recovery's share of the tunnel's billing counters, and the
-	 * session's peers (known, delivered). Null without a session.
-	 */
 	tunnel: { upgrades: number; messages: number; known: number; delivered: number } | null;
-	/** The video's average bitrate in bytes/s, once the player parsed the container (0: not yet). */
 	bitrate: number;
-	/** The picker's playback window in bytes (0: not reported yet); it follows the bitrate. */
 	windowBytes: number;
-	/** Under this download rate (bytes/s) for 30 s, another WebSocket opens (0: none). */
 	rateThreshold: number;
-	/**
-	 * The swarm while recovering (M4-06): escalation to the VPS gateway, and
-	 * whether the rate has stayed under the video's bitrate. Null otherwise.
-	 */
 	health: SwarmHealth | null;
 }
 
 export interface EngineOptions {
 	infoHash: string;
 	magnet: string;
-	/** `index`: its place in the magnet's file listing, to list it among saved files. */
 	file: { index?: number; path: string; offset: number; size: number };
 	onSnapshot: (snapshot: EngineSnapshot) => void;
-	/** Where verified pieces go (default: OPFS through the session worker, else memory). Memory: nothing is saved. */
 	store?: PieceStore;
-	/** Diagnostics: one line per notable event (seeks). */
 	debug?: (line: string) => void;
-	/** Diagnostics: what the engine's requests took and how they ended. */
 	observer?: EngineObserver;
-	/** Tunnel session that already looked the torrent up. */
 	session?: PageSession;
 	knownMeta?: Metainfo;
 }
 
-/**
- * Diagnostics hooks. They run after a request is over, never per block;
- * the engine ignores anything they throw.
- */
 export interface EngineObserver {
-	/** The torrent's layout is known and the pieces saved earlier are counted. */
 	ready?(meta: Metainfo, range: FileRange, verifiedPieces: number): void;
 }
 
 export class RecoveryEngine {
-	/** The file's bytes, for a player: reads wait for their pieces. */
 	readonly stream = new FileStream();
 	private phase: EnginePhase = "metadata";
 	private message: string | null = null;
 	private meta: Metainfo | null = null;
 	private range: FileRange | null = null;
 	private store: PieceStore | null = null;
-	/** The store as the stream uses it (pieces readable while being stored). */
 	private readable: PieceStore | null = null;
 	private tracker: PieceTracker | null = null;
 	private recovery: TunnelRecoveryHandle | null = null;
 	private progress: RecoveryProgress | null = null;
-	/** Session bytes when this recovery started. */
 	private bytesBase: number | null = null;
 	private storeErrors = 0;
 	private storageError: string | null = null;
@@ -139,22 +96,13 @@ export class RecoveryEngine {
 	private lastPositionAt = 0;
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private stopped = false;
-	/** The session's counters when this recovery started (see PageSession.baseline). */
 	private tunnelBase: { upgrades: number; messages: number } | null = null;
-	/** Video bytes per second, as the player reported it (0: not yet). */
 	private bitrate = 0;
-	/** Our hold on the shared tunnel session, while recovering. */
 	private release: ((completed: boolean) => void) | null = null;
-	/** The pieces are scratch space, deleted when the video closes (OQ-13 revised). */
 	private ephemeral = false;
 
 	constructor(private readonly opts: EngineOptions) {}
 
-	/**
-	 * `ephemeral`: "Save partial video chunks" was off as the video opened and
-	 * the page holds the torrent (library.ts holdTorrent): the library
-	 * records it as scratch space, unless it is saved already.
-	 */
 	async start(opts: { ephemeral?: boolean } = {}): Promise<void> {
 		if (this.stopped) return;
 		this.ephemeral = opts.ephemeral === true;
@@ -191,12 +139,6 @@ export class RecoveryEngine {
 		this.release = null;
 	}
 
-	/**
-	 * The whole file's bytes, for a download; null until every piece is
-	 * verified. The download fails once the engine stops (the video closed):
-	 * no read reaches the store after that, which may be deleted then
-	 * (OQ-13 revised).
-	 */
 	fileBytes(): ReadableStream<Uint8Array> | null {
 		const { meta, range, readable, tracker } = this;
 		if (!meta || !range || !readable || !tracker?.complete) return null;
@@ -207,11 +149,6 @@ export class RecoveryEngine {
 		);
 	}
 
-	/**
-	 * The video's average bitrate (bytes/s), once the player parsed the
-	 * container: the picker's window in bytes and the threshold for another
-	 * socket (twice the bitrate) follow it.
-	 */
 	setBitrate(bytesPerSecond: number): void {
 		if (this.stopped || !Number.isFinite(bytesPerSecond)) return;
 		const rounded = Math.round(bytesPerSecond);
@@ -222,7 +159,6 @@ export class RecoveryEngine {
 		this.opts.debug?.(`bitrate ${rounded} B/s`);
 	}
 
-	/** The viewer jumped to a byte offset in the file: the picker's window moves there. */
 	seek(fileByte: number): void {
 		const { meta, range, tracker } = this;
 		if (!meta || !range || !tracker) return;
@@ -234,18 +170,12 @@ export class RecoveryEngine {
 		this.opts.debug?.(`seek to piece ${tracker.cursor}`);
 	}
 
-	/**
-	 * A read waits for `piece`: playback needs it next (a seek, a container
-	 * index at the end of the file). Unless the picker's window already
-	 * covers it, the window moves there.
-	 */
 	private demand(piece: number): void {
 		const { meta, range, tracker } = this;
 		if (this.stopped || !meta || !range || !tracker || tracker.isVerified(piece) || tracker.inWindow(piece)) return;
 		this.seek(Math.max(0, piece * meta.pieceLength - range.offset));
 	}
 
-	/** A verified piece is gone from storage (refused, or evicted): fetch it again. */
 	private lost(piece: number): void {
 		const tracker = this.tracker;
 		if (this.stopped || !tracker?.forget(piece)) return;
@@ -253,7 +183,6 @@ export class RecoveryEngine {
 			this.recovery.lost(piece);
 			return;
 		}
-		// The recovery was complete: start another for what's missing.
 		this.phase = "recovering";
 		this.hold();
 		this.startRecovery();
@@ -265,7 +194,6 @@ export class RecoveryEngine {
 		try {
 			report(this.opts.observer);
 		} catch {
-			// Diagnostics must never get in the way of recovery.
 		}
 	}
 
@@ -275,12 +203,10 @@ export class RecoveryEngine {
 		this.message = null;
 		this.recovery?.stop();
 		this.recovery = null;
-		// The last recovery holding the session closes its WebSockets.
 		this.unhold(true);
 		this.emit();
 	}
 
-	/** Recovery through the tunnel session. */
 	private async startFromSession(meta: Metainfo): Promise<void> {
 		try {
 			if (meta.pieceLength > MAX_PIECE_LENGTH) throw new Error("Pieces larger than 64 MiB aren't supported");
@@ -290,10 +216,6 @@ export class RecoveryEngine {
 			this.store = this.opts.store ?? (libraryAvailable() ? new SessionPieceStore(session, meta.infoHash) : new MemoryPieceStore());
 			if (this.store.kind === "memory" && !this.opts.store) this.storageError = describeStoreError("unavailable");
 			const { index, path } = this.opts.file;
-			// The file's record (OQ-13 revised): saved until the user deletes it, or
-			// scratch space until the video closes. Written before the recovery
-			// opens the store, so pieces never sit in OPFS without it (a torrent
-			// without a record would be taken for one saved before records).
 			const recorded = this.store.kind === "opfs" && index !== undefined;
 			let remembered: Promise<{ ephemeral: boolean } | undefined> = Promise.resolve(undefined);
 			if (recorded) {
@@ -304,8 +226,6 @@ export class RecoveryEngine {
 			const [listed, record] = await Promise.all([this.store.list().catch(() => [] as number[]), remembered]);
 			let stored = listed;
 			if (recorded && this.ephemeral && !record) {
-				// Scratch pieces without their record would read as saved before
-				// records (listed, never swept): kept in memory only instead.
 				this.store = new MemoryPieceStore();
 				stored = [];
 			}
@@ -353,7 +273,6 @@ export class RecoveryEngine {
 			{
 				onPiece: (piece, data, stored) => {
 					if (this.recovery !== recovery || !tracker.markVerified(piece)) return;
-					// The worker saved it already; otherwise it stays in memory.
 					if (!stored) readable.put(piece, data).catch(() => this.storeErrors++);
 					if (!stored && store.kind === "opfs") this.storeErrors++;
 					this.stream.verified(piece, data);
@@ -376,7 +295,6 @@ export class RecoveryEngine {
 		this.recovery = recovery;
 	}
 
-	/** The picker's window follows what the player reads (throttled). */
 	private followPlayback(now: number): void {
 		const read = this.stream.lastRead;
 		if (!this.recovery || !this.meta || read < 0 || read === this.lastPosition || now - this.lastPositionAt < POSITION_MS) return;
@@ -422,8 +340,6 @@ export class RecoveryEngine {
 			}
 		}
 		const remaining = range ? range.size - verifiedBytes : 0;
-		// While recovering, the worker's progress (every 500 ms); afterwards (the
-		// sockets closed once complete) the session's own counters.
 		const diag = this.opts.session?.diag;
 		const live = this.recovery ? (this.progress?.live ?? 0) : (diag?.connected ?? 0);
 		const sessionPeers = this.opts.session?.peerStats ?? { known: 0, delivered: 0 };

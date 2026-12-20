@@ -30,7 +30,6 @@ class FakeWebSocket implements WebSocketLike {
 		this.readyState = 3;
 		this.emit("close", { code });
 	}
-	/** Deliver frames from the "gateway", as one message. */
 	deliver(...frames: Frame[]) {
 		const bytes = encodeFrames(frames);
 		this.emit("message", { data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
@@ -67,7 +66,6 @@ describe("TunnelClient", () => {
 		const { ws, tunnel } = await client();
 		const a = tunnel.open({ address: "1.2.3.4:6881", infoHash, peerId });
 		const b = tunnel.open({ address: "1.2.3.5:6881", infoHash, peerId });
-		// opened + data for both in one message, interleaved.
 		ws.deliver(
 			opened(1),
 			{ type: "data", conn: 1, payload: Uint8Array.of(1, 1) },
@@ -95,7 +93,6 @@ describe("TunnelClient", () => {
 		expect(err).toBeInstanceOf(TunnelOpenError);
 		expect(err.reason).toBe(FailReason.NOT_BITTORRENT);
 		expect(err.message).toContain("not_bittorrent");
-		// The id is free again; the gateway's slot frees once its socket closed (counted as held for a moment).
 		void tunnel.open({ address: "1.2.3.4:6881", infoHash, peerId }).catch(() => {});
 		expect(tunnel.connections).toBe(2);
 		expect(tunnel.heldSlots()).toBe(1);
@@ -143,14 +140,12 @@ describe("TunnelClient", () => {
 	});
 
 	it("tells why a WebSocket did not open, and how an open one ended (M4-10)", async () => {
-		// A refused upgrade: error then close, never open.
 		const refused = new FakeWebSocket();
 		const a = TunnelClient.connect("ws://x", { factory: () => refused });
 		refused.emit("error");
 		refused.emit("close", { code: 1006 });
 		await expect(a).rejects.toBeInstanceOf(TunnelConnectError);
 		await expect(a).rejects.toMatchObject({ kind: "error" });
-		// A close alone before open is a refusal too (no wait for the timeout).
 		const closed = new FakeWebSocket();
 		const b = TunnelClient.connect("ws://x", { factory: () => closed, timeoutMs: 60_000 });
 		closed.emit("close", { code: 1006 });
@@ -158,7 +153,6 @@ describe("TunnelClient", () => {
 		const silent = new FakeWebSocket();
 		await expect(TunnelClient.connect("ws://x", { factory: () => silent, timeoutMs: 5 })).rejects.toMatchObject({ kind: "timeout" });
 
-		// Open, then the gateway closes it: the announce fails with the close code.
 		const { ws, tunnel } = await client();
 		const announce = tunnel.announce({ infoHash, peerId });
 		let ended: Error | undefined;
@@ -167,15 +161,12 @@ describe("TunnelClient", () => {
 		await expect(announce).rejects.toBeInstanceOf(TunnelSessionError);
 		await expect(announce).rejects.toMatchObject({ code: 4002 });
 		expect(ended).toMatchObject({ code: 4002 });
-		// Dropped without a close frame: 1006.
 		const second = await client();
 		second.tunnel.onClose = (e) => (ended = e);
 		second.ws.emit("error");
 		expect(ended).toMatchObject({ code: 1006 });
-		// No answer to an announce.
 		const third = await client();
 		await expect(third.tunnel.announce({ infoHash, peerId, timeoutMs: 5 })).rejects.toBeInstanceOf(TunnelAnnounceTimeoutError);
-		// A protocol error from the gateway: we close with 1002.
 		const fourth = await client();
 		fourth.tunnel.onClose = (e) => (ended = e);
 		fourth.ws.emit("message", { data: "text" });
@@ -201,10 +192,9 @@ describe("TunnelClient", () => {
 		ws.deliver({ type: "failed", conn: 1, reason: FailReason.TIMEOUT }, opened(2));
 		await expect(a).rejects.toBeInstanceOf(TunnelOpenError);
 		const tb = await b;
-		// conn 1 is held until 1_000 + 20_000 + 1_000 (grace); conn 2 is open.
 		expect(tunnel.connections).toBe(2);
 		tb.close();
-		expect(tunnel.connections).toBe(2); // closing: held for a moment
+		expect(tunnel.connections).toBe(2);
 		now = 7_500;
 		expect(tunnel.connections).toBe(1);
 		now = 21_999;
@@ -261,7 +251,6 @@ describe("TunnelClient", () => {
 		);
 		expect(accepted).toEqual([{ address: "203.0.113.9:40000", conn: 0x8000, peerTransport: Transport.TCP }]);
 		expect(received).toEqual([0, 0, 0, 1, 1]);
-		// An inbound uTP peer is a transport like any other; an unknown transport is closed.
 		ws.sent = [];
 		ws.deliver(
 			{ type: "accept", conn: 0x8003, infoHash, reserved, peerId, address: { family: 4, ip: Uint8Array.of(203, 0, 113, 9), port: 40003 }, transport: Transport.UTP },
@@ -270,14 +259,11 @@ describe("TunnelClient", () => {
 		expect(accepted[1]).toEqual({ address: "203.0.113.9:40003", conn: 0x8003, peerTransport: Transport.UTP });
 		expect(accepted).toHaveLength(2);
 		expect(ws.sent.flat()).toEqual([{ type: "close", conn: 0x8004, reason: CloseReason.NORMAL }]);
-		// Accepted peers do not take outbound slots.
 		expect(tunnel.accepted).toBe(2);
 		expect(tunnel.connections).toBe(0);
-		// An accept for an info-hash we did not announce is closed at once.
 		ws.sent = [];
 		ws.deliver({ type: "accept", conn: 0x8001, infoHash: new Uint8Array(20).fill(1), reserved, peerId, address: { family: 4, ip: Uint8Array.of(203, 0, 113, 9), port: 40001 } });
 		expect(ws.sent.flat()).toEqual([{ type: "close", conn: 0x8001, reason: CloseReason.NORMAL }]);
-		// Withdraw: later accepts are refused too.
 		ws.sent = [];
 		tunnel.withdraw(infoHash);
 		expect(ws.sent.flat()).toEqual([{ type: "withdraw", conn: 0, infoHash }]);

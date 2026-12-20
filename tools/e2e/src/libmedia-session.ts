@@ -1,23 +1,3 @@
-// libmedia playback (M3-06): an MKV recovered through the tunnel plays in
-// libmedia (no native player for Matroska), from the file's bytes only:
-// playback starts once its index is read and ~10 s are verified, a seek
-// ahead to data not recovered yet holds playback until 5 s are verified
-// there (the peer is paced, a slow one), and the picker's window in bytes
-// follows the bitrate read from the container; reopened, a seek before the
-// first play starts playback there, never from the start of the file
-// (the path a remembered position takes; "Save partial video chunks" is on,
-// so the reopened video has its pieces, as a saved one does). The page requests nothing
-// outside the site (libmedia's wasm decoders included), the gateway and
-// the discovery service.
-//
-//   chromium (system or CHROMIUM_PATH) + a paced fake peer + /peers stub + wrangler dev + the site's production build
-//
-// The video is tools/e2e/fixtures/clip-vp9.mp4 remuxed to Matroska with
-// 16 KiB of Void before each frame (mkv-from-mp4.ts): 40 s in about 16 MiB,
-// cues at the end, and an SRT track compressed with zlib as mkvmerge writes
-// it (libmedia stopped on it: "analyze stream failed, ret: -2"; the site
-// patches its demuxer, apps/web/scripts/matroska-zlib.mjs).
-
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -29,7 +9,6 @@ import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, ty
 
 const FIXTURE = new URL("../fixtures/clip-vp9.mp4", import.meta.url);
 const DURATION_S = 40;
-/** ArrowRight skips 10 s: three times, from the first seconds. */
 const SKIPS = 3;
 
 const chromiumPath = findChromium();
@@ -46,10 +25,7 @@ let failed = false;
 async function main(): Promise<void> {
 	const content = mp4ToMkv(new Uint8Array(readFileSync(FIXTURE)), 16 * 1024, { subtitles: "zlib" });
 	const torrent = makeTorrent({ content, name: "clip.mkv", pieceLength: 256 * 1024 });
-	// One 16 KiB block every 20 ms (~800 kB/s, about twice the video's
-	// bitrate): a seek soon after the start lands on data not recovered yet.
 	const peer = await startFakePeer({ torrent, blockGapMs: 20 });
-	// The speed checks at the end swap in a slower peer for their own recovery.
 	let peers = [peer.addr];
 	const stub = await startPeersStub(() => peers);
 	try {
@@ -79,7 +55,6 @@ async function main(): Promise<void> {
 		page.on("pageerror", (e) => logs.push(`pageerror: ${e.message}`));
 
 		if (process.env.E2E_DEBUG) await page.addInitScript(() => globalThis.localStorage.setItem("mw-debug", "1"));
-		// The reload below reopens a saved video (OQ-13 revised: kept only with the option on).
 		await page.addInitScript(() => globalThis.localStorage.setItem("mw-save-pieces", "on"));
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
 		const box = page.locator('textarea[aria-label="Magnet link"]');
@@ -89,7 +64,6 @@ async function main(): Promise<void> {
 		await page.locator('button[aria-label="Search"]').click();
 		const openedAt = Date.now();
 
-		// libmedia, chosen for Matroska; play as soon as the button is there.
 		const region = page.locator('[aria-label="Video player"]');
 		await page.locator('[aria-label="Video player"][data-player="libmedia"]').waitFor({ state: "attached", timeout: 60_000 });
 		await page.locator('button.size-16[aria-label="Play"]').click({ timeout: 60_000 });
@@ -104,8 +78,6 @@ async function main(): Promise<void> {
 		const startHold = ((await region.getAttribute("data-buffered")) ?? "").split(" ")[0];
 		check(startHold === "start:end" || (startHold.startsWith("start:") && Number(startHold.slice(6)) >= 9.9), `start hold: ${startHold}`);
 		check(!(await page.locator('[aria-label="Video player"] video[src^="/stream/"]').count()), "Matroska went to the native player");
-		// The subtitle track is compressed with zlib (as mkvmerge writes them): listed, and shown without stopping playback.
-		// (FlagDefault unset means default: they start on.)
 		await region.hover();
 		await page.locator('button[aria-label^="Subtitles ("]').click({ timeout: 10_000 });
 		await page.getByRole("menuitemradio", { name: "English" }).click({ timeout: 10_000 });
@@ -114,7 +86,6 @@ async function main(): Promise<void> {
 		await waitUntil(async () => (await position(page)) >= subtitledFrom + 2, 30_000, "playback stopped once the zlib subtitles were shown");
 		check((await page.locator('button[aria-label="Subtitles (on)"]').count()) === 1, "the zlib subtitles aren't on");
 
-		// The seek bar's time comes from libmedia: seek ahead past what's recovered.
 		const before = await percent(page);
 		const from = await position(page);
 		for (let i = 0; i < SKIPS; i++) await page.keyboard.press("ArrowRight");
@@ -128,23 +99,17 @@ async function main(): Promise<void> {
 		const error = await page.getByText("This video can't be played here").count();
 		check(error === 0, "the player failed");
 
-		// The picker's window: 30 s at the bitrate libmedia read (size over duration).
 		const bitrate = Math.round(torrent.totalLength / DURATION_S);
 		const windowLine = page.getByTestId("playback-window");
 		await waitUntil(async () => Number(await windowLine.getAttribute("data-bitrate")) > 0, 10_000, "the bitrate never reached the recovery");
 		const windowBytes = Number(await windowLine.getAttribute("data-window-bytes"));
 		check(Math.abs(windowBytes - 30 * bitrate) <= 30 * bitrate * 0.02, `window ${windowBytes} B, expected about ${30 * bitrate} B`);
 
-		// Playback speed (UX-04): Shift+> past 3× stays at 3×, kept for the browser session.
 		for (let i = 0; i < 9; i++) await page.keyboard.press("Shift+Period");
 		check((await region.getAttribute("data-rate")) === "3", `libmedia's rate after Shift+> nine times: ${await region.getAttribute("data-rate")}`);
-		// The whole file in (and saved) first: the reopened video then plays at 3× without waiting for data.
 		const downloadControl = page.locator('[aria-label="Video player"] [aria-label="Download clip.mkv"]').first();
 		await waitUntil(async () => (await downloadControl.getAttribute("aria-disabled")) === null, 120_000, "the MKV was never complete");
 
-		// Reopened, a seek before the first play picks where it starts (as a
-		// remembered position does) and starts it: libmedia goes there before
-		// decoding anything, so the clock never shows the start of the file.
 		await page.reload({ waitUntil: "domcontentloaded" });
 		await page.locator('[aria-label="Video player"][data-player="libmedia"]').waitFor({ state: "attached", timeout: 60_000 });
 		await waitUntil(
@@ -169,10 +134,7 @@ async function main(): Promise<void> {
 			`a seek before the first play went through the start of the file: ${[...new Set(seen)].join(" ")}`,
 		);
 		const preSeekMs = Date.now() - preSeekAt;
-		// The reopened video kept 3× (sessionStorage) and libmedia plays at it, past
-		// its own 2× clamp (player.ts unclampRate): its clock runs about 3 s a second, after a seek too.
 		check((await region.getAttribute("data-rate")) === "3", `the reopened video's rate: ${await region.getAttribute("data-rate")}`);
-		// Measured over 5 s each, from seeks back (20+ s from 22 s at 3× would run past the end).
 		const clock: number[] = [];
 		for (const skips of [2, 1]) {
 			const beforeBack = await position(page);
@@ -187,8 +149,6 @@ async function main(): Promise<void> {
 			console.log("SLIDER max", await page.locator('[role="slider"][aria-label="Seek"]').getAttribute("aria-valuemax"));
 			console.log("LOGS", logs.slice(-40).join("\n"));
 		}
-		// The rate in a fresh recovery (its own browsing session) from a slower
-		// peer (about 50 s for the file): the picker's window grows with it.
 		const slow = await startFakePeer({ torrent, blockGapMs: 50 });
 		peers = [slow.addr];
 		let speed: string;
@@ -211,7 +171,6 @@ async function main(): Promise<void> {
 	}
 }
 
-/** Milliseconds of video per millisecond, over 5 s (the player's clock, read every 250 ms). */
 async function clockRate(page: Page): Promise<number> {
 	const region = page.locator('[aria-label="Video player"]');
 	const from = Number(await region.getAttribute("data-current-ms"));
@@ -220,13 +179,6 @@ async function clockRate(page: Page): Promise<number> {
 	return (Number(await region.getAttribute("data-current-ms")) - from) / (Date.now() - at);
 }
 
-/**
- * Playback speed (UX-04) in a new browsing session, a fresh recovery (the
- * picker reports its window while it runs): before the first play, ⚙ ›
- * Speed › preset 1.5, then Shift+> six times → 3×. libmedia's
- * `getPlaybackRate` (the player's `data-rate`) follows, and the picker's
- * window (30 s at the bitrate) grows with the rate; playback starts at it.
- */
 async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bitrate: number): Promise<string> {
 	const context = await browser.newContext();
 	const page = await context.newPage();
@@ -241,7 +193,6 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 		await page.locator('[aria-label="Video player"][data-player="libmedia"]').waitFor({ state: "attached", timeout: 60_000 });
 		const windowLine = page.getByTestId("playback-window");
 		const windows: string[] = [];
-		/** The picker's window and the bitrate it was given follow the rate (within 2 %). */
 		const windowAt = async (rate: number, timeoutMs = 15_000) => {
 			let last = "";
 			const ok = await waitUntil(
@@ -284,7 +235,6 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 	}
 }
 
-/** Seconds played, from the seek bar. */
 async function position(page: Page): Promise<number> {
 	const value = await page
 		.locator('[role="slider"][aria-label="Seek"]')
@@ -293,7 +243,6 @@ async function position(page: Page): Promise<number> {
 	return Number(value ?? 0);
 }
 
-/** "37.5% recovered" on the video page (0 until shown). */
 async function percent(page: Page): Promise<number> {
 	const text = await page
 		.locator("p", { hasText: "recovered" })

@@ -22,12 +22,11 @@ const REMOTE_ID = new TextEncoder().encode("-FP0001-remoteremote");
 
 type Behaviour =
 	| { kind: "refuse" }
-	| { kind: "hang" } // never connects
-	| { kind: "silent" } // connects, never answers
-	| { kind: "raw"; bytes: Uint8Array } // answers with these bytes
+	| { kind: "hang" }
+	| { kind: "silent" }
+	| { kind: "raw"; bytes: Uint8Array }
 	| { kind: "peer"; infoHash?: Uint8Array; extra?: Uint8Array; chunked?: boolean; stall?: boolean };
 
-/** Fake remote side of a socket: records writes, lets the test push bytes. */
 class Remote {
 	written: Uint8Array[] = [];
 	closed = false;
@@ -43,7 +42,6 @@ class Remote {
 				write: (chunk) => {
 					this.written.push(chunk.slice());
 					if (this.written.length === 1) this.answer(behaviour);
-					// A peer that stops reading after the handshake: later writes never complete.
 					else if (behaviour.kind === "peer" && behaviour.stall) return new Promise<void>(() => {});
 				},
 			},
@@ -156,12 +154,10 @@ describe("tunnel session", () => {
 		const t = setup([{ kind: "peer", extra: Uint8Array.of(0, 0, 0, 1, 1) }]);
 		t.send(open(1));
 		await until(() => t.frames().some((f) => f.type === "opened"));
-		// Our handshake was exactly the 68 bytes built from the open frame.
 		expect(t.remotes[0].written[0]).toEqual(handshake({ reserved: RESERVED, infoHash: INFO_HASH, peerId: PEER_ID }));
 		const opened = t.sent.find((m) => m[0].type === "opened")!;
 		expect(opened[0]).toMatchObject({ type: "opened", conn: 1 });
 		expect((opened[0] as { peerId: Uint8Array }).peerId).toEqual(REMOTE_ID);
-		// The unchoke that came with the handshake rides in the same message.
 		expect(opened[1]).toMatchObject({ type: "data", conn: 1, payload: Uint8Array.of(0, 0, 0, 1, 1) });
 
 		t.send({ type: "data", conn: 1, payload: Uint8Array.of(0, 0, 0, 1, 2) });
@@ -182,7 +178,6 @@ describe("tunnel session", () => {
 		t.send(open(1), open(2));
 		await until(() => t.frames().filter((f) => f.type === "opened").length === 2);
 		const chunk = new Uint8Array(16 * 1024);
-		// The first write is in progress (and never ends); the next ones wait behind it.
 		for (let i = 0; i < 4; i++) t.send({ type: "data", conn: 1, payload: chunk });
 		await tick(10);
 		expect(t.frames().some((f) => f.type === "close")).toBe(false);
@@ -191,7 +186,6 @@ describe("tunnel session", () => {
 		expect(t.frames().filter((f) => f.type === "close")).toEqual([{ type: "close", conn: 1, reason: CloseReason.WRITE_OVERFLOW }]);
 		expect(t.session.stats.overflowClosed).toBe(1);
 		expect(t.logs.some((l) => l.event === "tunnel.closed" && l.fields.reason === "write_overflow")).toBe(true);
-		// The other connection of the socket goes on.
 		t.send({ type: "data", conn: 2, payload: chunk }, { type: "data", conn: 2, payload: chunk });
 		await until(() => t.remotes[1].written.length === 3);
 		expect(t.session.isEnded).toBe(false);
@@ -220,7 +214,6 @@ describe("tunnel session", () => {
 		t.send(open(1), { type: "data", conn: 1, payload: Uint8Array.of(1, 2, 3) });
 		await tick(20);
 		expect(t.frames()).toEqual([{ type: "close", conn: 1, reason: CloseReason.PROTOCOL_ERROR }]);
-		// Only our own handshake ever reached the remote.
 		expect(t.remotes[0].written.length).toBeLessThanOrEqual(1);
 		expect(t.remotes[0].closed).toBe(true);
 	});
@@ -236,7 +229,7 @@ describe("tunnel session", () => {
 		]);
 		t.send(open(1), open(2), open(3), open(4), open(5), open(6));
 		await until(() => t.remotes[5]?.written.length === 1);
-		t.remotes[5].close(); // hangs up after a partial handshake
+		t.remotes[5].close();
 		await until(() => t.frames().filter((f) => f.type === "failed").length === 6, 2000);
 		const reasons = Object.fromEntries(t.frames().map((f) => [f.conn, (f as { reason: number }).reason]));
 		expect(reasons).toEqual({
@@ -277,7 +270,6 @@ describe("tunnel session", () => {
 		await until(() => t.frames().filter((f) => f.type === "opened").length === 6);
 		expect(t.connected).toHaveLength(6);
 		expect(t.frames().find((f) => f.conn === 7)).toEqual({ type: "failed", conn: 7, reason: FailReason.TOO_MANY_CONNECTIONS });
-		// Closing one frees a slot once its socket has closed.
 		t.send({ type: "close", conn: 1, reason: CloseReason.NORMAL });
 		await until(() => t.session.activeSlots === 5);
 		t.send(open(8));
@@ -319,7 +311,6 @@ describe("tunnel session", () => {
 		]);
 		expect(t.connected).toEqual([]);
 		expect(t.wsClosed).toEqual([]);
-		// `announced` only flows gateway → client.
 		t.send({ type: "announced", conn: 0, infoHash: INFO_HASH, status: 0 });
 		expect(t.wsClosed[0].code).toBe(1002);
 	});
@@ -373,7 +364,7 @@ describe("session lifetime", () => {
 		t.send(open(1), open(2));
 		await until(() => t.frames().filter((f) => f.type === "opened").length === 2);
 		c.advance(60_000);
-		t.send({ type: "data", conn: 2, payload: Uint8Array.of(0, 0, 0, 0) }); // keep-alive on conn 2
+		t.send({ type: "data", conn: 2, payload: Uint8Array.of(0, 0, 0, 0) });
 		c.advance(29_999);
 		t.session.sweep();
 		expect(t.frames().some((f) => f.type === "close")).toBe(false);
@@ -382,7 +373,6 @@ describe("session lifetime", () => {
 		expect(t.frames().filter((f) => f.type === "close")).toEqual([{ type: "close", conn: 1, reason: CloseReason.IDLE }]);
 		await until(() => t.remotes[0].closed);
 		expect(t.remotes[1].closed).toBe(false);
-		// Bytes from the remote count as traffic too.
 		c.advance(60_000);
 		t.remotes[1].push(Uint8Array.of(0, 0, 0, 0));
 		await until(() => t.frames().filter((f) => f.type === "data").length >= 1);
@@ -429,7 +419,6 @@ describe("session lifetime", () => {
 		const t = setup([{ kind: "hang" }, { kind: "silent" }], { connectTimeoutMs: 50, handshakeTimeoutMs: 50, failedConnectHoldMs: 400 });
 		t.send(open(1), open(2));
 		await until(() => t.frames().filter((f) => f.type === "failed").length === 2);
-		// conn 2 connected (then timed out on the handshake): its slot comes back at once.
 		await until(() => t.session.activeSlots === 1);
 		await tick(150);
 		expect(t.session.activeSlots).toBe(1);

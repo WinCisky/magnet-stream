@@ -1,7 +1,3 @@
-// Connection manager through wrangler dev: dead and choked peers are
-// replaced, a delivering peer is never dropped, upstream stays within a
-// message budget, and a gateway restart resumes a verified download.
-
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeTorrent, startFakePeer, type FakePeer } from "@magnet-stream/fake-peer";
 import { closedPort, freePort, startWranglerDev, type WranglerDev } from "@magnet-stream/harness";
@@ -19,7 +15,6 @@ async function until(pred: () => boolean, ms = 15_000): Promise<void> {
 	}
 }
 
-/** ~1 upstream message per batch interval per socket, plus a burst for open and one reconnect. */
 function messageBudget(elapsedMs: number, sockets: number, batchMs = 400): number {
 	return sockets * (Math.ceil(elapsedMs / batchMs) + 4);
 }
@@ -91,7 +86,6 @@ describe("connection manager through the gateway", () => {
 			allowPrivate: true,
 			chokeReplaceAfterMs: 400,
 			stallTimeoutMs: 20_000,
-			// One socket: early width would otherwise give the good peer a slot of its own.
 			maxSockets: 1,
 		});
 		mgr.addPeers([...choked.map((p) => p.addr), good.addr]);
@@ -215,7 +209,6 @@ describe("connection manager through the gateway", () => {
 		const torrent = makeTorrent({ seed: 76, size: 4 * 1024 * 1024, pieceLength: 64 * 1024 });
 		const meta = await parseInfoDict(torrent.info, torrent.infoHashHex);
 		const peer = await startFakePeer({ torrent, blockGapMs: 100, reqq: 8 });
-		// Silent peers: more candidates than one socket's slots, so width is worth its cost.
 		const silent = await Promise.all(Array.from({ length: 20 }, () => startFakePeer({ torrent, silent: true })));
 		peers.push(peer, ...silent);
 		const sockets: WebSocket[] = [];
@@ -223,7 +216,6 @@ describe("connection manager through the gateway", () => {
 			gatewayUrl: dev.url,
 			infoHash: torrent.infoHash,
 			allowPrivate: true,
-			// Always "too slow": a socket is added after every 1 s window, up to 3.
 			rateThreshold: 1e12,
 			rateWindowMs: 1_000,
 			factory: (url, protocol) => {
@@ -242,7 +234,6 @@ describe("connection manager through the gateway", () => {
 	}, 60_000);
 
 	it("on a slow peer, upstream messages follow the data (half-queue refills), not the clock", async () => {
-		// ~400 KB/s: 4 MiB takes ~10 s. Refilling per block would send a message every batch (~25).
 		const torrent = makeTorrent({ seed: 77, size: 4 * 1024 * 1024, pieceLength: 256 * 1024 });
 		const meta = await parseInfoDict(torrent.info, torrent.infoHashHex);
 		const peer = await startFakePeer({ torrent, blockGapMs: 40, reqq: 128 });
@@ -254,7 +245,6 @@ describe("connection manager through the gateway", () => {
 		const elapsed = Date.now() - started;
 		expect(result.verified).toHaveLength(meta.pieceCount);
 		expect(elapsed).toBeGreaterThan(6_000);
-		// open + interested + first fill, then one refill per 64 blocks (1 MiB): ~4, plus slack.
 		expect(result.messagesSent).toBeLessThanOrEqual(10);
 		console.log(`slow peer: ${result.messagesSent} upstream messages for 4 MiB in ${elapsed} ms`);
 	}, 60_000);

@@ -3,7 +3,6 @@ import { CONNECT_GRACE_MS, DEFAULT_LOOKUP_CAP_MS, LookupWait, MAX_LOOKUP_CAP_MS,
 
 const nothing: LookupFacts = { discoveryDone: true, candidates: 0, dialling: 0, fetching: 0, lastConnectAt: 0, checking: false };
 
-/** A wait driven by a simulated clock, sampled every 500 ms like the worker. */
 function run(wait: LookupWait, facts: (t: number) => LookupFacts, until: number): { at: number; reason: string } | null {
 	for (let t = 0; t <= until; t += 500) {
 		const v = wait.judge(facts(t), t);
@@ -16,7 +15,6 @@ describe("LookupWait", () => {
 	it("never gives up before the cap while candidates remain, then gives up at the cap", () => {
 		const wait = new LookupWait(0);
 		expect(wait.capMs).toBe(DEFAULT_LOOKUP_CAP_MS);
-		// Discovery over, dead addresses being dialled one after the other.
 		const result = run(wait, (t) => ({ ...nothing, candidates: 20, dialling: t % 20_000 < 10_000 ? 3 : 0 }), 200_000);
 		expect(result).toEqual({ at: 120_000, reason: "cap" });
 	});
@@ -30,7 +28,6 @@ describe("LookupWait", () => {
 			{ fetching: 1 },
 			{ checking: true },
 			{ lastConnectAt: 9_000 },
-			// A WebSocket tracker not answered yet, or a WebRTC peer coming up (M5-03).
 			{ webrtc: 1 },
 		] satisfies Partial<LookupFacts>[]) {
 			expect(wait.judge({ ...nothing, ...hope }, 10_000)).toEqual({ state: "waiting" });
@@ -39,7 +36,6 @@ describe("LookupWait", () => {
 
 	it("gives up at once when discovery is over and nothing is left to try", () => {
 		const wait = new LookupWait(0);
-		// The stream ends at 3 s with every address dead; the last dial fails at 4 s.
 		const facts = (t: number): LookupFacts => ({ ...nothing, discoveryDone: t >= 3_000, dialling: t < 4_000 ? 1 : 0 });
 		expect(run(wait, facts, 200_000)).toEqual({ at: 4_000, reason: "exhausted" });
 	});

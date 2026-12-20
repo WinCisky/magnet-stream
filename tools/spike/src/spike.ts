@@ -1,19 +1,3 @@
-// Phase 0 spike (docs/architecture.md §Risks, open questions and delivery ›
-// Delivery, Phase 0; template in docs/spike-report.md): download N bytes
-// through a tunnel gateway and report time to first verified piece,
-// throughput, WebSocket messages, estimated billed requests, and what
-// happens to a 7th connection and to connections opened later in the
-// socket's life.
-//
-// Two sources:
-//   - a fake peer (tools/fake-peer) started with the same --seed/--size/
-//     --piece-length: the spike rebuilds the torrent to know its info-hash;
-//   - a real torrent (--torrent file.torrent) and a list of candidate peers
-//     (--peer, --peers-file): the spike keeps up to --connections peers
-//     delivering, replacing the ones that fail, like the engine will.
-// Every piece is SHA-1 verified. The report holds counts only: no peer
-// addresses, no info-hash.
-
 import { createHash, randomBytes } from "node:crypto";
 import {
 	PeerConnection,
@@ -33,24 +17,17 @@ export interface SpikeSource {
 	kind: "fake" | "torrent";
 	meta: Metainfo;
 	infoHash: Uint8Array;
-	/** Candidate peers, best first. A fake source repeats its one peer. */
 	candidates: string[];
 }
 
 export interface SpikeOptions {
-	/** ws(s):// or http(s):// URL of the gateway (…/v1/tunnel is added if missing). */
 	gateway: string;
 	source: SpikeSource;
 	bytes: number;
-	/** Peers kept delivering at once (spread over ceil(n/6) WebSockets). */
 	connections: number;
-	/** Give up after this long (the report says how far it got). */
 	maxSeconds: number;
-	/** Run the connection-limit probe. */
 	probe: boolean;
-	/** How long the probe waits before opening "later" connections. */
 	laterMs: number;
-	/** How many connections the probe tries to hold at once (6 + 1 to see the 7th). */
 	probeOpen: number;
 	log?: (line: string) => void;
 }
@@ -58,13 +35,9 @@ export interface SpikeOptions {
 export interface ConnectionAttempt {
 	label: string;
 	ok: boolean;
-	/** Time until `opened` / `failed`. */
 	openMs: number;
-	/** Failure reason (gateway FailReason name, or local error). */
 	reason?: string;
-	/** Connections of the probe socket still open when this one was opened. */
 	heldBefore?: number;
-	/** A verified piece came through (time to get it). */
 	dataMs?: number;
 	dataError?: string;
 }
@@ -74,7 +47,6 @@ export interface SpikeReport {
 	startedAt: string;
 	params: { source: "fake" | "torrent"; bytes: number; torrentSize: number; pieceLength: number; connections: number; candidates: number };
 	download: {
-		/** From opening the first WebSocket to the first verified piece. */
 		firstPieceMs: number;
 		bytes: number;
 		ms: number;
@@ -109,14 +81,12 @@ export function tunnelUrl(gateway: string): string {
 	return url.toString();
 }
 
-/** The fake peer's torrent, rebuilt from its parameters. */
 export async function fakeSource(peer: string, seed: number, size: number, pieceLength: number, connections: number): Promise<SpikeSource> {
 	const torrent = makeTorrent({ seed, size, pieceLength });
 	const meta = await parseInfoDict(torrent.info, torrent.infoHashHex);
 	return { kind: "fake", meta, infoHash: torrent.infoHash, candidates: Array<string>(Math.max(connections, 1) * 4).fill(peer) };
 }
 
-/** A real .torrent file and candidate peers. */
 export async function torrentSource(file: Uint8Array, candidates: string[]): Promise<SpikeSource> {
 	const info = infoDictOf(file);
 	const hex = createHash("sha1").update(info).digest("hex");
@@ -124,11 +94,10 @@ export async function torrentSource(file: Uint8Array, candidates: string[]): Pro
 	return { kind: "torrent", meta, infoHash: Buffer.from(hex, "hex"), candidates: [...new Set(candidates)] };
 }
 
-/** The raw bytes of the `info` value of a .torrent (its SHA-1 is the info-hash). */
 export function infoDictOf(torrent: Uint8Array): Uint8Array {
-	if (torrent[0] !== 0x64 /* d */) throw new Error("not a torrent file");
+	if (torrent[0] !== 0x64 ) throw new Error("not a torrent file");
 	let at = 1;
-	while (at < torrent.length && torrent[at] !== 0x65 /* e */) {
+	while (at < torrent.length && torrent[at] !== 0x65 ) {
 		const key = bdecode(torrent.subarray(at));
 		if (!key || !(key.value instanceof Uint8Array)) break;
 		at += key.end;
@@ -140,7 +109,6 @@ export function infoDictOf(torrent: Uint8Array): Uint8Array {
 	throw new Error("torrent file has no info dict");
 }
 
-/** The first pieces covering `bytes`, repeated (rounds) if the torrent is smaller. */
 export function piecesFor(meta: Metainfo, bytes: number): number[] {
 	const out: number[] = [];
 	let sum = 0;
@@ -200,14 +168,12 @@ export async function runSpike(opts: SpikeOptions): Promise<SpikeReport> {
 			try {
 				for (;;) {
 					if (Date.now() > deadline || queue.length === 0) return;
-					// Next pieces this peer has (distinct), at most 8 at a time.
 					const batch: number[] = [];
 					for (let i = 0; i < queue.length && batch.length < 8; i++) {
 						const p = queue[i];
 						if (conn.has(p) && !batch.includes(p)) batch.push(...queue.splice(i--, 1));
 					}
 					if (batch.length === 0) {
-						// Nothing it has (yet): give it a moment to announce, then drop it.
 						if (conn.closed || conn.pieceCount > 0 || delivered) return fail("useless");
 						await new Promise((r) => setTimeout(r, 2_000));
 						if (conn.pieceCount === 0) return fail("no_pieces");
@@ -251,7 +217,6 @@ export async function runSpike(opts: SpikeOptions): Promise<SpikeReport> {
 			}
 		};
 
-		// Keep `connections` peers busy; replace whoever drops out.
 		await new Promise<void>((resolve) => {
 			const workers = new Set<Promise<void>>();
 			let opening = 0;
@@ -279,8 +244,6 @@ export async function runSpike(opts: SpikeOptions): Promise<SpikeReport> {
 								workers.add(w);
 							},
 							(e: unknown) => {
-								// The gateway frees a slot only once the failed socket has
-								// closed (up to ~1 s): retry this candidate a bit later.
 								if (e instanceof TunnelOpenError && e.reason === FailReason.TOO_MANY_CONNECTIONS) {
 									report.peers.tried--;
 									candidates.unshift(addr);
@@ -323,15 +286,6 @@ export async function runSpike(opts: SpikeOptions): Promise<SpikeReport> {
 	return report;
 }
 
-/**
- * Connection-limit probe on a fresh WebSocket:
- *   1. find `probeOpen + 2` distinct reachable peers (on a scouting socket, one handshake each);
- *   2. on the probe socket, open them one after the other while holding the
- *      earlier ones: the 7th and later show what happens past 6 (the
- *      gateway's own limit, or the platform's if TUNNEL_MAX_CONNECTIONS is raised);
- *   3. check that every held connection delivers a verified piece;
- *   4. after `laterMs`, free two slots and open three more ("later in the socket's life").
- */
 async function probe(
 	connect: (max?: number) => Promise<TunnelClient>,
 	source: SpikeSource,
@@ -355,7 +309,7 @@ async function probe(
 				} catch {}
 			}),
 		);
-		await new Promise((r) => setTimeout(r, 1_200)); // let the gateway free the slots
+		await new Promise((r) => setTimeout(r, 1_200));
 	}
 	scout.close();
 	if (source.kind === "fake") while (reachable.length < want) reachable.push(source.candidates[0]);

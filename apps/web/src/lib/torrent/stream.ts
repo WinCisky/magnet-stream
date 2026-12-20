@@ -1,29 +1,15 @@
-// The file's bytes for a player, read from verified pieces. A read of a
-// piece not in yet waits for it, and tells the engine where playback needs
-// data (see engine `demand`): the player's reads steer the recovery front.
-// Knows nothing about players; anything that reads a byte range will do.
-
 import type { FileRange } from "@magnet-stream/engine/metainfo";
 
 export interface StreamBackend {
 	pieceLength: number;
 	range: FileRange;
 	isVerified(piece: number): boolean;
-	/** A verified piece's bytes (undefined: gone from storage). */
 	load(piece: number): Promise<Uint8Array | undefined>;
-	/** A read is waiting for this piece. */
 	demand(piece: number): void;
-	/** A verified piece couldn't be loaded: it must be fetched again. */
 	lost(piece: number): void;
 }
 
-/** Pieces kept in memory for reads, at least one. */
 const CACHE_BYTES = 32 * 1024 * 1024;
-/**
- * Each read also loads what follows it from storage (reads are sequential,
- * and one storage read per piece in turn is slow): at least one piece, at
- * most a quarter of the cache.
- */
 const READ_AHEAD_BYTES = 4 * 1024 * 1024;
 
 export class StreamClosedError extends Error {
@@ -34,13 +20,11 @@ export class StreamClosedError extends Error {
 }
 
 export class FileStream {
-	/** File byte of the latest read (-1: none yet). */
 	lastRead = -1;
 	private backend: StreamBackend | null = null;
 	private readonly attached: Promise<void>;
 	private resolveAttached!: () => void;
 	private readonly waiters = new Map<number, Set<{ wake: () => void; fail: (e: unknown) => void }>>();
-	/** Piece buffers, least recently used first. */
 	private readonly cache = new Map<number, Uint8Array>();
 	private cacheBytes = 0;
 	private readonly loading = new Map<number, Promise<Uint8Array | undefined>>();
@@ -55,22 +39,15 @@ export class FileStream {
 		this.attached = new Promise((resolve) => (this.resolveAttached = resolve));
 	}
 
-	/** The torrent's layout is known and pieces can be read. */
 	attach(backend: StreamBackend): void {
 		this.backend = backend;
 		this.resolveAttached();
 	}
 
-	/** The file's size, once the verified info dict is in. */
 	async size(signal?: AbortSignal): Promise<number> {
 		return (await this.ready(signal)).range.size;
 	}
 
-	/**
-	 * Copy the file's bytes at `offset` into `into`, waiting until the piece
-	 * there is verified. Stops at the first missing piece once it has copied
-	 * something. Resolves with the count copied, 0 past the end.
-	 */
 	async read(offset: number, into: Uint8Array, signal?: AbortSignal): Promise<number> {
 		const backend = await this.ready(signal);
 		const { range, pieceLength } = backend;
@@ -96,11 +73,6 @@ export class FileStream {
 		return copied;
 	}
 
-	/**
-	 * Verified bytes of the file in one run from `offset` (0 before the
-	 * torrent's layout is known), counting no further than `limit`: what
-	 * playback can read from there without waiting.
-	 */
 	available(offset: number, limit = Number.POSITIVE_INFINITY): number {
 		const backend = this.backend;
 		if (!backend || this.closed || !Number.isFinite(offset) || offset < 0) return 0;
@@ -114,7 +86,6 @@ export class FileStream {
 		return Math.max(0, Math.min(piece * pieceLength, fileEnd) - start);
 	}
 
-	/** A piece was just verified: wake its readers, keep it if it's read next. */
 	verified(piece: number, data: Uint8Array): void {
 		const waiting = this.waiters.get(piece);
 		if (waiting || this.readsSoon(piece)) this.remember(piece, data);
@@ -123,7 +94,6 @@ export class FileStream {
 		for (const w of waiting) w.wake();
 	}
 
-	/** Fail every pending and future read (the engine stopped). */
 	close(): void {
 		this.closed = true;
 		this.resolveAttached();
@@ -167,7 +137,6 @@ export class FileStream {
 		});
 	}
 
-	/** Start loading the stored pieces a read spans, and those after it, at once. */
 	private load(backend: StreamBackend, at: number, length: number): void {
 		const { pieceLength, range } = backend;
 		const first = Math.floor(at / pieceLength);
@@ -187,7 +156,6 @@ export class FileStream {
 		}
 		let pending = this.loading.get(piece);
 		if (!pending) {
-			// Shared by every reader of the piece: keep it, or report it lost, once.
 			pending = backend
 				.load(piece)
 				.catch(() => undefined)
@@ -219,7 +187,6 @@ export class FileStream {
 		}
 	}
 
-	/** Within the cache's reach after where playback last read. */
 	private readsSoon(piece: number): boolean {
 		const backend = this.backend;
 		if (!backend || this.lastRead < 0) return false;

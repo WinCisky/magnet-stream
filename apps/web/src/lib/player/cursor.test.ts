@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReadCursor } from "./cursor";
 import type { ByteSource } from "./source";
 
-/** 100 bytes (byte i = i); reads past `have` wait until `release`. */
 function source(have = 100) {
 	const bytes = Uint8Array.from({ length: 100 }, (_, i) => i);
 	let limit = have;
@@ -53,7 +52,7 @@ describe("ReadCursor", () => {
 		let now = 0;
 		const cursor = new ReadCursor(src, (w, ms) => changes.push([w, ms]), () => now);
 		const into = new Uint8Array(10);
-		await cursor.read(into); // at once: no report
+		await cursor.read(into);
 		cursor.seek(60);
 		const pending = cursor.read(into);
 		now = 300;
@@ -82,7 +81,7 @@ describe("ReadCursor", () => {
 		};
 		const cursor = new ReadCursor(src, (w) => changes.push(w), undefined, 400, hold);
 		const into = new Uint8Array(10);
-		expect(await cursor.read(into)).toBe(10); // no wait: no hold
+		expect(await cursor.read(into)).toBe(10);
 		cursor.seek(60);
 		const pending = cursor.read(into);
 		await vi.advanceTimersByTimeAsync(500);
@@ -95,7 +94,6 @@ describe("ReadCursor", () => {
 		expect(await pending).toBe(10);
 		expect(cursor.pos).toBe(70);
 		expect(changes).toEqual([true, false]);
-		// A short wait (under 400 ms) is no stall: no hold.
 		cursor.seek(0);
 		expect(await cursor.read(into)).toBe(10);
 		expect(holds).toEqual([60]);

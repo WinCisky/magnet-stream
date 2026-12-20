@@ -70,7 +70,6 @@ describe("resolveGateways", () => {
 describe("escalation (M4-06)", () => {
 	it("defaults: the VPS gateway, 2 peers, 90 s to escalate, 30 s to warn", () => {
 		expect(resolveEscalation({ PUBLIC_WORKER_URL: CF, PUBLIC_SEEDERS_URL: VPS })).toEqual({ gatewayUrl: VPS, minDelivering: 2, escalateAfterMs: 90_000, warnAfterMs: 30_000, withdrawAfterMs: 600_000 });
-		// With the VPS primary the session announces on its own tunnels.
 		expect(resolveEscalation({ PUBLIC_DEFAULT_GATEWAY: "vps", PUBLIC_WORKER_URL: CF, PUBLIC_SEEDERS_URL: VPS }).gatewayUrl).toBe(VPS);
 	});
 
@@ -97,7 +96,6 @@ describe("escalation (M4-06)", () => {
 });
 
 describe("the build", () => {
-	// The Vite plugin astro.config.mjs adds: what makes `astro build` fail.
 	type Hook = (config: { env: Record<string, string> }) => void;
 	const plugin = (astroConfig.vite?.plugins ?? []).flat().find((p) => p && typeof p === "object" && "name" in p && p.name === "magnet-stream:default-gateway") as
 		| { configResolved: Hook }

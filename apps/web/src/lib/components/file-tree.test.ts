@@ -1,5 +1,3 @@
-// The file tree on ListRow (docs/design.md §4.2, §5.3; U5-04 L-01): server-side
-// render, no DOM.
 import { render } from "svelte/server";
 import { describe, expect, it } from "vitest";
 import FileTree from "./file-tree.svelte";
@@ -21,19 +19,15 @@ describe("FileTree", () => {
 		]);
 		const { body } = render(FileTree, { props: { files, onSelect, current: 0, saved } });
 		expect(body).toContain(`class="${LIST_CLASS}"`);
-		// The folder: open (it holds the current file), its meta line counts the videos.
 		expect(body).toContain('aria-expanded="true"');
 		expect(body).toContain("2 videos · 3.00 KB");
-		// The current file: aria-current and an outline "Current" badge.
 		expect(body.match(/aria-current="true"/g)).toHaveLength(1);
 		const current = body.split('data-slot="badge"').find((part) => /^[^<]*"><!---->Current/.test(part));
 		expect(badgeVariants({ variant: "outline" })).toContain("border-border text-foreground");
 		expect(current).toContain("border-border text-foreground");
 		expect(current).not.toContain("border-dashed");
-		// Saved / Partial through SavedBadge, with the spaced percent.
 		expect(body).toContain("Partial · 25 %");
 		expect(body).toContain("Saved");
-		// Expand / Collapse all for a tree with folders.
 		expect(body).toContain("Expand all");
 		expect(body).toContain("Collapse all");
 	});

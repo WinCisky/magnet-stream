@@ -1,30 +1,12 @@
-// Piece verification behind one interface, for every torrent version:
-//   - v1 and hybrid: SHA-1 of the whole piece against the info dict's
-//     `pieces` (a hybrid's v2 hashes describe the same bytes);
-//   - v2-only (BEP 52): SHA-256 merkle trees. Each file has a tree over its
-//     16 KiB blocks (leaves), padded with zero leaves to a power of two; its
-//     root is the file's `pieces root`, from the verified info dict. A
-//     piece's hash is the root of its subtree, read from the file's "piece
-//     layer", which peers send in `hashes` messages and which is accepted
-//     only if it hashes up to the pieces root. A file no larger than one
-//     piece needs no layer: its piece hash is the pieces root itself.
-// Leaf hashes (for one piece) can also be checked against the piece hash,
-// which tells which 16 KiB blocks of a failed piece were wrong.
-//
-// Nothing v2 is trusted without a chain of hashes up to a verified pieces
-// root.
-
 import { BLOCK_SIZE, pieceSize, verifyPiece, type Metainfo, type MetainfoFile } from "./metainfo.ts";
 import type { HashRequest } from "./peer-wire.ts";
 
 export interface PieceVerifier {
-	/** Whether `piece` can be verified now (v2: its file's piece layer is known). */
 	canVerify(piece: number): boolean;
 	verify(piece: number, data: Uint8Array): Promise<boolean>;
 }
 
 const HASH = 32;
-/** Most hashes asked for in one request (BEP 52 / libtorrent limit). */
 export const MAX_HASHES_PER_REQUEST = 512;
 
 export async function sha256(data: Uint8Array): Promise<Uint8Array> {
@@ -45,7 +27,6 @@ export function nextPow2(n: number): number {
 }
 
 const zeroRoots: Promise<Uint8Array>[] = [Promise.resolve(new Uint8Array(HASH))];
-/** Root of a perfect subtree of 2^level zero leaves. */
 export function zeroRoot(level: number): Promise<Uint8Array> {
 	for (let l = zeroRoots.length; l <= level; l++) {
 		const below = zeroRoots[l - 1];
@@ -54,10 +35,6 @@ export function zeroRoot(level: number): Promise<Uint8Array> {
 	return zeroRoots[level];
 }
 
-/**
- * Root of a tree whose bottom layer is `nodes` (at `level` above the
- * leaves), padded to `width` nodes with zero subtrees.
- */
 export async function merkleRoot(nodes: Uint8Array[], width: number, level = 0): Promise<Uint8Array> {
 	let layer = nodes.slice();
 	const pad = await zeroRoot(level);
@@ -70,7 +47,6 @@ export async function merkleRoot(nodes: Uint8Array[], width: number, level = 0):
 	return layer[0];
 }
 
-/** SHA-256 of each 16 KiB block of `data`. */
 export async function leafHashes(data: Uint8Array): Promise<Uint8Array[]> {
 	const out: Promise<Uint8Array>[] = [];
 	for (let at = 0; at < Math.max(data.length, 1); at += BLOCK_SIZE) out.push(sha256(data.subarray(at, at + BLOCK_SIZE)));
@@ -104,17 +80,13 @@ interface FileTree {
 	file: MetainfoFile;
 	firstPiece: number;
 	pieces: number;
-	/** Height of the tree above the piece layer (layer width = 2^height). */
 	height: number;
-	/** Validated piece-layer hashes (one per piece of the file), once known. */
 	layer: Uint8Array[] | undefined;
-	/** Chunks of the layer validated so far (files over 512 pieces come in chunks). */
 	chunks: Map<number, Uint8Array[]>;
 }
 
 export class V2Verifier implements PieceVerifier {
 	readonly meta: Metainfo;
-	/** log2 of blocks per piece: the piece layer's level above the leaves. */
 	readonly pieceLevel: number;
 	private readonly trees = new Map<string, FileTree>();
 	private readonly byPiece: (FileTree | undefined)[];
@@ -134,7 +106,6 @@ export class V2Verifier implements PieceVerifier {
 		}
 	}
 
-	/** Files whose piece layer is still needed (to verify `pieces`, or all). */
 	missingLayers(pieces?: Iterable<number>): MetainfoFile[] {
 		const out = new Set<FileTree>();
 		if (pieces === undefined) {
@@ -148,7 +119,6 @@ export class V2Verifier implements PieceVerifier {
 		return [...out].map((t) => t.file);
 	}
 
-	/** The hash requests that fetch a file's whole piece layer (one per 512 hashes, with proofs up to the root). */
 	layerRequests(file: MetainfoFile): HashRequest[] {
 		const t = this.trees.get(hexOf(file.piecesRoot!));
 		if (!t || t.layer) return [];
@@ -162,10 +132,6 @@ export class V2Verifier implements PieceVerifier {
 		return out;
 	}
 
-	/**
-	 * A peer's `hashes` answer. Returns true if the hashes were accepted
-	 * (they chain up to the pieces root); false otherwise (ask someone else).
-	 */
 	async acceptHashes(request: HashRequest, hashes: Uint8Array): Promise<boolean> {
 		const t = this.trees.get(hexOf(request.piecesRoot));
 		if (!t || t.layer) return false;
@@ -183,7 +149,6 @@ export class V2Verifier implements PieceVerifier {
 			node = at & 1 ? await pair(uncle, node) : await pair(node, uncle);
 		}
 		if (!equal(node, t.file.piecesRoot!)) return false;
-		// Past the file's last piece the layer must hold zero subtrees.
 		const pad = await zeroRoot(this.pieceLevel);
 		for (let i = 0; i < length; i++) if (index + i >= t.pieces && !equal(nodes[i], pad)) return false;
 		t.chunks.set(index, nodes.slice(0, Math.max(0, Math.min(length, t.pieces - index))));
@@ -196,7 +161,6 @@ export class V2Verifier implements PieceVerifier {
 		return true;
 	}
 
-	/** A whole layer at once (e.g. from a .torrent's `piece layers`), checked against the root. */
 	async setLayer(piecesRoot: Uint8Array, layer: Uint8Array): Promise<boolean> {
 		const t = this.trees.get(hexOf(piecesRoot));
 		if (!t || layer.length !== t.pieces * HASH) return false;
@@ -210,7 +174,6 @@ export class V2Verifier implements PieceVerifier {
 		return this.byPiece[piece]?.layer !== undefined;
 	}
 
-	/** The expected hash of `piece` (subtree root), once known. */
 	pieceHash(piece: number): Uint8Array | undefined {
 		const t = this.byPiece[piece];
 		return t?.layer?.[piece - t.firstPiece];
@@ -223,14 +186,12 @@ export class V2Verifier implements PieceVerifier {
 		return equal(await this.computePieceHash(t, data), expected);
 	}
 
-	/** A piece's subtree root: over its blocks, padded to a full piece (or, for a one-piece file, to a power of two). */
 	private async computePieceHash(t: FileTree, data: Uint8Array): Promise<Uint8Array> {
 		const leaves = await leafHashes(data);
 		const width = t.pieces === 1 ? nextPow2(leaves.length) : this.meta.pieceLength / BLOCK_SIZE;
 		return merkleRoot(leaves, width, 0);
 	}
 
-	/** The hash request for one piece's leaf hashes (to find bad blocks). */
 	leafRequest(piece: number): HashRequest | undefined {
 		const t = this.byPiece[piece];
 		if (!t?.layer) return undefined;
@@ -239,11 +200,6 @@ export class V2Verifier implements PieceVerifier {
 		return { piecesRoot: t.file.piecesRoot!, baseLayer: 0, index: (piece - t.firstPiece) * perPiece, length: perPiece, proofLayers: 0 };
 	}
 
-	/**
-	 * Which 16 KiB blocks of a failed piece are wrong, given leaf hashes a
-	 * peer sent for it (`leafRequest`). The leaves are trusted only if they
-	 * hash up to the verified piece hash. Undefined if they don't.
-	 */
 	async badBlocks(piece: number, data: Uint8Array, leaves: Uint8Array): Promise<number[] | undefined> {
 		const t = this.byPiece[piece];
 		const expected = this.pieceHash(piece);
@@ -260,7 +216,6 @@ export class V2Verifier implements PieceVerifier {
 	}
 }
 
-/** The verifier for a torrent: SHA-1 for v1 and hybrid, merkle trees for v2-only. */
 export function verifierFor(meta: Metainfo): PieceVerifier {
 	return meta.version === "v2" ? new V2Verifier(meta) : new V1Verifier(meta);
 }

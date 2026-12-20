@@ -1,9 +1,3 @@
-//! Orchestrates a single peer lookup: every tracker (from the magnet plus
-//! the configured defaults) is announced to in parallel with a DHT
-//! `get_peers` query, all under one deadline. Peers are deduped across every
-//! source; a source that errors or times out just contributes nothing,
-//! rather than failing the whole request.
-
 use crate::config::Config;
 use crate::dht::DhtClient;
 use crate::tracker::{self, AnnounceParams};
@@ -14,9 +8,6 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinSet;
 
-/// The result of one lookup, exactly as it sits in the cache. `ttl` is
-/// decided here (shorter for an empty result) so the cache layer doesn't
-/// need to know anything about what makes a result "good".
 #[derive(Debug, Clone)]
 pub struct LookupResult {
     pub peers: Vec<SocketAddr>,
@@ -25,9 +16,7 @@ pub struct LookupResult {
 
 pub struct Lookup {
     http_client: reqwest::Client,
-    /// None: trackers only (tests, or a node without a DHT socket).
     dht: Option<Arc<DhtClient>>,
-    /// Let tracker URLs reach loopback/private addresses (tests only).
     allow_private_trackers: bool,
 }
 
@@ -40,7 +29,6 @@ impl Lookup {
         }
     }
 
-    /// A lookup without DHT whose trackers may be on loopback.
     #[cfg(test)]
     pub fn trackers_only_for_tests(http_client: reqwest::Client) -> Self {
         Self {
@@ -50,10 +38,6 @@ impl Lookup {
         }
     }
 
-    /// Every source, under `deadline`; each source's peers also go to
-    /// `found_tx` as soon as it answers (possibly repeating peers another
-    /// source sent), so probing starts long before the slowest tracker gives
-    /// up. The streamed `/peers` keeps sources ~30 s.
     pub async fn run_streaming_for(
         &self,
         info_hash: [u8; 20],
@@ -71,7 +55,6 @@ impl Lookup {
             let http_client = self.http_client.clone();
             let params = params.clone();
             join_set.spawn(async move {
-                // A tracker that errors or times out contributes nothing.
                 match tokio::time::timeout(
                     deadline,
                     tracker::announce(&http_client, &url, &params, deadline),
@@ -106,10 +89,6 @@ impl Lookup {
                 }
                 all_peers.extend(found.into_iter().filter(is_usable_peer));
             }
-            // A `JoinError` here means the tracker task panicked, which
-            // shouldn't happen (no unwraps on untrusted data) — if it ever
-            // does, we simply don't count that tracker rather than failing
-            // the whole request.
         }
 
         let dht_peers = dht_handle.await.unwrap_or_default();
@@ -132,8 +111,6 @@ fn is_usable_peer(addr: &SocketAddr) -> bool {
     addr.port() != 0
 }
 
-/// Combine the magnet's own trackers with the configured defaults, in that
-/// order, deduplicated and capped.
 fn merge_trackers(magnet_trackers: Vec<String>, defaults: &[String], max: usize) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut result = Vec::new();

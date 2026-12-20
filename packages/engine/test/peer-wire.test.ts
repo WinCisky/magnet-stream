@@ -40,7 +40,6 @@ function parseIn(chunks: number): WireMessage[] {
 	const out: WireMessage[] = [];
 	const size = Math.ceil(stream.length / chunks);
 	for (let at = 0; at < stream.length; at += size) {
-		// Copy views out immediately, as consumers must.
 		for (const m of parser.push(stream.subarray(at, at + size))) out.push(m.type === "piece" ? { ...m, data: m.data.slice() } : m);
 	}
 	return out;
@@ -116,7 +115,6 @@ describe("PeerConnection", () => {
 		t.push(concat(piece(0, 0, [1, 2, 3, 4]), piece(0, 8, [9, 9, 9, 9]), piece(0, 4, [5, 6, 7, 8])));
 		expect(blocks).toEqual(["0:0:4", "0:4:4"]);
 		expect(conn.unsolicited).toBe(1);
-		// Asked once, delivered once.
 		t.push(piece(0, 0, [1, 2, 3, 4]));
 		expect(blocks).toHaveLength(2);
 	});
@@ -145,7 +143,7 @@ describe("PeerConnection", () => {
 		const t = new MemoryTransport(false);
 		const conn = new PeerConnection(t, { geometry, keepAliveMs: 0 });
 		await Promise.resolve();
-		expect(t.sent).toEqual([]); // no have-none without fast on both sides
+		expect(t.sent).toEqual([]);
 		t.push(encodeMessage(MSG.UNCHOKE));
 		conn.request([[0, 0, 16384]]);
 		t.push(encodeMessage(MSG.CHOKE));

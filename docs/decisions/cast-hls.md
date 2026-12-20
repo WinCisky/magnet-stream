@@ -2,8 +2,7 @@
 
 Status: **proposal, not scheduled** (written 2026-12-16 after the first
 on-device trial of path B, `docs/decisions/cast.md`). Nothing here is built.
-The human likes this option but does not want it developed yet; the task
-breakdown is in `docs/decisions/cast-hls-tasks.md`.
+The human likes this option but does not want it developed yet.
 
 Facts below are marked **verified** (seen in this repository's code or on the
 human's Chromecast), **from docs** (Google's Cast documentation or the
@@ -199,7 +198,7 @@ audio tracks API). The page chooses per file:
 | no usable index (file incomplete, no cues) | direct, or refuse with a line |
 
 An alternative is to always use HLS once it is solid, to have one path. That
-decision belongs to the end of milestone H2 (§ tasks), after measuring.
+decision belongs to the end of milestone H2, after measuring.
 
 ## 7. Risks and costs
 

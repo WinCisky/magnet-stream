@@ -17,7 +17,6 @@
 
 	let inputValue = $state("");
 	let step = $state<"input" | "select" | "view" | "library">("input");
-	/** The Library's tab (`?library=`). */
 	let libraryTab = $state<LibraryTab>("saved");
 	let verifying = $state(false);
 	let verifyPhase = $state<"metadata" | "seeders" | null>(null);
@@ -27,16 +26,12 @@
 	let selectedFileIndex = $state<number | null>(null);
 	let currentMagnet = $state<string | null>(null);
 	let lookupProgress = $state<LookupProgress | null>(null);
-	/** A lookup failed and its session waits for a retry: the magnet and file asked for. */
 	let failed = $state<{ magnet: string; file: number | null } | null>(null);
 
 	let abortController: AbortController | null = null;
-	// Raw state: passed to the view as props; the objects themselves are not made reactive.
 	let session = $state.raw<PageSession | null>(null);
 	let knownMeta = $state.raw<Metainfo | null>(null);
-	/** Diagnostics of the current session (lookup, tunnel, scout). */
 	let sessionRecorder: SessionRecorder | null = null;
-	/** A failed lookup's session closes after this long without a retry. */
 	const FAILED_SESSION_IDLE_MS = 120_000;
 	let failedTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -46,7 +41,6 @@
 		failed = null;
 	}
 
-	/** Close the torrent session (another magnet, home, inactivity after a failure). */
 	function closeSession() {
 		clearFailed();
 		session?.close();
@@ -80,16 +74,11 @@
 		metadata && selectedFileIndex != null ? metadata.files[selectedFileIndex] : null
 	);
 
-	/**
-	 * Add the torrent now open to the history (UX-01), with the file opened if
-	 * there is one. Not when Incognito is on; failures never reach the flow.
-	 */
 	function recordOpened(file: number | null) {
 		if (!metadata || !currentMagnet) return;
 		void historyRecorder.record({ infoHash: metadata.info_hash, magnet: currentMagnet, name: metadata.name, file });
 	}
 
-	/** `{ library }`: the Library on that tab; null: home. */
 	function updateUrl(params: { magnet: string; file?: number } | { library: LibraryTab } | null, mode: "push" | "replace") {
 		const url = new URL(window.location.href);
 		url.search = "";
@@ -107,11 +96,6 @@
 		}
 	}
 
-	/**
-	 * `opts.torrent`: the bytes of the .torrent file `magnetUri` was made
-	 * from (IMP-01): the worker lists the files from it at once. The URL and
-	 * the saved list keep the magnet, so a reload resumes from session memory.
-	 */
 	async function runVerification(
 		magnetUri: string,
 		fileIndexParam: number | null,
@@ -128,8 +112,6 @@
 		lookupProgress = null;
 		step = "input";
 
-		// The same magnet after a failed lookup: look again in its session
-		// (open WebSockets, peer book and back-offs kept), not from scratch.
 		const again = !opts.torrent && failed !== null && failed.magnet === magnetUri && session !== null && session.retryable;
 		let current: PageSession;
 		let run: () => Promise<LookupResult>;
@@ -152,14 +134,12 @@
 			} catch (e) {
 				if (controller.signal.aborted || session !== current) throw e;
 				if (e instanceof LookupFailedError && current.retryable) {
-					// The session stays for a retry, then closes when left alone.
 					recorder?.failed(e.reason, e.progress);
 					failed = { magnet: magnetUri, file: fileIndexParam };
 					failedTimer = setTimeout(() => {
 						if (session === current && failed) closeSession();
 					}, FAILED_SESSION_IDLE_MS);
 				} else {
-					// Nothing to retry: no worker and WebSockets left behind.
 					closeSession();
 				}
 				throw e;
@@ -221,7 +201,6 @@
 		}
 	}
 
-	/** Run a request and report its time and outcome (not when the user cancelled it). */
 	async function timed<T>(
 		run: () => Promise<T>,
 		signal: AbortSignal,
@@ -233,7 +212,6 @@
 			report(performance.now() - started, null);
 			return result;
 		} catch (e) {
-			// A lookup that gave up is counted by its reason (its message carries counts).
 			const why = e instanceof LookupFailedError ? `lookup ${e.reason}` : e instanceof Error ? e.message : String(e);
 			if (!signal.aborted) report(performance.now() - started, why);
 			throw e;
@@ -249,8 +227,6 @@
 		const library = url.searchParams.get("library");
 		const inLibrary = library !== null || url.searchParams.has("saved");
 
-		// The Library (UX-05): `?library=saved|history`; the old `?saved`, or a
-		// tab this page doesn't know, opens Saved and is written the new way.
 		if (inLibrary) {
 			abortController?.abort();
 			abortController = null;
@@ -318,7 +294,6 @@
 		runVerification(value, failed?.magnet === value ? failed.file : null, { push: true });
 	}
 
-	/** A .torrent file picked or dropped: read and checked here, then looked up like its magnet. */
 	async function handleFile(file: File) {
 		if (verifying) return;
 		error = null;
@@ -357,10 +332,6 @@
 
 	onMount(() => {
 		diagnostics.start();
-		// Scratch pieces a killed tab left behind (OQ-13 revised) go first; a
-		// video opened meanwhile waits for it (library.ts holdTorrent). When it
-		// is over, `data-sweep` on the root says so ("deleted kept", counts
-		// only): the e2e tests wait on it.
 		void sweepEphemeral().then((result) => {
 			document.documentElement.dataset.sweep = result ? `${result.deleted} ${result.kept}` : "none";
 		});

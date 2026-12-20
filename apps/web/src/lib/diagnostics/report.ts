@@ -1,7 +1,3 @@
-// The export: every visit record, plus a verdict per part of the app
-// (good / fair / poor) over all of them, so the weak spots and what works
-// fine show at a glance. Loaded only when the user exports.
-
 import type { Environment } from "./env";
 import { measurementRow, phaseMetrics } from "./phase";
 import { castTotals, type Milestone, type PlaybackRecord, type RecoveryRecord, type SessionRecord, type Timed, type VisitRecord } from "./records";
@@ -30,16 +26,9 @@ export interface PartHealth {
 const MB = 1024 * 1024;
 const GiB = 1024 * MB;
 
-/**
- * What "good" and "poor" mean for each part (in between is "fair").
- * Latency limits sit on histogram bucket bounds (MS_BOUNDS), rates on
- * RATE_BOUNDS, so a verdict never hinges on where a value fell in a bucket.
- */
 export const THRESHOLDS = {
 	lookup: { goodSuccess: 0.95, poorSuccess: 0.8, goodP90Ms: 8_000, poorP90Ms: 30_000 },
-	/** Sessions that reached at least one peer, and the first unchoke. */
 	tunnel: { goodReached: 0.95, poorReached: 0.8, goodUnchokeP90Ms: 8_000, poorUnchokeP90Ms: 30_000 },
-	/** `/peers` streams answered, and sessions the scout found a live peer for. */
 	scout: { goodAnswered: 0.95, poorAnswered: 0.8, goodAlive: 0.8, poorAlive: 0.5 },
 	startup: { goodP90Ms: 8_000, poorP90Ms: 30_000, goodFailShare: 0.05, poorFailShare: 0.25, failAfterMs: 30_000 },
 	throughput: { goodMedian: 3 * MB, poorMedian: 1 * MB, goodStallShare: 0.05, poorStallShare: 0.2 },
@@ -108,11 +97,8 @@ export function buildReport(input: ReportInput) {
 			browsers: [...new Set(visits.map((v) => `${v.env.browser} on ${v.env.os}`))],
 			builds: [...new Set(visits.map((v) => v.build))],
 		},
-		/** The three numbers each phase is measured on (docs/measurements.md). */
 		phaseMetrics: phaseMetrics(recoveries),
-		/** Casting (U4-05), added up over every visit: counts and error codes only (null: never cast). */
 		cast: castTotals(visits),
-		/** Rows for the real-world table of docs/measurements.md, newest last. */
 		measurementRows: recoveries.filter((r) => r.outcome !== "running").map((r) => measurementRow(r, input.build)),
 		weakSpots: parts
 			.filter(([, p]) => p.status === "poor" || p.status === "fair")
@@ -150,7 +136,6 @@ function requests(
 	};
 }
 
-/** Magnet → file list: each attempt's outcome and time, where the file list came from, why lookups gave up. */
 function lookup(t: Timed, sessions: SessionRecord[]): PartHealth {
 	const part = requests("Torrent lookup (magnet → file list: cache, VPS info line, BEP 9 from peers)", t, THRESHOLDS.lookup);
 	if (part.status === "no data" && sessions.length === 0) return part;
@@ -193,10 +178,8 @@ function listedMs(sessions: SessionRecord[]): number[] {
 	return sessions.map((s) => s.lookupMs).filter((ms): ms is number => ms !== null);
 }
 
-/** The tunnel gateway: dials by class and outcome, peers reached, unchoked, delivering. */
 function tunnel(sessions: SessionRecord[]): PartHealth {
 	const title = "Tunnel (gateway dials and peers)";
-	// Sessions that dialled, or whose peers only came in through the VPS gateway.
 	const used = sessions.filter((s) => dialsOf(s).attempted > 0 || pathConnections(s) > 0);
 	if (used.length === 0) return noData(title);
 	const th = THRESHOLDS.tunnel;
@@ -265,7 +248,6 @@ function tunnel(sessions: SessionRecord[]): PartHealth {
 				messages: sum(used, (s) => s.tunnel.upload?.messages ?? 0),
 				maxUnchoked: Math.max(0, ...used.map((s) => s.tunnel.upload?.unchoked ?? 0)),
 			},
-			// Swarms with few seeders (M4-06): sessions that asked the VPS gateway to join the swarm.
 			escalation: {
 				sessionsEscalated: used.filter((s) => s.tunnel.escalation?.reason != null).length,
 				fewPeers: used.filter((s) => s.tunnel.escalation?.reason === "few_peers").length,
@@ -275,9 +257,6 @@ function tunnel(sessions: SessionRecord[]): PartHealth {
 				unavailable: used.filter((s) => s.tunnel.escalation?.state === "unavailable").length,
 				inboundPeers: sum(used, (s) => s.tunnel.escalation?.accepted ?? 0),
 				medianAfterMs: median(used.flatMap((s) => (s.tunnel.escalation?.afterMs != null ? [s.tunnel.escalation.afterMs] : []))),
-				// Failed attempts on the VPS gateway (M4-10), summed: WebSockets that never
-				// opened (by cause), that closed after opening (by close code), announces
-				// refused (by status). Records from before M4-10 count nothing.
 				failedAttempts: {
 					notOpened: total(attempts.notOpened),
 					closed: total(attempts.closed),
@@ -286,23 +265,18 @@ function tunnel(sessions: SessionRecord[]): PartHealth {
 				},
 				...(hint ? { hint } : {}),
 			},
-			// Bytes by the path that carried them: the gateways (M4-08), WebRTC peers straight
-			// from the page (M5-03); totals, and sessions with any byte on each.
 			paths: {
 				cloudflare: { ...paths.cloudflare, sessions: used.filter((s) => (s.tunnel.paths?.cloudflare.downloaded ?? 0) > 0).length },
 				vps: { ...paths.vps, sessions: used.filter((s) => (s.tunnel.paths?.vps.downloaded ?? 0) > 0).length },
 				webrtc: { ...paths.webrtc, sessions: used.filter((s) => (s.tunnel.paths?.webrtc?.downloaded ?? 0) > 0).length },
 				vpsShare: paths.cloudflare.downloaded + paths.vps.downloaded > 0 ? round(paths.vps.downloaded / (paths.cloudflare.downloaded + paths.vps.downloaded)) : null,
-				// Fetched directly from web seeds (M5-02): no gateway, no billed request.
 				webseed: { ...paths.webseed, sessions: used.filter((s) => (s.tunnel.paths?.webseed?.downloaded ?? 0) > 0).length },
 			},
-			// Web seeds (M5-02): sessions that had any, and why they failed or were dropped (reason names only).
 			webseeds,
 		},
 	};
 }
 
-/** Failed VPS attempts by outcome and cause, summed over sessions (each record checked: it comes from IndexedDB). */
 function attemptTotals(sessions: SessionRecord[]): VpsAttemptsDiag {
 	const out = emptyVpsAttempts();
 	for (const s of sessions) {
@@ -338,7 +312,6 @@ function attemptsSummary(a: VpsAttemptsDiag): string {
 	return parts.length ? `; VPS gateway attempts failed: ${parts.join(", ")}` : "";
 }
 
-/** What to look at first (docs/operations.md › Escalation `unavailable`). */
 function attemptsHint(a: VpsAttemptsDiag): string | null {
 	if (total(a.notOpened) > 0)
 		return "WebSockets to the VPS gateway never opened: run scripts/check-vps-tunnel.mjs against it (404: binary older than M4-01; 426: nginx does not forward the upgrade; 403: origin not in ALLOWED_ORIGINS)";
@@ -352,7 +325,6 @@ function pathConnections(s: SessionRecord): number {
 	return DATA_PATHS.reduce((n, name) => n + (s.tunnel.paths?.[name]?.connections ?? 0), 0);
 }
 
-/** Web seeds summed over sessions (each record checked: it comes from IndexedDB; records from before M5-02 count nothing). */
 function webSeedTotals(sessions: SessionRecord[]): { sessions: number; sources: number; refused: number; failures: Counts; dropped: Counts } {
 	const out = { sessions: 0, sources: 0, refused: 0, failures: {} as Counts, dropped: {} as Counts };
 	for (const s of sessions) {
@@ -367,7 +339,6 @@ function webSeedTotals(sessions: SessionRecord[]): { sessions: number; sources: 
 	return out;
 }
 
-/** Bytes and connections by data path, summed over sessions (records from before M4-08 count nothing, from before M5-02 nothing from web seeds, from before M5-03 nothing from WebRTC peers). */
 function pathTotals(sessions: SessionRecord[]): Record<DataPathName, PathDiag> {
 	const out = emptyPaths();
 	for (const s of sessions) {
@@ -391,7 +362,6 @@ function dialsOf(s: SessionRecord): { attempted: number; succeeded: number } {
 	return { attempted: d.scout.attempted + d.untried.attempted + d.known.attempted, succeeded: d.scout.succeeded + d.untried.succeeded + d.known.succeeded };
 }
 
-/** The VPS `/peers` stream: answered, what the scout said about the addresses, the `info` line. */
 function scout(sessions: SessionRecord[]): PartHealth {
 	const title = "Discovery and scout (VPS /peers stream)";
 	const asked = sessions.filter((s) => s.scout.streams > 0 && s.scout.state !== "open");
@@ -538,7 +508,6 @@ function playback(recoveries: RecoveryRecord[]): PartHealth {
 		merge(waits, p.waits);
 		merge(seeks, p.seeks);
 	}
-	// Waiting happens while "playing": it's part of the time played.
 	const waitShare = playedMs > 0 ? Math.min(1, waits.sum / playedMs) : 0;
 	const stutters = sum(opened, (p) => p.videoStutters + p.audioStutters);
 	const perMin = playedMs >= 60_000 ? stutters / (playedMs / 60_000) : null;
@@ -554,7 +523,6 @@ function playback(recoveries: RecoveryRecord[]): PartHealth {
 	const errors = count((p) => p.error);
 	const modes = count((p) => p.mode);
 	const top = topKey(errors);
-	// Subtitle files fetched from the torrent when picked.
 	const loads = { ok: 0, fail: 0, ms: hist(MS_BOUNDS), errors: {} as Counts };
 	for (const p of opened) {
 		if (!p.subtitleLoads) continue;
@@ -709,7 +677,6 @@ function milestoneHist(recoveries: RecoveryRecord[], milestone: Milestone): Hist
 	return h;
 }
 
-/** The bucket (low, high] a share `q` of the values reach. */
 function bucket(h: Hist, bounds: readonly number[], q: number): [number, number] {
 	const high = quantile(h, bounds, q) ?? 0;
 	const i = bounds.findIndex((b) => b >= high);
@@ -728,7 +695,6 @@ function median(values: number[]): number | null {
 	return sorted[Math.floor(sorted.length / 2)];
 }
 
-/** Nearest-rank percentile. */
 function percentile(values: number[], q: number): number | null {
 	if (values.length === 0) return null;
 	const sorted = [...values].sort((a, b) => a - b);

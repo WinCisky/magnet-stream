@@ -1,27 +1,18 @@
-// What the page knows about one file's pieces while the engine's deadline
-// picker (in the session worker) recovers them: which are verified, which
-// are being assembled, where the viewer is. It decides nothing about
-// requests; it feeds the piece strip, the stream and the snapshot.
-
 import { DEFAULT_BITRATE, DEFAULT_PICKER_CONFIG } from "@magnet-stream/engine/picker";
 import type { FileRange } from "@magnet-stream/engine/metainfo";
-import { PieceState } from "./scheduler";
+import { PieceState } from "./piece-state";
 
 const FAILED_FLASH_MS = 2_000;
-/** The picker's default playback window (30 s at the provisional bitrate), until M3-06 sets the bitrate. */
 export const DEFAULT_WINDOW_BYTES = DEFAULT_PICKER_CONFIG.windowSeconds * DEFAULT_BITRATE;
 
 export class PieceTracker {
 	readonly first: number;
 	readonly last: number;
-	/** Piece the viewer last jumped to. */
 	cursor: number;
-	/** First unverified piece at or after the cursor: where playback would stall. */
 	front: number;
 	seeks = 0;
 	verifiedCount = 0;
 	private readonly verified: Uint8Array;
-	/** Pieces being assembled: [blocks received, blocks]. */
 	private assembling = new Map<number, [number, number]>();
 	private readonly failedAt = new Map<number, number>();
 	private readonly pieceLength: number;
@@ -45,7 +36,6 @@ export class PieceTracker {
 		return this.verifiedCount === this.total;
 	}
 
-	/** Pieces being assembled right now. */
 	get active(): number {
 		return this.assembling.size;
 	}
@@ -54,7 +44,6 @@ export class PieceTracker {
 		return piece >= this.first && piece <= this.last && this.verified[piece - this.first] === 1;
 	}
 
-	/** Returns whether the piece is new. */
 	markVerified(piece: number): boolean {
 		if (piece < this.first || piece > this.last || this.verified[piece - this.first]) return false;
 		this.verified[piece - this.first] = 1;
@@ -64,7 +53,6 @@ export class PieceTracker {
 		return true;
 	}
 
-	/** A verified piece is gone from storage. Returns whether it was verified. */
 	forget(piece: number): boolean {
 		if (!this.isVerified(piece)) return false;
 		this.verified[piece - this.first] = 0;
@@ -73,14 +61,12 @@ export class PieceTracker {
 		return true;
 	}
 
-	/** Verified pieces of the file. */
 	verifiedPieces(): number[] {
 		const out: number[] = [];
 		for (let i = 0; i < this.verified.length; i++) if (this.verified[i]) out.push(this.first + i);
 		return out;
 	}
 
-	/** The viewer jumped to `piece`. */
 	setCursor(piece: number): void {
 		this.cursor = Math.min(this.last, Math.max(this.first, piece));
 		this.seeks++;
@@ -88,13 +74,11 @@ export class PieceTracker {
 		this.advanceFront();
 	}
 
-	/** Whether `piece` lies in the picker's window from the cursor (it's being fetched first anyway). */
 	inWindow(piece: number, windowBytes = DEFAULT_WINDOW_BYTES): boolean {
 		const pieces = Math.max(1, Math.ceil(windowBytes / this.pieceLength));
 		return piece >= this.cursor && piece < this.cursor + pieces;
 	}
 
-	/** Flat [piece, received, blocks] triples from the worker. Pieces that left the list unverified failed or were dropped. */
 	setAssembling(flat: readonly number[], now = Date.now()): void {
 		const next = new Map<number, [number, number]>();
 		for (let i = 0; i + 2 < flat.length; i += 3) {
@@ -103,13 +87,11 @@ export class PieceTracker {
 			next.set(piece, [Math.min(flat[i + 1], flat[i + 2]), Math.max(1, flat[i + 2])]);
 		}
 		for (const [piece, [got, blocks]] of this.assembling) {
-			// It was complete and is gone without being verified: it failed its hash check.
 			if (got >= blocks && !next.has(piece) && !this.isVerified(piece)) this.failedAt.set(piece, now);
 		}
 		this.assembling = next;
 	}
 
-	/** Display state (and 0–255 progress) of every piece in the range. */
 	fillStates(states: Uint8Array, progress: Uint8Array, now = Date.now()): void {
 		for (let i = 0; i < this.verified.length; i++) {
 			const piece = this.first + i;
@@ -123,7 +105,6 @@ export class PieceTracker {
 		}
 	}
 
-	/** Verified bytes of the file available contiguously from its start. */
 	contiguousFromStart(): number {
 		let piece = this.first;
 		while (piece <= this.last && this.isVerified(piece)) piece++;

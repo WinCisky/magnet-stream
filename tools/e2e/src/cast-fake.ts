@@ -1,19 +1,8 @@
-// The fake Cast adapter the cast e2e installs in the page (U4-05): a site
-// built with PUBLIC_CAST_TEST_HOOK=1 takes its adapter from
-// `window.__mwCastTestAdapter` instead of the Cast SDK (apps/web/src/lib/
-// cast/test-hook.ts), and the machine's timeouts from
-// `window.__mwCastTestConfig`. The test drives the adapter's events and reads
-// the commands it got (`window.__mwCastFake`). Nothing reaches a Cast device.
-
 import type { Page } from "playwright-core";
 
 export type Call = { type: string } & Record<string, unknown>;
 export type FakeView = { calls: Call[]; loads: { size: number; head: number[] }[]; created: number; cast: number };
 
-/**
- * In the page, before the site's scripts (`context.addInitScript(installFakeCast, config)`):
- * the fake adapter (the machine's adapter events, driven by the test) and the machine's timeouts.
- */
 export function installFakeCast(config: Record<string, number>): void {
 	type Listener = (event: unknown) => void;
 	type Source = { size(): Promise<number>; read(offset: number, into: Uint8Array): Promise<number> };
@@ -28,7 +17,6 @@ export function installFakeCast(config: Record<string, number>): void {
 		emit(event: unknown) {
 			for (const l of [...fake.listeners]) l(event);
 		},
-		/** An event of the current cast; `device` given as a name becomes the machine's label. */
 		session(type: string, extra: Record<string, unknown> = {}) {
 			const event: Record<string, unknown> = { type, cast: fake.cast, ...extra };
 			if (typeof extra.device === "string") event.device = fake.tools?.deviceLabel(extra.device) ?? null;
@@ -57,7 +45,6 @@ export function installFakeCast(config: Record<string, number>): void {
 			},
 			load(c: { at: number; play: boolean; rate: number; seq: number; format: string; audio?: unknown; source: Source }) {
 				record("load", { at: c.at, play: c.play, rate: c.rate, seq: c.seq, format: c.format, audio: c.audio === undefined ? "absent" : c.audio });
-				// The receiver would read the page's bytes: their size and first bytes.
 				void c.source.size().then(async (size) => {
 					const head = new Uint8Array(4);
 					await c.source.read(0, head);
@@ -72,7 +59,6 @@ export function installFakeCast(config: Record<string, number>): void {
 			disconnect(c: { cast?: number } = {}) {
 				record("disconnect", c);
 				const cast = c.cast ?? fake.cast;
-				// As the real adapter: one `sessionEnded`, never from inside the call.
 				queueMicrotask(() => fake.emit({ type: "sessionEnded", cast }));
 			},
 			dispose() {
@@ -84,7 +70,6 @@ export function installFakeCast(config: Record<string, number>): void {
 	w.__mwCastFake = fake;
 }
 
-/** The test's side of the fake, in `page`. */
 export function fakeCast(page: Page) {
 	const fake = {
 		view: () => page.evaluate(() => (globalThis as unknown as { __mwCastFake: FakeView }).__mwCastFake as FakeView).then((f) => ({ calls: f.calls, loads: f.loads, created: f.created, cast: f.cast })),

@@ -1,56 +1,3 @@
-// Cast UI (U4-05, docs/design.md §6.3, docs/player.md › Casting › The UI):
-// the player's Cast button, status line and "Playing on <device>" frame,
-// driven through every state of the Cast machine by a fake adapter that the
-// test installs in the page. The site is built with PUBLIC_CAST_TEST_HOOK=1,
-// so it takes its adapter from `window.__mwCastTestAdapter` instead of the
-// Cast SDK (cast/test-hook.ts; a build without the variable has no hook:
-// check-dist). Nothing reaches a Cast device or Google.
-//
-//   chromium (system or CHROMIUM_PATH) + a paced fake peer + /peers stub + wrangler dev + the site's production build
-//
-// The castable video is tools/e2e/fixtures/clip-vp9.mp4 remuxed to WebM
-// (VP9, mkv-from-mp4.ts) with 16 KiB of Void per frame: about 16 MiB for 40 s,
-// recovered in about 40 s, so the recovery still runs while casting. Steps:
-//   1. no device: no button; devices that come late and flap (true, false,
-//      true, false, true, as Chrome's discovery does on the Chromecast HD):
-//      the button, without a reload (the adapter made only now the file is
-//      known to be castable, `setCastable(true)`);
-//   2. success: connecting (pulsing icon, "Connecting to <device>…"), loading,
-//      playing ("Playing on <device>" over a dark frame); the local player
-//      stays paused while the controls (play/pause, seek, back / forward
-//      10 s, speed, a click on the picture) go to the adapter and the recovery goes on; the TV's own
-//      remote (a pause and a seek made on the receiver, its statuses with the
-//      current ack) moves the page's play button and time; the load names
-//      no audio track for a file without a track menu; "Stop
-//      casting": local playback resumes at the receiver's position, focus on
-//      the play control; while casting, mute and the volume slider stay, in
-//      place and the same size, aria-disabled with the tooltip "Volume is
-//      set on the TV" (a click, `m` and the slider's keys do nothing) at
-//      1280 px; at 375 px neither is in the bar (device volume);
-//   3. connect timeout, 4. load failure: one status line for 5 s, playing
-//      here from where the cast started; with the browser refusing sound
-//      (the test hook), "Turn on sound" alone sits at the line's place, and
-//      under the line (1280 px; 375 px with a 64-character device name)
-//      with no overlap, both centred;
-//   5. receiver lost then rejoined (reloaded at its position), then lost for
-//      good: local playback resumes at the receiver's last position;
-//      then "Cancel" in the connecting menu, the device picker closed, the
-//      session ended elsewhere (a plain line, no alert), and a 64-character
-//      device name (the line and the frame stay above the controls at
-//      375×667). Positions resumed at are recovered first (the file is
-//      complete before the first Stop), so no step waits on the peer's pace;
-//   6. no device any more: no button; the receiver refuses the format: no
-//      button for this file;
-//   7. every file is tried: an MP4 with VP9 (not in the tested list) gets the
-//      button and a new adapter; the receiver answers `loadFailed
-//      unsupported`: playing here from where the cast started, a line, and
-//      no button for that file;
-//   8. the Diagnostics menu counts the casts, failures, fallbacks and
-//      rejoins, and nothing anywhere names the device.
-//
-// CAST_SCREENSHOTS=<dir>: also save the page in each cast state at 1920×1080
-// and 375×667.
-
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -64,7 +11,6 @@ import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, ty
 
 const FIXTURE = new URL("../fixtures/clip-vp9.mp4", import.meta.url);
 const DEVICE = "Living Room TV";
-/** The longest name a label keeps (64 code points). */
 const LONG_DEVICE = "Living Room TV on the second floor next to the big window, SonyX";
 const SHOTS = process.env.CAST_SCREENSHOTS;
 const VIEWPORTS = [
@@ -72,7 +18,6 @@ const VIEWPORTS = [
 	{ width: 375, height: 667 },
 ];
 const DEFAULT_VIEWPORT = { width: 1280, height: 720 };
-/** The machine's timeouts in this test (the error line keeps its 5 s). */
 const TIMEOUTS = { pickMs: 8_000, connectMs: 8_000, loadMs: 8_000, statusMs: 120_000, rejoinMs: 8_000, disconnectMs: 5_000, errorMs: 5_000 };
 
 const chromiumPath = findChromium();
@@ -90,7 +35,6 @@ async function main(): Promise<void> {
 	const webm = mp4ToMkv(new Uint8Array(readFileSync(FIXTURE)), 16 * 1024, { docType: "webm" });
 	const torrent = makeTorrent({ content: webm, name: "clip.webm", pieceLength: 256 * 1024 });
 	const mp4 = makeTorrent({ content: spreadSamples(new Uint8Array(readFileSync(FIXTURE)), 1024), name: "clip.mp4", pieceLength: 256 * 1024 });
-	// One 16 KiB block every 40 ms: about 40 s for the WebM, so the recovery runs during the first casts.
 	const peer = await startFakePeer({ torrent, blockGapMs: 40 });
 	const mp4Peer = await startFakePeer({ torrent: mp4 });
 	const stub = await startPeersStub(({ ih }) => [ih.toLowerCase() === mp4.infoHashHex ? mp4Peer.addr : peer.addr]);
@@ -129,16 +73,11 @@ async function main(): Promise<void> {
 		const castState = async () => (await region.getAttribute("data-cast")) ?? "";
 		const localMs = async () => Number((await region.getAttribute("data-current-ms")) ?? -1);
 		const waitState = (name: string, ms = 10_000) => waitUntil(async () => (await castState()) === name, ms, async () => `the cast machine never reached ${name} (at ${await castState()})`);
-		/** The page's player plays: its clock moves on (it may first wait for data: up to 30 s). */
 		const localPlays = async () => {
 			const a = await localMs();
 			return eventually(async () => (await localMs()) > a + 500, 30_000);
 		};
 		const activeElement = () => page.evaluate(() => ((globalThis as unknown as { document: { activeElement: { outerHTML: string } | null } }).document.activeElement?.outerHTML ?? "none").slice(0, 160));
-		/**
-		 * Focus didn't fall to the page when the cast button went: it is on a button of the player (the
-		 * play control, or where it was before the cast menu opened, e.g. the picture after a click on it).
-		 */
 		const focusOnPlay = () =>
 			eventually(
 				() =>
@@ -149,7 +88,6 @@ async function main(): Promise<void> {
 					}),
 				3_000,
 			);
-		/** At 375×667 the cast frame's text stays above the seek bar, inside the frame; the status line too. */
 		const clearOfControls = async (where: string) => {
 			await page.setViewportSize({ width: 375, height: 667 });
 			await page.waitForTimeout(300);
@@ -164,10 +102,8 @@ async function main(): Promise<void> {
 			await page.setViewportSize(DEFAULT_VIEWPORT);
 			await page.waitForTimeout(300);
 		};
-		/** The browser "refused sound" (the test build's hook): the player's "Turn on sound" shows while it plays here. */
 		const soundPill = (on: boolean) => page.evaluate((v) => ((globalThis as unknown as { __mwCastTestSoundPill?: boolean }).__mwCastTestSoundPill = v), on);
 		const sound = region.getByRole("button", { name: "Turn on sound" });
-		/** The frame's top slot (design §6.3): "Turn on sound" alone sits where the line would; with a line, one under the other, centred, no overlap. */
 		const topSlot = async (where: string, withLine: boolean, shot?: string) => {
 			await sound.waitFor({ timeout: 4_000 });
 			const frameBox = await region.boundingBox();
@@ -189,21 +125,17 @@ async function main(): Promise<void> {
 			}
 			if (SHOTS && shot) await page.screenshot({ path: join(SHOTS, `${shot}-${vp?.width}.png`) });
 		};
-		/** The page's player stays where it is (after its last clock report, a moment after the pause). */
 		const localStill = async () => {
 			await page.waitForTimeout(500);
 			const a = await localMs();
 			await page.waitForTimeout(1_000);
 			return (await localMs()) === a;
 		};
-		/** The last load the fake got, and its seq. */
 		const lastLoad = async () => (await fake.calls("load")).at(-1) as (Call & { at: number; play: boolean; rate: number; seq: number; format: string }) | undefined;
-		/** Start a cast from the idle button (the controls shown first: they hide while playing). */
 		const clickCast = async () => {
 			await region.hover();
 			await castButton.click();
 		};
-		/** Connected, loaded and playing on the "TV" at `at` ms of 40 s. */
 		const connectAndPlay = async (at: number) => {
 			await fake.session("sessionStarting", { device: DEVICE });
 			await fake.session("sessionStarted", { device: DEVICE });
@@ -212,9 +144,7 @@ async function main(): Promise<void> {
 			await fake.session("mediaStatus", { state: "playing", at, duration: 40_000, rate: load?.rate ?? 1, ack: load?.seq ?? 0 });
 			await waitState("playing");
 		};
-		/** The error line: shown at once, gone after about 5 s, the button back (or not, for a refused file). */
 		const errorLine = async (text: string, kind = "error") => {
-			// Not the "Connecting…" line: the one that says why the cast ended.
 			await page.locator('[data-testid="cast-line"]:not([data-kind="progress"])').waitFor({ timeout: 12_000 });
 			const shownAt = Date.now();
 			const got = ((await line.textContent()) ?? "").trim();
@@ -230,20 +160,17 @@ async function main(): Promise<void> {
 			};
 		};
 
-		// 0. Open the WebM and play it here.
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
 		await waitUntil(() => page.evaluate(() => (globalThis as unknown as { navigator: { serviceWorker: { controller: unknown } } }).navigator.serviceWorker.controller !== null), 10_000, "the streaming worker never took control");
 		await paste(page, torrent.magnet);
 		await page.locator('button.size-16[aria-label="Play"]').click({ timeout: 60_000 });
 		await waitUntil(async () => (await localMs()) > 2_000, 60_000, "the page's player never played");
 
-		// 1. No device: no button (the adapter is there: the file can be cast). A device: the button.
 		await waitUntil(async () => (await fake.calls("setCastable")).some((c) => c.value === true), 30_000, "the adapter never heard the file can be cast");
 		check((await fake.view()).created === 1, `adapters made: ${(await fake.view()).created}`);
 		check((await castState()) === "unavailable" && (await control.getAttribute("data-cast-button")) === "hidden", "a Cast button without a device");
 		await region.hover();
 		check((await castButton.count()) === 0, "the Cast button shows while no device is around");
-		// The devices come late and flap before they settle (no reload).
 		for (const available of [true, false, true, false]) {
 			await fake.emit({ type: "devices", available });
 			await page.waitForTimeout(150);
@@ -253,17 +180,13 @@ async function main(): Promise<void> {
 		await castButton.waitFor({ timeout: 5_000 });
 		await shoot(page, "cast-available");
 
-		// 2. Success.
 		const percentAtCast = await percent(page);
 		const atCast = await localMs();
-		// Mute and the volume slider: where they sit before casting (they must not move while casting).
 		const mute = region.getByTestId("mute");
 		const volume = region.getByTestId("volume");
-		/** The volume Slider's thumb: what takes focus and keys, and carries the state. */
 		const volumeThumb = region.getByRole("slider", { name: "Volume" });
 		await region.hover();
 		type Box = { x: number; y: number; width: number; height: number };
-		/** Where a control sits in the frame (the page may scroll between the two measures). */
 		const inFrame = async (el: Locator): Promise<Box | null> => {
 			const [b, f] = [await el.boundingBox(), await region.boundingBox()];
 			return b && f ? { x: b.x - f.x, y: b.y - f.y, width: b.width, height: b.height } : null;
@@ -307,7 +230,6 @@ async function main(): Promise<void> {
 		check((await page.getByTestId("cast-detail").innerText()).trim() === "", "the frame has a detail while playing");
 		check(/^0:08 \/ 0:40$/.test((await region.locator("span.tabular-nums").first().innerText()).trim()), `the time shows ${await region.locator("span.tabular-nums").first().innerText()}`);
 		await shoot(page, "cast-playing");
-		// Casting: mute and the volume stay, in place and the same size, but are off, with a tooltip (design §6.3).
 		await region.hover();
 		check((await mute.getAttribute("aria-disabled")) === "true" && (await volumeThumb.getAttribute("aria-disabled")) === "true", "mute or the volume isn't aria-disabled while casting");
 		const sameBox = (a: Box | null, b: Box | null) => !!a && !!b && ["x", "y", "width", "height"].every((k) => Math.abs(a[k as "x"] - b[k as "x"]) <= 0.5);
@@ -330,7 +252,6 @@ async function main(): Promise<void> {
 		if (SHOTS) await page.screenshot({ path: join(SHOTS, "cast-volume-off-1280.png") });
 		await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { blur(): void } } }).document.activeElement.blur());
 		await page.mouse.move(0, 0);
-		// At 375×667 the bar has the mobile set (design §6): no mute and no slider (the device's volume).
 		await page.setViewportSize({ width: 375, height: 667 });
 		await page.waitForTimeout(300);
 		await region.hover();
@@ -339,7 +260,6 @@ async function main(): Promise<void> {
 		await page.setViewportSize(DEFAULT_VIEWPORT);
 		await page.mouse.move(0, 0);
 		await page.waitForTimeout(300);
-		// The controls drive the receiver: pause, +10 s (→), back and forward 10 s (the buttons), Shift+> (1.25×), a click on the picture (play).
 		await region.locator('button.control[aria-label="Pause"]').click();
 		await page.keyboard.press("ArrowRight");
 		await region.locator('button.control[aria-label="Back 10 seconds"]').click();
@@ -354,8 +274,6 @@ async function main(): Promise<void> {
 			`the controls sent ${JSON.stringify(driven)}`,
 		);
 		await fake.session("mediaStatus", { state: "playing", at: 19_000, duration: 40_000, rate: 1.25, ack: 99 });
-		// The TV's own remote: a pause, a seek while paused, then play again from 0:19. Its statuses carry
-		// the current ack (no command of the page pending): the page's controls follow each at once.
 		const time = region.locator("span.tabular-nums").first();
 		await fake.session("mediaStatus", { state: "paused", at: 25_000, duration: 40_000, rate: 1.25, ack: 99 });
 		await waitState("paused");
@@ -370,14 +288,11 @@ async function main(): Promise<void> {
 		check((await fake.view()).calls.filter((c) => ["play", "pause", "seek"].includes(c.type)).length === 5, "the TV's own pause or seek was sent back to it");
 		check((await localMs()) === paused, `the page's player moved while casting (${paused} → ${await localMs()} ms)`);
 		check(await localStill(), "the page's player plays while casting");
-		// The recovery goes on.
 		await page.waitForTimeout(2_000);
 		const percentNow = await percent(page);
 		check(percentNow > percentAtCast || percentNow === 100, `the recovery stopped while casting (${percentAtCast} → ${percentNow} %)`);
 		await clearOfControls("playing");
-		// Every position the page's player resumes at from here on is recovered: resuming never waits for the peer.
 		await page.getByText("· complete", { exact: false }).waitFor({ timeout: 120_000 });
-		// Stop casting: the page plays on from the receiver's position.
 		await castMenu.click();
 		await page.getByRole("menuitem", { name: "Stop casting" }).click();
 		check((await fake.calls("disconnect")).length === 1, "Stop casting didn't disconnect");
@@ -389,10 +304,8 @@ async function main(): Promise<void> {
 		check((await castFrame.count()) === 0 && (await line.count()) === 0, "the cast UI stayed after Stop");
 		check((await region.getAttribute("data-rate")) === "1.25", `the rate asked while casting isn't kept here: ${await region.getAttribute("data-rate")}`);
 
-		// 3. Connect timeout: playing here again from where the cast started.
 		await region.hover();
 		await castButton.waitFor({ timeout: 5_000 });
-		// The browser refuses sound here from now until step 5: "Turn on sound" alone, where the cast line will be.
 		await soundPill(true);
 		await topSlot("sound pill alone", false, "cast-sound-alone");
 		let at = await localMs();
@@ -406,7 +319,6 @@ async function main(): Promise<void> {
 		await topSlot("connect timeout line + sound", true, "cast-pills");
 		await timedOut();
 
-		// 4. Load failure, at 375×667 with a 64-character device name: the line (cut) and "Turn on sound" stack, no overlap.
 		await page.setViewportSize({ width: 375, height: 667 });
 		await page.waitForTimeout(300);
 		at = await localMs();
@@ -425,7 +337,6 @@ async function main(): Promise<void> {
 		await page.setViewportSize(DEFAULT_VIEWPORT);
 		await page.waitForTimeout(300);
 
-		// 5. Receiver lost, rejoined (the media reloaded at its position), then lost for good.
 		await clickCast();
 		await waitState("connecting");
 		await connectAndPlay(25_000);
@@ -448,7 +359,6 @@ async function main(): Promise<void> {
 		check(await localPlays(), "the page's player isn't playing after the receiver was lost");
 		await lost();
 
-		// 5b. "Cancel" in the connecting menu: back here at once, no error line.
 		at = await localMs();
 		await clickCast();
 		await waitState("connecting");
@@ -460,7 +370,6 @@ async function main(): Promise<void> {
 		check(await localPlays(), "the page's player isn't playing after Cancel");
 		check(await focusOnPlay(), `focus didn't stay in the player after Cancel: ${await activeElement()}`);
 
-		// 5c. The device picker closed without a pick: back here, no error line.
 		await clickCast();
 		await waitState("connecting");
 		await fake.session("sessionFailed", { reason: "cancelled" });
@@ -468,7 +377,6 @@ async function main(): Promise<void> {
 		check((await line.count()) === 0, "a status line after the picker was closed");
 		check(await localPlays(), "the page's player isn't playing after the picker was closed");
 
-		// 5d. The session ended elsewhere (Chrome's Cast menu, the TV): a plain line, no alert, playing here at its position.
 		await clickCast();
 		await waitState("connecting");
 		await connectAndPlay(12_000);
@@ -480,7 +388,6 @@ async function main(): Promise<void> {
 		check(await localPlays(), "the page's player isn't playing after the session ended elsewhere");
 		await endedElsewhere();
 
-		// 5e. A device name of 64 characters: the line and the frame stay inside the frame, above the controls.
 		await clickCast();
 		await waitState("connecting");
 		await fake.session("sessionStarting", { device: LONG_DEVICE });
@@ -497,7 +404,6 @@ async function main(): Promise<void> {
 		await page.getByRole("menuitem", { name: "Stop casting" }).click();
 		await waitState("available");
 
-		// 6. No device any more: no button; back. The receiver refuses the format: no button for this file.
 		await fake.emit({ type: "devices", available: false });
 		await waitState("unavailable");
 		await region.hover();
@@ -515,8 +421,6 @@ async function main(): Promise<void> {
 		await region.hover();
 		check((await castButton.count()) === 0, "the Cast button shows for a file the receiver refused");
 
-		// 7. Every file is tried: an MP4 with VP9 (outside the tested formats) gets the button and its own adapter;
-		// the TV can't play it (`loadFailed` unsupported): back here at the kept position, no button for this file.
 		const made = (await fake.view()).created;
 		await page.getByRole("button", { name: "Home" }).click();
 		check((await fake.calls("dispose")).length === 1, "leaving the video didn't dispose of its adapter");
@@ -547,7 +451,6 @@ async function main(): Promise<void> {
 		await region.hover();
 		check((await control.getAttribute("data-cast-button")) === "hidden" && (await castButton.count()) === 0, "the Cast button shows for an MP4 the receiver refused");
 
-		// 8. Diagnostics: counts only, and nothing names the device.
 		await page.getByRole("button", { name: "Home" }).click();
 		await page.getByRole("button", { name: "Diagnostics" }).click();
 		const metrics = page.getByTestId("cast-metrics");
@@ -597,7 +500,6 @@ async function paste(page: Page, magnet: string): Promise<void> {
 	await page.locator('button[aria-label="Search"]').click();
 }
 
-/** "37.5 % recovered" on the video page (0 until shown). */
 async function percent(page: Page): Promise<number> {
 	const text = await page
 		.locator("p", { hasText: "recovered" })
@@ -608,10 +510,6 @@ async function percent(page: Page): Promise<number> {
 	return m ? Number(m[1]) : 0;
 }
 
-/**
- * With CAST_SCREENSHOTS: the page at both reference viewports, light and
- * dark (`quick`: light only, for states a timer ends soon), the controls shown.
- */
 async function shoot(page: Page, name: string, quick = false): Promise<void> {
 	if (!SHOTS) return;
 	const region: Locator = page.locator('[aria-label="Video player"]');
@@ -629,8 +527,6 @@ async function shoot(page: Page, name: string, quick = false): Promise<void> {
 	await page.emulateMedia({ colorScheme: "light" });
 }
 
-/** `what`: the failure's text, or a function that reads it from the page when it fails. */
-/** Whether `test` holds within `timeoutMs` (polled). */
 async function eventually(test: () => Promise<boolean>, timeoutMs: number): Promise<boolean> {
 	const until = Date.now() + timeoutMs;
 	while (Date.now() < until) {

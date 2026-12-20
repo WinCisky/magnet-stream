@@ -1,42 +1,13 @@
-// The Cast Web Sender SDK, loaded only when casting is possible:
-//
-// 1. Platform: a Chromium browser with the Presentation API in a secure
-//    context, not iOS (the Web Sender exists only in Chrome desktop and
-//    Chrome Android, docs/decisions/cast.md), and a valid App ID
-//    (PUBLIC_CAST_APP_ID). Anywhere else nothing is loaded, ever.
-// 2. A device: the browser's own Presentation API is asked whether a
-//    receiver for our App ID is around (`PresentationRequest("cast:<id>")
-//    .getAvailability()`, no third-party script). Only once it says yes
-//    (or that it can't tell: NotSupportedError, as on some Android
-//    phones) is the SDK script inserted, once per page (again only if it
-//    failed to load).
-//
-// The watch is kept for as long as the adapter wants it (also after the
-// SDK loads, adapter.ts): the request and its availability object are held
-// here, so the browser goes on reporting changes. Chrome reports none while
-// the page is hidden and doesn't catch up when it shows again, so a page
-// that becomes visible asks again.
-//
-// The script is Google's (`www.gstatic.com`, CORP cross-origin: it loads
-// under the site's COEP, verified in the spike). Its globals are read
-// through the minimal types below, and every value it hands back is
-// checked before use.
-
-/** The loader; `loadCastFramework=1` adds `cast.framework`. */
 export const SENDER_SDK_URL = "https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1";
-/** `__onGCastApiAvailable` not called within this long: no Cast. */
 export const SDK_LOAD_TIMEOUT_MS = 15_000;
 
 const APP_ID = /^[0-9A-F]{8}$/;
 
-/** The App ID from PUBLIC_CAST_APP_ID: 8 hex digits (any case), else null (Cast off; never throws). */
 export function normalizeAppId(raw: unknown): string | null {
 	if (typeof raw !== "string") return null;
 	const id = raw.trim().toUpperCase();
 	return APP_ID.test(id) ? id : null;
 }
-
-// ---------------------------------------------------------------- the SDK's shape (the part we use)
 
 export interface CastSessionLike {
 	getSessionState(): string;
@@ -73,12 +44,9 @@ export interface CastFrameworkLike {
 	SessionState: { SESSION_STARTED: string; SESSION_RESUMED: string; SESSION_ENDED: string; SESSION_START_FAILED: string };
 }
 
-/** What chrome.cast gives (AutoJoinPolicy). */
 export interface ChromeCastLike {
 	AutoJoinPolicy: { PAGE_SCOPED: string };
 }
-
-// ---------------------------------------------------------------- the page's environment (fakes in tests)
 
 export interface PresentationAvailabilityLike {
 	readonly value: boolean;
@@ -86,7 +54,6 @@ export interface PresentationAvailabilityLike {
 	removeEventListener(type: "change", listener: () => void): void;
 }
 
-/** The page's visibility (optional: a page without it is always visible). */
 export interface VisibilityLike {
 	readonly visibilityState?: string;
 	addEventListener?(type: "visibilitychange", listener: () => void): void;
@@ -108,19 +75,16 @@ export interface CastEnvironment {
 	};
 }
 
-/** The real page, or null outside a browser. */
 export function browserEnvironment(): CastEnvironment | null {
 	if (typeof window === "undefined" || typeof document === "undefined" || typeof navigator === "undefined") return null;
 	return { window: window as unknown as CastEnvironment["window"], navigator, document: document as unknown as CastEnvironment["document"] };
 }
 
-/** iPhone, iPad (also iPadOS's desktop user agent), iPod: no Web Sender there. */
 function isIos(nav: CastEnvironment["navigator"]): boolean {
 	if (/iPad|iPhone|iPod|CriOS|FxiOS|EdgiOS/.test(nav.userAgent)) return true;
 	return nav.platform === "MacIntel" && (nav.maxTouchPoints ?? 0) > 1;
 }
 
-/** Whether a Cast session can be started from this browser at all (step 1). */
 export function castPlatform(env: CastEnvironment): boolean {
 	const w = env.window;
 	if (w.isSecureContext !== true) return false;
@@ -131,16 +95,9 @@ export function castPlatform(env: CastEnvironment): boolean {
 
 export type DeviceAvailability = "available" | "unavailable" | "unknown";
 
-/**
- * Step 2: whether a receiver for `appId` is reachable, from the browser's
- * Presentation API (no script). `onChange` gets every change; "unknown"
- * when the browser can't monitor (load the SDK and let it tell).
- */
 export function watchDevices(env: CastEnvironment, appId: string, onChange: (availability: DeviceAvailability) => void): { stop(): void } {
 	let stopped = false;
 	let asked = 0;
-	// Held for as long as the watch runs: an availability object (and its request) that is
-	// collected stops reporting changes.
 	const held: { request: unknown; availability: PresentationAvailabilityLike | null } = { request: null, availability: null };
 	const changed = () => {
 		if (!stopped && held.availability) onChange(held.availability.value === true ? "available" : "unavailable");
@@ -162,8 +119,6 @@ export function watchDevices(env: CastEnvironment, appId: string, onChange: (ava
 					changed();
 				},
 				(e: unknown) => {
-					// NotSupportedError: the browser can't monitor in the background (some Android
-					// devices), yet may still cast. Anything else: no Cast here.
 					if (!stopped && mine === asked) onChange(e instanceof Error && e.name === "NotSupportedError" ? "unknown" : "unavailable");
 				},
 			);
@@ -175,7 +130,6 @@ export function watchDevices(env: CastEnvironment, appId: string, onChange: (ava
 	};
 	const doc = env.document;
 	const visible = () => {
-		// While hidden Chrome reported nothing: ask what it knows now.
 		if (!stopped && doc.visibilityState === "visible" && held.availability) ask();
 	};
 	ask();
@@ -193,11 +147,6 @@ export function watchDevices(env: CastEnvironment, appId: string, onChange: (ava
 
 const loads = new WeakMap<object, Promise<{ framework: CastFrameworkLike; chromeCast: ChromeCastLike } | null>>();
 
-/**
- * The framework once the SDK has loaded (null: it did not, or says Cast is
- * unavailable). Inserts the script once per page; after a failure the next
- * call tries again (a load that came late is taken as it is).
- */
 export function loadSenderSdk(env: CastEnvironment, timeoutMs = SDK_LOAD_TIMEOUT_MS): Promise<{ framework: CastFrameworkLike; chromeCast: ChromeCastLike } | null> {
 	const cached = loads.get(env.window);
 	if (cached) return cached;
@@ -214,7 +163,6 @@ export function loadSenderSdk(env: CastEnvironment, timeoutMs = SDK_LOAD_TIMEOUT
 			settled = true;
 			clearTimeout(timer);
 			const loaded = ok ? frameworkOf(env.window) : null;
-			// A failure is not kept: the next call tries again.
 			if (!loaded && loads.get(env.window) === promise) loads.delete(env.window);
 			resolve(loaded);
 		};
@@ -230,7 +178,6 @@ export function loadSenderSdk(env: CastEnvironment, timeoutMs = SDK_LOAD_TIMEOUT
 	return promise;
 }
 
-/** `cast.framework` and `chrome.cast` as the SDK left them, if they have the shape we use. */
 function frameworkOf(w: CastEnvironment["window"]): { framework: CastFrameworkLike; chromeCast: ChromeCastLike } | null {
 	const framework = (w.cast as { framework?: CastFrameworkLike } | undefined)?.framework;
 	const chromeCast = (w.chrome as { cast?: ChromeCastLike } | undefined)?.cast;

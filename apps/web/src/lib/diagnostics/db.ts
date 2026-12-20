@@ -1,6 +1,3 @@
-// Visit records in IndexedDB. Where it's unavailable (some private modes),
-// every call quietly does nothing and only the current visit is exported.
-
 import type { VisitRecord } from "./records";
 
 const DB_NAME = "mw-diagnostics";
@@ -52,7 +49,6 @@ export async function clearVisits(): Promise<void> {
 	await run("readwrite", (store) => store.clear());
 }
 
-/** Drop visits that started before `oldestId`, then the oldest beyond `keep`. */
 export async function pruneVisits(oldestId: string, keep: number): Promise<void> {
 	await run("readwrite", (store) => {
 		store.delete(IDBKeyRange.upperBound(oldestId, true));

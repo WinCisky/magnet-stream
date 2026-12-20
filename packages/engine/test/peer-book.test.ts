@@ -1,13 +1,9 @@
-// Peer book and ut_pex (BEP 11): compact messages, dedup, the address
-// filter, back-off, dial priority, and learning peers from a connected
-// peer with no discovery service involved.
-
 import { afterEach, describe, expect, it } from "vitest";
 import { formatIp } from "@magnet-stream/tunnel-protocol";
 import { bencode, makeTorrent, pexMessage, startFakePeer, type FakePeer } from "@magnet-stream/fake-peer";
 import { PeerConnection, decodePex } from "../src/index.ts";
 import { MAX_PEX_PER_MESSAGE } from "../src/extension.ts";
-import { PeerBook, PexSource, addPex, type PeerSource } from "../src/peer-book.ts";
+import { PeerBook, PexSource, type PeerSource } from "../src/peer-book.ts";
 import { encodeBencode } from "../src/bencode.ts";
 import { TcpTransport } from "../examples/tcp-transport.ts";
 
@@ -56,8 +52,8 @@ describe("PeerBook", () => {
 	it("keeps an IPv4 and an IPv6 address once, merging origins and flags", () => {
 		const book = new PeerBook();
 		const added = decodePex(bencode(pexMessage(["1.2.3.4:6881", V6]))).added;
-		expect(addPex(book, added)).toBe(2);
-		expect(addPex(book, added)).toBe(0);
+		expect(book.addMany(added, "pex", added.map((a) => a.flags))).toBe(2);
+		expect(book.addMany(added, "pex", added.map((a) => a.flags))).toBe(0);
 		expect(book.size).toBe(2);
 		expect(book.add("1.2.3.4:6881", "discovery")).toBe(false);
 		expect(book.add("[2606:4700:4700:0:0:0:0:1111]:51413", "magnet")).toBe(false);
@@ -95,7 +91,6 @@ describe("PeerBook", () => {
 		expect(book.addressForOpen("10.1.2.3:6881")).toBeUndefined();
 		expect(book.rejected.forbidden).toBeGreaterThan(0);
 		expect(book.rejected.invalid).toBeGreaterThan(0);
-		// The port rule stays even when loopback is allowed (local tests).
 		const local = new PeerBook({ allowPrivate: true });
 		expect(local.add("127.0.0.1:6881", "manual")).toBe(true);
 		expect(local.add("127.0.0.1:80", "manual")).toBe(false);
@@ -111,7 +106,6 @@ describe("PeerBook", () => {
 		expect(book.isBanned("1.2.3.4:6881")).toBe(true);
 		expect(book.addressForOpen("1.2.3.4:6881")).toBeUndefined();
 		book.add("1.2.3.5:6881", "pex");
-		// Full: the banned entry is the one evicted, but the ban stays.
 		expect(book.add("1.2.3.6:6881", "pex")).toBe(true);
 		expect(book.get("1.2.3.4:6881")).toBeUndefined();
 		expect(book.add("1.2.3.4:6881", "pex")).toBe(false);
@@ -134,7 +128,6 @@ describe("PeerBook", () => {
 		expect(book.candidates(10)).toEqual([]);
 		now.t = book.get("1.2.3.4:6881")!.retryAt;
 		expect(book.candidates(10).map((p) => p.key)).toEqual(["1.2.3.4:6881"]);
-		// A second refusal waits longer; a peer that is not BitTorrent never returns.
 		book.markFailed("1.2.3.4:6881", "refused");
 		expect(book.get("1.2.3.4:6881")!.retryAt - now.t).toBe(2 * 10 * 60_000);
 		now.t += 24 * 60 * 60_000;
@@ -174,7 +167,6 @@ describe("PeerBook", () => {
 		book.add("1.2.3.6:6881", "discovery");
 		book.markConnecting("1.2.3.6:6881");
 		expect(book.candidates(10).map((p) => p.key)).toEqual(["1.2.3.3:6881", "1.2.3.2:6881", "1.2.3.4:6881", "1.2.3.1:6881", "1.2.3.5:6881"]);
-		// A peer that delivered comes back sooner than the reason's full back-off.
 		book.markFailed("1.2.3.3:6881", "remote_closed");
 		expect(book.get("1.2.3.3:6881")!.retryAt - now.t).toBe(15_000);
 	});
@@ -243,7 +235,6 @@ describe("discovery by peer exchange", () => {
 		expect(book.get(v4.addr)?.seedHint).toBe(true);
 		expect(book.get(v6.addr)?.origins.has("pex")).toBe(true);
 		expect([...book.entries()].filter((p) => p.key === v4.addr)).toHaveLength(1);
-		// Port < 1024 is refused even when loopback peers are allowed for the test.
 		expect(book.get("1.2.3.4:80")).toBeUndefined();
 		expect(book.rejected.forbidden).toBe(1);
 		expect(book.get(V6)?.state).toBe("new");
@@ -311,10 +302,8 @@ describe("PeerBook and the VPS scout", () => {
 			"8.8.0.2:6881",
 			"8.8.0.3:6881",
 		]);
-		// A peer names the dead address: it may have come back, and goes last.
 		book.add("8.8.0.1:6881", "pex");
 		expect(book.candidates(10).map((p) => p.key).at(-1)).toBe("8.8.0.1:6881");
-		// Or every dead one goes last when the book is told so.
 		const all = new PeerBook({ dialScoutDead: true });
 		all.add("8.8.0.1:6881", "discovery", 0, { score: 0.02, alive: false });
 		all.add("8.8.0.2:6881", "discovery");
@@ -333,12 +322,10 @@ describe("PeerBook and the VPS scout", () => {
 		book.markConnecting(live);
 		book.markFailed(live, "timeout");
 		const entry = book.get(live)!;
-		// Untried from now on, normal back-off, below the live partial peer.
 		expect(book.dialClass(entry)).toBe("untried");
 		expect(entry.retryAt).toBe(now.t + 5 * 60_000);
 		now.t += 5 * 60_000;
 		expect(book.candidates(2).map((p) => p.key)).toEqual([other, live]);
-		// A later discovery line does not resurrect it.
 		book.add(live, "discovery", 0, { score: 0.95, alive: true, seed: true });
 		expect(book.dialClass(entry)).toBe("untried");
 
@@ -358,7 +345,6 @@ describe("PeerBook and the VPS scout", () => {
 			expect(book.get(k)!.scout, k).toBeUndefined();
 			expect(book.dialClass(book.get(k)!)).toBe("untried");
 		}
-		// A known address learns the scout's facts from a later discovery line.
 		book.add("8.8.0.1:6881", "discovery", 0, { score: 0.9, alive: true, seed: true });
 		expect(book.dialClass(book.get("8.8.0.1:6881")!)).toBe("scout");
 	});

@@ -16,7 +16,6 @@ describe("MetadataRace", () => {
 		const { source, result } = await race.done;
 		expect(source).toBe("cache");
 		expect(result.meta.name).toBe("a.mkv");
-		// The VPS line that comes later changes nothing.
 		expect(await race.offer(t.info, "vps")).toBe(false);
 		expect(race.rejected).toEqual({ cache: 0, vps: 0, file: 0 });
 	});

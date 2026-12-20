@@ -97,13 +97,12 @@ describe("RecoveryRecorder", () => {
 		at(1_000, { bytesReceived: 0 });
 		at(2_000, { bytesReceived: MiB });
 		at(4_000, { bytesReceived: 2 * MiB });
-		at(8_000, { bytesReceived: 2 * MiB }); // silent for 4 s: not yet
+		at(8_000, { bytesReceived: 2 * MiB });
 		expect(record.transfer.stalls).toBe(0);
-		at(9_500, { bytesReceived: 2 * MiB }); // 5.5 s: a stall since 4 s
+		at(9_500, { bytesReceived: 2 * MiB });
 		expect(record.transfer.stalls).toBe(1);
-		at(11_000, { bytesReceived: 3 * MiB }); // over: 7 s of nothing
+		at(11_000, { bytesReceived: 3 * MiB });
 		expect(record.transfer.stallMs).toBe(7_000);
-		// First window: 1 s → 11 s, 3 MiB.
 		expect(record.transfer.windows.n).toBe(1);
 		expect(record.transfer.windows.sum).toBeCloseTo((3 * MiB) / 10, 0);
 		recorder.end();
@@ -115,22 +114,19 @@ describe("RecoveryRecorder", () => {
 		const { record, at } = setup();
 		at(0, { phase: "recovering" });
 		at(1_000, { cursor: 50, front: 50, seeks: 1 });
-		at(1_500, { cursor: 70, front: 70, seeks: 2 }); // superseded before ready
+		at(1_500, { cursor: 70, front: 70, seeks: 2 });
 		at(2_000, { cursor: 70, front: 72, seeks: 2 });
 		at(3_500, { cursor: 70, front: 74, seeks: 2 });
 		expect(record.seeks).toMatchObject({ count: 2, abandoned: 1 });
 		expect(record.seeks.readyMs.n).toBe(1);
 		expect(quantile(record.seeks.readyMs, MS_BOUNDS, 0.5)).toBe(2_000);
-		// Away from the start, nothing counts as startup.
 		expect(record.milestones.ready4MiB).toBeNull();
 	});
 
 	it("keeps the startup milestones through a read of the container index at the end", () => {
 		const { record, at } = setup();
 		at(0, { phase: "recovering" });
-		// The player reads the cues at the end: the cursor goes there (a jump, counted as a seek)...
 		at(500, { cursor: 99, front: 99, seeks: 1 });
-		// ...the last piece is in: the front wraps to the start, where playback begins.
 		at(900, { cursor: 0, front: 0, seeks: 1, wrapped: true, verifiedPieces: 1 });
 		expect(record.milestones.ready1MiB).toBeNull();
 		at(2_000, { cursor: 0, front: 2, seeks: 1, wrapped: true, verifiedPieces: 3 });
@@ -150,7 +146,6 @@ describe("RecoveryRecorder", () => {
 		const { record, at } = setup();
 		at(0, { phase: "recovering" });
 		at(1_000, { cursor: 97, front: 97, seeks: 1 });
-		// 97–99 in: the front wraps to the first gap, 1 MiB past the start.
 		at(1_600, { cursor: 0, front: 1, seeks: 1, wrapped: true });
 		at(2_000, { cursor: 0, front: 2, seeks: 1, wrapped: true });
 		expect(record.seeks.count).toBe(1);
@@ -166,7 +161,6 @@ describe("RecoveryRecorder", () => {
 			firstPiece: 0,
 			lastPiece: PIECES - 1,
 		}, 0);
-		// The swarm is fast and the page slow: three pieces are in before the first snapshot.
 		at(900, { phase: "recovering", bytesReceived: 3 * MiB, front: 3, verifiedPieces: 3 });
 		expect(record.traits.freshStart).toBe(true);
 		expect(record.milestones.firstPiece).toBe(900);
@@ -263,7 +257,6 @@ describe("SessionRecorder", () => {
 		expect(record.tunnel.dials.untried).toEqual({ attempted: 6, succeeded: 1, failed: { refused: 2, timeout: 3 } });
 		expect(record.scout).toMatchObject({ alive: 5, dead: 30, info: "accepted" });
 		expect(record.tunnel.upload).toEqual({ enabled: true, bytes: 131_072, unchoked: 2, messages: 2 });
-		// Failed VPS attempts (M4-10): running totals, the most seen per cause.
 		expect(record.tunnel.escalation).toEqual({
 			state: "unavailable",
 			reason: "few_peers",
@@ -272,14 +265,12 @@ describe("SessionRecorder", () => {
 			accepted: 2,
 			attempts: { notOpened: { error: 2 }, closed: { "4002": 1 }, refused: { unsupported: 1 } },
 		});
-		// Bytes by path: running totals, the most seen.
 		expect(record.tunnel.paths).toEqual({
 			cloudflare: { downloaded: 2_000, uploaded: 10, connections: 2 },
 			vps: { downloaded: 3_000, uploaded: 0, connections: 1 },
 			webseed: { downloaded: 500, uploaded: 0, connections: 1 },
 			webrtc: { downloaded: 500, uploaded: 20, connections: 1 },
 		});
-		// Web seeds (M5-02): the most seen.
 		expect(record.tunnel.webseeds).toEqual({ sources: 2, refused: 1, connected: 2, failures: { network: 3 }, dropped: { network: 1 } });
 		recorder.end();
 		recorder.update(diag({ connected: 9 }));
@@ -290,19 +281,15 @@ describe("SessionRecorder", () => {
 
 	it("reads the last escalation back from a record, old or forged (M4-10)", () => {
 		const s = newSession();
-		// Never escalated: nothing to show.
 		expect(lastEscalationOf(s)).toBeNull();
 		s.tunnel.escalation = { state: "unavailable", reason: "slow", afterMs: 91_000, upgrades: 5, accepted: 0, attempts: { notOpened: { error: 5 }, closed: {}, refused: {} } };
 		expect(lastEscalationOf(s)).toEqual({ state: "unavailable", reason: "slow", upgrades: 5, accepted: 0, attempts: { notOpened: { error: 5 }, closed: {}, refused: {} } });
-		// A record from before M4-10 (no attempts) stays readable.
 		delete s.tunnel.escalation.attempts;
 		expect(lastEscalationOf(s)?.attempts).toEqual({ notOpened: {}, closed: {}, refused: {} });
-		// A forged one (IndexedDB is the page's to edit) shows no address.
 		s.tunnel.escalation.attempts = { notOpened: { "198.51.100.7": 1 }, closed: {}, refused: {} };
 		expect(lastEscalationOf(s)?.attempts).toEqual({ notOpened: {}, closed: {}, refused: {} });
 		(s.tunnel.escalation as unknown as Record<string, unknown>).state = "pwned";
 		expect(lastEscalationOf(s)).toBeNull();
-		// Records from before M4-06 have no escalation at all.
 		delete s.tunnel.escalation;
 		expect(lastEscalationOf(s)).toBeNull();
 	});

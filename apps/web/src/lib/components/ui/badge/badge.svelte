@@ -9,10 +9,7 @@
 				secondary: "bg-secondary text-secondary-foreground [a]:hover:bg-secondary/80",
 				destructive: "bg-destructive/10 [a]:hover:bg-destructive/20 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 text-destructive dark:bg-destructive/20",
 				outline: "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
-				// Partial · NN %: the outline, dashed.
 				dashed: "border-dashed border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
-				// The speed tag: ~15 % tint of --status-color and a dot of it. Set
-				// `style="--status-color: ..."` (or a class); neutral when unset.
 				status: "bg-[color-mix(in_oklch,var(--status-color,var(--muted-foreground))_15%,transparent)] text-foreground before:size-1.5 before:shrink-0 before:rounded-full before:bg-[var(--status-color,var(--muted-foreground))] before:content-['']",
 				ghost: "hover:bg-muted hover:text-muted-foreground dark:hover:bg-muted/50",
 				link: "text-primary underline-offset-4 hover:underline",

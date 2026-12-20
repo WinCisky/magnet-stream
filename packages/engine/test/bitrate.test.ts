@@ -1,7 +1,3 @@
-// The video's bitrate (M3-06): known once the player parsed the container,
-// it sizes the picker's playback window in bytes and sets the rate under
-// which another socket opens (twice the bitrate, OQ-11).
-
 import { describe, expect, it } from "vitest";
 import { makeTorrent } from "@magnet-stream/fake-peer";
 import { ConnectionManager } from "../src/connection-manager.ts";
@@ -11,7 +7,6 @@ import type { WebSocketLike } from "../src/tunnel-client.ts";
 
 const PL = 64 * 1024;
 
-/** A WebSocket that never opens: the session stays offline. */
 const offline = (): WebSocketLike => ({ binaryType: "arraybuffer", readyState: 0, protocol: "", send() {}, close() {}, addEventListener() {} });
 
 describe("bitrate → playback window", () => {
@@ -24,10 +19,8 @@ describe("bitrate → playback window", () => {
 		expect(picker.scarceAheadBytes).toBe(30_000_000);
 		picker.setBitrate(2_000_000);
 		expect(picker.windowBytesOf(id)).toBe(60_000_000);
-		// Nonsense is ignored.
 		for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) picker.setBitrate(bad);
 		expect(picker.windowBytesOf(id)).toBe(60_000_000);
-		// A window set in bytes wins over the bitrate.
 		picker.setWindowBytes(PL, id);
 		picker.setBitrate(100_000);
 		expect(picker.windowBytesOf(id)).toBe(PL);
@@ -38,7 +31,6 @@ describe("bitrate → playback window", () => {
 			const picker = new Picker({ pieceCount: 200, pieceLength: PL, totalLength: 200 * PL }, { headBytes: 1, tailBytes: 1, windowSeconds: 10 });
 			picker.setBitrate(bitrate);
 			picker.addTarget({ offset: 0, size: 200 * PL }, { position: 50 * PL });
-			// Index pieces (0 and 199) verified: the first picks are the window.
 			picker.markVerified(0);
 			picker.markVerified(199);
 			const peer = { id: "a", rate: 1e9, reqq: 100_000, unchoked: true, has: () => true };

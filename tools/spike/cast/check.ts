@@ -1,30 +1,3 @@
-// What can be checked of the Cast spike without a Cast device (U4-01,
-// docs/decisions/cast.md › How the evidence was gathered). Throw-away, not
-// shipped.
-//
-//   node tools/spike/cast/check.ts [--out results.json] [--keep-media <dir>]
-//
-// The run of 2026-12-15 is tools/spike/cast/results/check.json. It runs
-// the spike pages in headless Chromium (CHROMIUM_PATH, else the system's)
-// with Media Router left on. Playwright turns Media Router off by default,
-// so Chromium is started here and driven over CDP.
-//
-// 0. the response headers of the Cast SDK scripts (CORP), fetched from Node;
-// 1. isolation: the pages get the site's COOP/COEP (crossOriginIsolated);
-// 2. the Cast Web Sender SDK in an isolated and a non-isolated page: does it
-//    load, which scripts, any COEP block, what __onGCastApiAvailable says;
-//    the CAF receiver SDK in the isolated receiver page, off a device;
-// 3. the Remote Playback API on a <video> over the spike's service worker,
-//    over a plain URL and over MSE: availability and what prompt() does;
-//    again in a second Chromium with the Media Router features forced on;
-// 4. MSE: which test files append (whole file, 1 MiB at a time);
-// 5. B without Cast (`?loopback=1`): sender and receiver in two tabs,
-//    WebRTC data channel, receiver playing through its service worker and
-//    through MSE, a seek to 90 %, a throughput run.
-//
-// Needs ffmpeg (test media) and network access to www.gstatic.com. Prints
-// a JSON summary (no addresses: candidate types only).
-
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +21,6 @@ function findChromium(): string {
 	return found;
 }
 
-/** Chromium with its default features (Media Router on), driven over CDP. Killed if it can't be reached. */
 async function launch(profile: string, extra: string[] = []): Promise<Launched> {
 	const child = spawn(findChromium(), [
 		"--headless",
@@ -71,7 +43,6 @@ async function launch(profile: string, extra: string[] = []): Promise<Launched> 
 				const m = /DevTools listening on (ws:\/\/\S+)/.exec(text);
 				if (!m) return;
 				clearTimeout(timer);
-				// Found: stop collecting, but keep draining stderr so Chromium never blocks on a full pipe.
 				child.stderr!.off("data", onData);
 				child.stderr!.resume();
 				text = "";
@@ -114,7 +85,6 @@ async function waitFor<T>(what: string, fn: () => Promise<T | null | undefined |
 	}
 }
 
-/** Requests of the page: what was fetched from gstatic, and what failed (with Chromium's reason). */
 function watchRequests(page: Page): { gstatic: Json[]; failed: Json[]; console: string[] } {
 	const out = { gstatic: [] as Json[], failed: [] as Json[], console: [] as string[] };
 	page.on("response", (r) => {
@@ -131,7 +101,6 @@ function watchRequests(page: Page): { gstatic: Json[]; failed: Json[]; console: 
 	return out;
 }
 
-/** 0 · The Cast SDK scripts' response headers, as Chromium would get them (CORP decides under COEP). */
 async function sdkHeaders(chromeMajor: string): Promise<Json[]> {
 	const urls = [
 		"https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1",
@@ -153,7 +122,6 @@ async function sdkHeaders(chromeMajor: string): Promise<Json[]> {
 	return out;
 }
 
-/** 3 · Remote Playback on the A page: service-worker URL, plain URL, MSE. */
 async function remotePlayback(context: BrowserContext, base: string, mediaDir: string): Promise<Json> {
 	const rp: Json = {};
 	const page = await context.newPage();
@@ -180,7 +148,6 @@ async function remotePlayback(context: BrowserContext, base: string, mediaDir: s
 	await page.click("#load-media");
 	await page.evaluate("video.play().catch(() => {})");
 	await outcome("plainUrl", "http-url");
-	// Fragmented MP4: a source MSE takes (ffmpeg's VP9/Opus WebM doesn't, § 4).
 	await page.fill("#mse-type", 'video/mp4; codecs="avc1.64001f, mp4a.40.2"');
 	await page.setInputFiles("#file-mse", join(mediaDir, "h264-aac-frag.mp4"));
 	await page.evaluate("video.play().catch(() => {})");
@@ -193,7 +160,6 @@ async function remotePlayback(context: BrowserContext, base: string, mediaDir: s
 	return rp;
 }
 
-/** 4 · Each file appended whole to a SourceBuffer of its type: does MSE take it? */
 async function mseProbe(context: BrowserContext, base: string): Promise<Json> {
 	const cases: [string, string][] = [
 		["vp9-opus.webm", 'video/webm; codecs="vp9, opus"'],
@@ -244,7 +210,6 @@ async function mseProbe(context: BrowserContext, base: string): Promise<Json> {
 	return out;
 }
 
-/** 5 · B in loopback: receiver tab + sender tab, WebRTC, service-worker and MSE playback. */
 async function loopback(context: BrowserContext, base: string, mediaDir: string): Promise<Json> {
 	const loop: Json = {};
 	const receiver = await context.newPage();
@@ -259,7 +224,6 @@ async function loopback(context: BrowserContext, base: string, mediaDir: string)
 		await sender.click("#start");
 		const events = async () => ((((await spike(sender))?.sessions ?? []) as Json[])[before]?.events ?? []) as Json[];
 		await waitFor(`${label}: playing`, async () => (await events()).find((e) => e.name === "playing" || e.name === "playback failed" || e.name === "media error"), 30000).catch(() => null);
-		// 90 %: past what the receiver has (it buffers 30 s ahead), so MSE has to jump.
 		await sender.evaluate("window.__spike.command({ t: 'cmd', cmd: 'seek', frac: 0.9 })");
 		await waitFor(`${label}: seek`, async () => (await events()).find((e) => e.name === "seek"), 30000).catch(() => null);
 		await sender.click("#throughput");
@@ -302,13 +266,11 @@ async function main(): Promise<void> {
 	let forced: Launched | null = null;
 	try {
 		summary.media = makeMedia(mediaDir, { seconds: 40, size: "640x360", only: ["h264-aac.mp4", "vp9-opus.webm", "h264-aac-frag.mp4", "h264-aac.mkv"] });
-		// ffmpeg's WebM starts Opus at -7 ms: the same file with timestamps from 0, and each track alone, to tell MSE strictness from damage.
 		remux(mediaDir, "vp9-opus.webm", "vp9-opus-zero.webm", ["-c", "copy", "-avoid_negative_ts", "make_zero"]);
 		remux(mediaDir, "vp9-opus.webm", "vp9-only.webm", ["-an", "-c", "copy"]);
 		remux(mediaDir, "vp9-opus.webm", "opus-only.webm", ["-vn", "-c", "copy"]);
 		server = await startServer({ port: 0, host: "127.0.0.1", mediaDir, quiet: true });
 		const base = server.url;
-		// The spike's own _headers (for static hosting) must say what the site's says.
 		const spikeHeaders = parseHeadersFile(readFileSync(join(PUBLIC_DIR, "_headers"), "utf8")).get("/*");
 		summary.siteHeaders = siteHeaders();
 		summary.headersMatch = JSON.stringify(spikeHeaders) === JSON.stringify(siteHeaders());
@@ -318,7 +280,6 @@ async function main(): Promise<void> {
 		summary.sdkHeaders = await sdkHeaders(String(summary.chromium).split(".")[0]!);
 		const context = primary.browser.contexts()[0]!;
 
-		// 1 · isolation
 		const iso: Json = {};
 		for (const q of ["", "?isolation=off"]) {
 			const page = await context.newPage();
@@ -328,7 +289,6 @@ async function main(): Promise<void> {
 		}
 		summary.isolation = iso;
 
-		// 2 · Cast Web Sender SDK, isolated and not
 		const sdk: Json = {};
 		for (const q of ["", "?isolation=off"]) {
 			const page = await context.newPage();
@@ -345,7 +305,6 @@ async function main(): Promise<void> {
 		}
 		summary.senderSdk = sdk;
 
-		// 2b · the CAF receiver SDK in the (isolated) receiver page, off a Cast device
 		{
 			const page = await context.newPage();
 			const requests = watchRequests(page);
@@ -363,7 +322,6 @@ async function main(): Promise<void> {
 			await page.close();
 		}
 
-		// 3 · Remote Playback, default flags, then Media Router features forced on
 		summary.remotePlayback = await remotePlayback(context, base, mediaDir);
 		forced = await launch(join(work, "profile-forced"), [FORCED_FLAGS]);
 		const forcedRp = await remotePlayback(forced.browser.contexts()[0]!, base, mediaDir);
@@ -371,10 +329,8 @@ async function main(): Promise<void> {
 		await shut(forced);
 		forced = null;
 
-		// 4 · MSE
 		summary.mse = await mseProbe(context, base);
 
-		// 5 · B in loopback
 		summary.loopback = await loopback(context, base, mediaDir);
 	} finally {
 		await shut(forced);

@@ -1,11 +1,7 @@
-// Minimal bencode (BEP 3) for the fake peer: encode info dicts and
-// extension messages, decode what test clients send.
-
 export type BValue = number | string | Uint8Array | BValue[] | { [key: string]: BValue };
 
 const text = new TextEncoder();
 
-/** Encode with dictionary keys sorted, as the spec requires. */
 export function bencode(value: BValue): Uint8Array {
 	const parts: Uint8Array[] = [];
 	const walk = (v: BValue): void => {
@@ -34,11 +30,6 @@ export function bencode(value: BValue): Uint8Array {
 
 export type BDecoded = number | Uint8Array | BDecoded[] | Map<string, BDecoded>;
 
-/**
- * Decode one value from the start of `data`; `end` is where it stopped
- * (extension messages carry raw bytes after the dict). Undefined when
- * malformed.
- */
 export function bdecode(data: Uint8Array): { value: BDecoded; end: number } | undefined {
 	let at = 0;
 	const dec = new TextDecoder();

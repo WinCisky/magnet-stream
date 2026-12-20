@@ -1,6 +1,3 @@
-// Piece layers from several peers: bad answers and rejects move on to the
-// next peer.
-
 import { afterEach, describe, expect, it } from "vitest";
 import { makeTorrent, startFakePeer, type FakePeer, type PeerBehaviour } from "@magnet-stream/fake-peer";
 import { HashFetcher, PeerConnection, V2Verifier, geometryOf, parseInfoDict } from "../src/index.ts";

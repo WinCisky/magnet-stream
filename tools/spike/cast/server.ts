@@ -1,25 +1,3 @@
-// Throw-away Cast spike server (U4-01, docs/decisions/cast.md). Not shipped.
-//
-//   node tools/spike/cast/server.ts [--port 8790] [--lan]
-//        [--media <dir>] [--make-media] [--cert cert.pem --key key.pem]
-//
-// - `public/` (the spike pages) with the site's own isolation headers: the
-//   `/*` block of apps/web/public/_headers (COOP same-origin, COEP
-//   require-corp, CORP same-origin…), exactly what Cloudflare Pages sends.
-//   A page asked with `?isolation=off` gets none of them (the comparison).
-// - `/media/<file>` from `--media` (default: a folder in the OS temp dir;
-//   `--make-media` fills it with the codec matrix, media.ts): Range, CORS
-//   and CORP cross-origin, i.e. a URL a Cast device could fetch by itself.
-//   Only .mp4/.m4v/.webm/.mkv files; `/media/index.json` lists them.
-// - Listens on 127.0.0.1 only, unless `--lan`: then on every interface, so
-//   a Chromecast or a phone on the LAN can load the pages (the receiver
-//   registered as http://<LAN IP>:<port>/receiver.html; the Cast console
-//   allows HTTP for unpublished apps, not localhost). `--cert/--key` serve
-//   HTTPS (a phone as sender needs a secure context).
-//
-// The access log has the method, the status and, outside /media/, the
-// path: no client address, no media file name.
-
 import { createReadStream, existsSync, readFileSync, statSync, type ReadStream } from "node:fs";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
@@ -35,14 +13,12 @@ export const PUBLIC_DIR = join(HERE, "public");
 export const SITE_HEADERS_FILE = resolve(HERE, "../../../apps/web/public/_headers");
 export const DEFAULT_MEDIA_DIR = join(tmpdir(), "magnet-stream-cast-media");
 
-/** What `public/` may serve: nothing else, whatever lies there. */
 const TYPES: Record<string, string> = {
 	".html": "text/html; charset=utf-8",
 	".js": "text/javascript; charset=utf-8",
 	".css": "text/css; charset=utf-8",
 };
 
-/** Cloudflare Pages `_headers`: path pattern → headers (only what the site's file uses). */
 export function parseHeadersFile(text: string): Map<string, Record<string, string>> {
 	const rules = new Map<string, Record<string, string>>();
 	let current: Record<string, string> | null = null;
@@ -61,7 +37,6 @@ export function parseHeadersFile(text: string): Map<string, Record<string, strin
 	return rules;
 }
 
-/** The headers the site sends on every path (`/*`). */
 export function siteHeaders(file = SITE_HEADERS_FILE): Record<string, string> {
 	const all = parseHeadersFile(readFileSync(file, "utf8")).get("/*");
 	if (!all) throw new Error(`${file} has no /* block`);
@@ -146,7 +121,6 @@ function handle(req: IncomingMessage, res: ServerResponse, isolation: Record<str
 	else pipeFile(createReadStream(file), res);
 }
 
-/** A media file with one byte range, readable from any origin (as a Cast device would fetch it). */
 function serveMedia(req: IncomingMessage, res: ServerResponse, mediaDir: string, name: string): void {
 	const cors = {
 		"access-control-allow-origin": "*",
@@ -194,7 +168,6 @@ function serveMedia(req: IncomingMessage, res: ServerResponse, mediaDir: string,
 	else pipeFile(createReadStream(file, { start, end }), res);
 }
 
-/** A read error (file gone, I/O) ends the response instead of throwing out of the server. */
 function pipeFile(stream: ReadStream, res: ServerResponse): void {
 	stream.on("error", () => res.destroy());
 	stream.pipe(res);

@@ -12,7 +12,6 @@ async function collect(stream: ReadableStream<Uint8Array>): Promise<number[]> {
 }
 
 describe("fileBytes", () => {
-	// A torrent of bytes 0..29 in pieces of 8 (the last one short).
 	const torrent = Array.from({ length: 30 }, (_, i) => i);
 	const load = async (piece: number) => new Uint8Array(torrent.slice(piece * 8, piece * 8 + 8));
 

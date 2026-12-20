@@ -1,28 +1,3 @@
-// Swarms with few seeders in the browser (M4-06, docs/architecture.md
-// §Chunk recovery › Swarms with few seeders):
-//
-// 1. A single seed that unchokes only after ~30 s: the page stays connected
-//    and interested, waits it out (one connection, never dropped nor
-//    redialled) and recovers the whole file.
-// 2. A swarm whose only seed sits behind NAT (it only dials out, finding
-//    peers through the magnet's tracker): with nobody delivering, the page
-//    opens the VPS tunnel and asks it to join the swarm; the VPS gateway
-//    announces itself to the tracker, the seed connects in, and the file
-//    comes through the VPS. The seed is slower than the video (a real MP4):
-//    the speed tag (design §5.4, U3-03) goes red, reflects the escalation
-//    (its detail names the relay and the peer it brought), and reads
-//    "Complete" once the file is.
-//
-//   chromium (system or CHROMIUM_PATH) + fake peers + fake tracker + /peers stub
-//   + wrangler dev (primary) + the VPS gateway (escalation, inbound peers)
-//   + the site's production build with short escalation thresholds
-//
-// 3. The diagnostics (menu and exported report) give the bytes of each
-//    path: the late seed's session through Cloudflare, the NAT seed's
-//    through the VPS (M4-08).
-//
-//   npm run e2e:few -w tools/e2e
-
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -33,9 +8,7 @@ import { spreadSamples } from "./mp4-spread.ts";
 import { ROOT, buildSite, findChromium, serveSite, waitFor, type SiteGateway } from "./site.ts";
 
 const FIXTURE = new URL("../fixtures/clip-vp9.mp4", import.meta.url);
-/** A short threshold for the test (the default is 90 s). */
 const ESCALATE_AFTER_S = 6;
-/** The late seed unchokes after this long (an optimistic rotation is ~30 s). */
 const UNCHOKE_DELAY_MS = 30_000;
 
 const chromiumPath = findChromium();
@@ -53,13 +26,10 @@ const peers: FakePeer[] = [];
 let failed = false;
 
 async function main(): Promise<void> {
-	// 1. One seed, late to unchoke (random bytes: no bitrate, nothing to play).
 	const late = makeTorrent({ seed: 640, name: "late.mkv", size: 4 * 1024 * 1024, pieceLength: 256 * 1024 });
 	const lateSeed = await startFakePeer({ torrent: late, unchokeDelayMs: UNCHOKE_DELAY_MS });
 	peers.push(lateSeed);
 
-	// 2. A real 40 s MP4 (samples spread apart: ~16 MiB, ~420 kB/s), seeded
-	// only from behind "NAT", at ~270 kB/s: slower than the video.
 	tracker = await startFakeTracker();
 	const content = spreadSamples(new Uint8Array(readFileSync(FIXTURE)), 16 * 1024);
 	const clip = makeTorrent({ content, name: "clip.mp4", pieceLength: 256 * 1024 });
@@ -70,7 +40,6 @@ async function main(): Promise<void> {
 
 	const stub = await startPeersStub(({ ih }): StubLine[] => {
 		if (ih === late.infoHashHex) return [{ info: late.info }, { peer: lateSeed.addr, score: 0.8, alive: true, seed: true, md: true }];
-		// Nothing the VPS can reach: only the info dict (it could have come from session memory).
 		if (ih === clip.infoHashHex) return [{ info: clip.info }];
 		return [];
 	});
@@ -85,7 +54,6 @@ async function main(): Promise<void> {
 				ALLOW_PRIVATE_PEERS: "1",
 				ALLOWED_ORIGINS: origin,
 				TUNNEL_INBOUND_ADDR: `127.0.0.1:${inboundPort}`,
-				// Hermetic: no public DHT, no public trackers.
 				TUNNEL_ANNOUNCE_DHT: "0",
 				DEFAULT_TRACKERS: "",
 			},
@@ -108,25 +76,20 @@ async function main(): Promise<void> {
 		const toVps = () => sockets.filter((u) => new URL(u).host === vpsHost);
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
 
-		// 1. The late seed is waited for.
 		let started = Date.now();
 		await paste(page, magnetOf(late));
 		await complete(page, 120_000);
 		const lateMs = Date.now() - started;
 		check(lateMs >= UNCHOKE_DELAY_MS - 1_000, `the late seed's file completed in ${lateMs} ms, before it unchoked`);
-		// One connection for the whole session (it closes with the session, once complete).
 		check(lateSeed.stats.connections === 1, `the late seed was dropped and redialled (${lateSeed.stats.connections} connections)`);
 		check(lateSeed.stats.served > 0, "the late seed served nothing");
 		console.log(`late seed: waited ${(lateMs / 1000).toFixed(1)} s, 1 connection, ${lateSeed.stats.served} blocks`);
 		await home(page);
 
-		// 2. Only a NAT seed: escalation to the VPS, the speed tag red, then complete.
 		const socketsBefore = toVps().length;
 		started = Date.now();
 		await paste(page, magnetOf(clip, tracker.url));
-		// Every change of the tag, from the page (a state the poll could miss, as a short "joining").
 		await page.evaluate(watchTag);
-		// The big play button: the player reads the container and reports the bitrate.
 		const play = page.locator('button.size-16[aria-label="Play"]');
 		await play.waitFor({ timeout: 60_000 });
 		const tag = page.getByTestId("speed-tag");
@@ -141,8 +104,6 @@ async function main(): Promise<void> {
 		check(toVps().length > socketsBefore, "no WebSocket to the VPS gateway");
 		check(toVps().every((u) => new URL(u).pathname === "/v1/tunnel"), `VPS WebSockets: ${toVps().join(" ")}`);
 		await play.click();
-		// Slower than the video: red (ratio under 0.8), judged only on what the tag showed from
-		// RED_AFTER_MS after its first rate on (the start of a recovery proves nothing about the seed).
 		const red = (t: TagSample) => t.state === "rate" && t.level <= 0.2 && t.ratio < 0.8;
 		try {
 			await waitUntil(async () => lateRates(await tagLog(page)).some(red), 90_000);
@@ -150,7 +111,6 @@ async function main(): Promise<void> {
 			console.log(`tag: ${await tagAt()}\nPAGE:\n`, (await page.locator("body").innerText()).slice(0, 2000));
 			throw e;
 		}
-		// The detail (hover on desktop): the rate, the rate needed and the relay with the peer it brought.
 		await tag.getByRole("button").hover();
 		const detail = page.getByTestId("speed-tag-detail");
 		await detail.waitFor({ timeout: 5_000 });
@@ -167,7 +127,6 @@ async function main(): Promise<void> {
 		const lateTags = lateRates(log);
 		const escalations = log.map((t) => t.escalation).filter((e, i, all) => e !== all[i - 1]);
 		check(escalations.includes("joined"), `the tag's escalation: ${escalations.join(" → ")}`);
-		// "joining" may last less than a snapshot (200 ms): reported, not required.
 		const sawJoining = escalations.indexOf("joining") >= 0 && escalations.indexOf("joining") < escalations.indexOf("joined");
 		check(log.at(-1)?.state === "complete" && log.at(-1)?.level === 1, `the tag at the end: ${JSON.stringify(log.at(-1))}`);
 		const clipMs = Date.now() - started;
@@ -175,7 +134,6 @@ async function main(): Promise<void> {
 		check(!/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/.test(body), "the page shows a peer address");
 		check(!body.includes(clip.infoHashHex), "the page shows the info-hash");
 
-		// The VPS joined the swarm for this torrent only, through the magnet's tracker, and the seed came in.
 		const fromVps = tracker.announces.filter((a) => a.port === inboundPort);
 		check(fromVps.some((a) => a.event === "started" && a.infoHash === clip.infoHashHex), "the VPS gateway never announced the torrent to the tracker");
 		check(fromVps.every((a) => a.infoHash === clip.infoHashHex), "the VPS gateway announced another torrent");
@@ -185,8 +143,6 @@ async function main(): Promise<void> {
 				`tag red under the bitrate (${Math.round(bitrate)} B/s; from ${RED_AFTER_MS / 1000} s after its first rate: ${lateTags.length} states, ratio ${Math.min(...lateTags.map((t) => t.ratio)).toFixed(2)}–${Math.max(...lateTags.map((t) => t.ratio)).toFixed(2)}), ` +
 				`complete in ${(clipMs / 1000).toFixed(1)} s, ${natSeed.stats.served} blocks through the VPS`,
 		);
-		// The diagnostics say which path carried the bytes (M4-08): the late seed's
-		// session through Cloudflare, the NAT seed's through the VPS.
 		await home(page);
 		await page.waitForTimeout(5_500);
 		await page.getByRole("button", { name: "Diagnostics" }).click();
@@ -195,7 +151,6 @@ async function main(): Promise<void> {
 		const shownVps = Number(await shownPaths.locator('[data-metric="path-vps-mb"]').getAttribute("data-bytes"));
 		const shownCf = Number(await shownPaths.locator('[data-metric="path-cloudflare-mb"]').getAttribute("data-bytes"));
 		check(shownVps >= clip.totalLength && shownCf === 0, `the menu's data path (last session): ${shownCf} B through Cloudflare, ${shownVps} B through the VPS`);
-		// The VPS relay of the last escalated session (M4-10): joined, no failed attempt.
 		const relay = page.getByTestId("escalation-metrics");
 		await relay.waitFor({ timeout: 10_000 });
 		const failedShown = await Promise.all(["vps-not-opened", "vps-closed", "vps-refused"].map((m) => relay.locator(`[data-metric="${m}"]`).getAttribute("data-count")));
@@ -211,7 +166,6 @@ async function main(): Promise<void> {
 		const pathsOf = (i: number) => records.at(i)?.tunnel.paths;
 		check((pathsOf(-2)?.cloudflare.downloaded ?? 0) >= late.totalLength && pathsOf(-2)?.vps.downloaded === 0, `late seed's session paths: ${JSON.stringify(pathsOf(-2))}`);
 		check((pathsOf(-1)?.vps.downloaded ?? 0) >= clip.totalLength && pathsOf(-1)?.cloudflare.downloaded === 0, `NAT seed's session paths: ${JSON.stringify(pathsOf(-1))}`);
-		// Failed VPS attempts (M4-10): recorded per session, none here.
 		check(JSON.stringify(records.at(-1)?.tunnel.escalation?.attempts) === JSON.stringify({ notOpened: {}, closed: {}, refused: {} }), `NAT seed's session VPS attempts: ${JSON.stringify(records.at(-1)?.tunnel.escalation)}`);
 		const failedAttempts = report.health.tunnel.details.escalation?.failedAttempts;
 		check(failedAttempts?.notOpened === 0 && failedAttempts.closed === 0 && failedAttempts.refused === 0 && report.health.tunnel.details.escalation?.hint === undefined, `the report's failed VPS attempts: ${JSON.stringify(report.health.tunnel.details.escalation)}`);
@@ -226,10 +180,8 @@ async function main(): Promise<void> {
 	}
 }
 
-/** A state of the tag and when it began (page clock, ms). */
 type TagSample = { state: string; level: number; ratio: number; escalation: string; at: number };
 
-/** In the page: records each new state of the speed tag (state, level, ratio, escalation) in `__tagLog`. */
 function watchTag(): void {
 	type El = { getAttribute(n: string): string | null };
 	const w = globalThis as unknown as {
@@ -249,17 +201,14 @@ function watchTag(): void {
 	record();
 }
 
-/** The tag is judged red only from this long after its first rate on. */
 const RED_AFTER_MS = 15_000;
 
-/** The rate states in force from RED_AFTER_MS after the first one: the one current then, and every later one. */
 function lateRates(log: TagSample[]): TagSample[] {
 	const rates = log.filter((t) => t.state === "rate");
 	if (rates.length === 0) return [];
 	const from = rates[0].at + RED_AFTER_MS;
 	const lastBefore = rates.filter((t) => t.at <= from).at(-1);
 	const later = rates.filter((t) => t.at > from);
-	// Nothing changed since: the state before is still in force (once the clock has passed the mark).
 	return Date.now() >= from && lastBefore ? [lastBefore, ...later] : later;
 }
 

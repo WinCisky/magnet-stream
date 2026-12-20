@@ -1,7 +1,3 @@
-//! Per-info-hash result cache of the streamed `/peers` (finished lookups,
-//! replayed within their TTL). Entries are weighed in bytes (decision
-//! OQ-22), so a burst of large swarms cannot grow memory past the budget.
-
 use crate::lookup::LookupResult;
 use moka::future::Cache;
 use moka::Expiry;
@@ -12,14 +8,12 @@ pub struct PeerCache {
     inner: Cache<[u8; 20], Arc<LookupResult>>,
 }
 
-/// Estimated bytes of a cached result: a fixed part plus each address.
 pub fn weight(result: &LookupResult) -> u32 {
     let peers = u32::try_from(result.peers.len()).unwrap_or(u32::MAX);
     256u32.saturating_add(peers.saturating_mul(std::mem::size_of::<std::net::SocketAddr>() as u32))
 }
 
 impl PeerCache {
-    /// A cache holding at most about `max_bytes` of results.
     pub fn new(max_bytes: u64) -> Self {
         let inner = Cache::builder()
             .weigher(|_: &[u8; 20], v: &Arc<LookupResult>| weight(v))
@@ -29,7 +23,6 @@ impl PeerCache {
         Self { inner }
     }
 
-    /// The cached result for `key`, if any (no lookup is started).
     pub async fn get(&self, key: &[u8; 20]) -> Option<Arc<LookupResult>> {
         self.inner.get(key).await
     }
@@ -39,8 +32,6 @@ impl PeerCache {
     }
 }
 
-/// Each [`LookupResult`] already carries the TTL it should be cached for
-/// (shorter for an empty/failed result) — this expiry just reads it back.
 struct PerEntryTtl;
 
 impl Expiry<[u8; 20], Arc<LookupResult>> for PerEntryTtl {
@@ -83,7 +74,6 @@ mod tests {
             .await;
 
         tokio::time::sleep(Duration::from_millis(150)).await;
-        // moka's expiration is lazy; poke it so the entry is actually reaped/inspected.
         cache.inner.run_pending_tasks().await;
 
         assert!(

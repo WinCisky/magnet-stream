@@ -1,5 +1,4 @@
 <script lang="ts" module>
-	/** Opaque per opened file, for the Cast machine (never the info-hash or the file name). */
 	let castKeys = 0;
 </script>
 
@@ -61,34 +60,19 @@
 		onCast,
 	}: {
 		source: ByteSource;
-		/**
-		 * Where the file is served with range requests: an MP4 or WebM whose
-		 * codecs the browser decodes (read from the file's index first) plays
-		 * in its own player, falling back to libmedia (over `source`) if it
-		 * can't decode it after all. Null: libmedia.
-		 */
 		url?: string | null;
-		/** File name: its extension picks the demuxer. */
 		name: string;
-		/** Parts of the file already in, as [start, end] fractions of its bytes. */
 		available?: readonly (readonly [number, number])[];
-		/** Subtitle files besides the video's own, fetched when picked. */
 		subtitles?: SubtitleSource[];
-		/** Where the first play starts (a remembered position), 0: the start. */
 		startMs?: number;
-		/** The download control (design §6): always shown, disabled until the file is complete. Null: none. */
 		download?: PlayerDownload | null;
 		onEvent?: (event: PlayerEvent) => void;
-		/** Playback position, while playing, paused or ended. */
 		onTime?: (ms: number, durationMs: number) => void;
-		/** The playback rate (1 to 3): once mounted (the one kept for the session), then on every change. */
 		onRate?: (rate: number) => void;
-		/** Cast counters for the diagnostics (no names, no hashes). */
 		onCast?: (event: CastDiagEvent) => void;
 	} = $props();
 
 	const SKIP_MS = 10_000;
-	/** The audio menu's note while casting: its id ties it to the menu for screen readers. */
 	const uid = $props.id();
 	const audioNoteId = `${uid}-cast-audio-note`;
 	const HIDE_CONTROLS_MS = 2_500;
@@ -100,103 +84,61 @@
 	let pressed = $state(false);
 	let fullscreen = $state(false);
 	let active = $state(true);
-	/** Which of the player's menus is open: while one is, the bar stays up. */
 	let settingsOpen = $state(false);
 	let castOpen = $state(false);
 	let audioOpen = $state(false);
 	let subtitlesOpen = $state(false);
-	/** The pointer rests on the control bar: keep it up. */
 	let overControls = $state(false);
-	/** Seek bar position while dragging (fraction), else null. */
 	let dragging: number | null = $state(null);
 	let hover: number | null = $state(null);
 	let bar: HTMLDivElement | undefined = $state();
 	let hideTimer: ReturnType<typeof setTimeout> | undefined;
-	/** Which player plays (null: still reading the codecs), for diagnostics and tests. */
 	let chosen: "native" | "libmedia" | null = $state(null);
-	/** Holds let go so far ("start:10.2", "resume:5.0", "start:end"), for diagnostics and tests. */
 	let holds: string[] = $state([]);
 	let lastPointer = "mouse";
-	/** Playback speed (UX-04) asked for: kept for the browser session, applied to every player made (a fallback too). */
 	let wantedRate = 1;
-	/** The rate in force, as the player reports it (shown, stepped from, and told to the page). */
 	let rate = $state(1);
-	/**
-	 * Settings menu: the speed sub-menu (desktop), or on mobile a panel in
-	 * place of the list (speed; subtitles and audio, whose own controls are
-	 * left out of the bar there: design §6, §6.1).
-	 */
 	let speedOpen = $state(false);
 	type SettingsPanel = "speed" | "subtitles" | "audio";
 	let settingsPanel: SettingsPanel | null = $state(null);
 	let settingsContent: HTMLElement | null = $state(null);
 	let speedContent: HTMLElement | null = $state(null);
-	/**
-	 * Below `sm` (640 px): the mobile control set (design §6: no back /
-	 * forward, no mute and volume, subtitles and audio in the ⚙ menu), whose
-	 * panels replace the menu's list (§6.1).
-	 */
 	const narrow = new MediaQuery("(max-width: 639.98px)");
-	/** The ⚙ menu stays inside the frame, except below `sm` out of full screen (the frame is too short for its rows there). */
 	const settingsInFrame = $derived(!narrow.current || fullscreen);
-	/** The volume slider (the Slider primitive): its thumb is named and turned off here. */
 	let volumeSlider: HTMLElement | null = $state(null);
 
-	/**
-	 * Casting (U4-05, docs/player.md › Casting › The UI): the machine's host
-	 * for this file, made on mount. Its adapter comes once the player is
-	 * ready (every file is tried); the Cast SDK only loads when a device may
-	 * exist (cast/sdk.ts).
-	 */
 	let cast: CastController | null = null;
 	let castState: CastState = $state.raw(initialState());
 	const castUi = $derived(castView(castState));
-	/** The receiver has playback: the controls drive it, the page's player waits paused. */
 	const remote = $derived(castUi.remote);
 
 	const duration = $derived(remote && castState.ctx.duration ? castState.ctx.duration : (s?.durationMs ?? 0));
-	/** Where playback is: the receiver's last known position while casting. */
 	const position = $derived(remote ? castState.ctx.position : (s?.currentMs ?? 0));
 	const shown = $derived(dragging ?? (duration > 0 ? Math.min(position / duration, 1) : 0));
 	const playing = $derived(remote ? castState.ctx.playing : s?.status === "playing");
-	/** The rate shown and stepped from: the receiver's while casting. */
 	const shownRate = $derived(remote ? castState.ctx.rate : rate);
 	const busy = $derived(
 		!remote && ((pressed && !s) || (s?.status === "loading" && pressed) || (playing && s?.waiting) || (pressed && s?.status === "ready")),
 	);
-	/** The browser refused sound (or, in the cast e2e's build, the page says so): "Turn on sound" in the frame's top slot. */
 	const testSound = castTestHook()?.soundPill;
 	const askSound = $derived(((s?.needsGesture ?? false) || (testSound?.() ?? false)) && playing && !remote);
-	/** Casting: the TV's own volume rules; mute and the slider stay (no layout shift) but are off (design §6.3). */
 	let volumeTip: "mute" | "slider" | null = $state(null);
 	$effect(() => {
-		// Controls gone, or the cast over: the tooltip mustn't stay over the picture.
 		if (!remote || !showControls) volumeTip = null;
 	});
-	// Below `sm` the desktop-only menus and the volume controls unmount without a close event: nothing stays open for when they come back.
 	$effect(() => {
 		if (!narrow.current) return;
 		audioOpen = false;
 		subtitlesOpen = false;
 		volumeTip = null;
 	});
-	/**
-	 * A menu is open. The audio and subtitles menus are desktop only: crossing
-	 * below `sm` unmounts them without a close event, so they don't count then
-	 * (and are reset, below).
-	 */
 	const menuOpen = $derived(settingsOpen || castOpen || (!narrow.current && (audioOpen || subtitlesOpen)));
 	const showControls = $derived(remote || !playing || active || overControls || menuOpen || dragging !== null);
-	/** The control bar's height (gradient included), to lift subtitles above it while it shows. */
 	let barHeight = $state(0);
-	/** How far subtitles move up while the bar shows: past the seek bar, not the see-through top of the gradient (`pt-8`), plus 8 px. */
 	const cueLift = $derived(showControls && barHeight > 0 ? Math.max(0, barHeight - 24) : 0);
-	/** Before the first play, while the header is read: said in the frame's top slot (design §6.3). */
 	const readingHeader = $derived(!remote && !pressed && (!s || s.status === "loading"));
-	/** The page's volume as the slider shows it. */
 	const volume = $derived(s?.muted ? 0 : (s?.volume ?? 1));
 
-	// The slider primitive names neither its thumb nor its state: the thumb is what assistive tech reads.
 	$effect(() => {
 		const thumb = volumeSlider?.querySelector('[role="slider"]');
 		if (!thumb) return;
@@ -206,7 +148,6 @@
 		else thumb.removeAttribute("aria-disabled");
 	});
 
-	/** The volume slider moved: the page's volume, unless casting (the TV's: the slider stays where it was). */
 	function setVolume(v: number) {
 		if (remote) {
 			volumeTip = "slider";
@@ -224,7 +165,6 @@
 		followRate(wantedRate);
 		const castKey = `file-${++castKeys}`;
 		const hook = castTestHook();
-		// Without a valid App ID there is no receiver to cast to: no adapter.
 		const castEnabled = hook !== null || normalizeAppId(import.meta.env.PUBLIC_CAST_APP_ID) !== null;
 		const controller = createCastController({
 			host: { pauseLocal, resumeLocal },
@@ -235,7 +175,6 @@
 		cast = controller;
 		const unwatch = controller.subscribe((next) => {
 			castState = next;
-			// The position kept for next time follows the receiver while it plays.
 			if (castView(next).remote && next.ctx.duration) onTime?.(next.ctx.position, next.ctx.duration);
 		});
 		controller.setFile({ key: castKey, format: null, source });
@@ -245,7 +184,6 @@
 				player = makePlayer(container, native ? url : null, codecs);
 				if (startMs > 0) player.resumeAt(startMs);
 				if (pressed) void player.play();
-				// Every file is tried (cast/format.ts): the TV says if it can't play it.
 				if (castEnabled) {
 					const verdict = canCast({ ext: extensionOf(name) });
 					if (verdict.cast) controller.setFile({ key: castKey, format: verdict.format, source });
@@ -260,7 +198,6 @@
 			clearTimeout(hideTimer);
 			document.removeEventListener("fullscreenchange", onFullscreen);
 			unwatch();
-			// Any session ends with the page's player: the receiver reads this file through it.
 			controller.dispose();
 			cast = null;
 			void player?.destroy();
@@ -268,29 +205,18 @@
 		};
 	});
 
-	/** The receiver takes over (the machine's `pauseLocal`): the page's player pauses; the recovery goes on. */
 	function pauseLocal(): void {
-		// A first play still waiting for its buffer is taken back too.
 		if (pressed && (s?.status === "ready" || s?.status === "loading")) pause();
 		else void player?.pause();
 	}
 
-	/**
-	 * The page's player has playback again (the machine's `resumeLocal`): at
-	 * the receiver's last known position, playing or paused as there. After
-	 * another file was opened (`previous`) the position is that file's: none
-	 * of it applies here.
-	 */
 	function resumeLocal(command: { at: number; play: boolean; file: "current" | "previous" }): void {
 		if (!player || command.file !== "current") return;
 		const status = s?.status;
 		const at = Math.max(0, command.at);
-		// Before the first play (or the header): where it will start.
 		if (!status || status === "loading" || (!pressed && status === "ready")) player.resumeAt(at);
-		// The seek and the play run in that order in the player (libmedia takes no play while it seeks).
 		if (status && status !== "loading") {
 			const seeking = player.seek(at);
-			// A seek from the end replays from there: paused here, it stays paused.
 			if (status === "ended" && !command.play) {
 				const from = player;
 				void seeking.then(() => (player === from ? from.pause() : undefined));
@@ -299,33 +225,23 @@
 		if (command.play) play();
 	}
 
-	/** The Cast button, idle: inside the click (the device picker needs it), from where the page's player stands. */
 	function startCast(): void {
 		const status = s?.status;
 		const started = pressed || status === "playing" || status === "paused";
-		// Before the first play the player's clock shows where it will start (the remembered position, or where a cast left it).
 		const at = status === "ended" ? 0 : started || startMs <= 0 || (s?.currentMs ?? 0) > 0 ? (s?.currentMs ?? 0) : startMs;
 		const wants = status === "playing" || (pressed && (status === "ready" || status === "loading"));
 		cast?.send({ type: "cast", at: Math.max(0, at), playing: wants, rate, audio: audioOf(s?.audioId) });
 	}
 
-	/** The player's audio track, as the receiver is told it (null: the file's default, or no track menu). */
 	function audioOf(id: number | undefined) {
 		return audioChoiceOf(s?.audioTracks.find((t) => t.id === id));
 	}
 
-	/** Another audio track: here, and on the receiver while it has playback. */
 	function selectAudio(id: number) {
 		void player?.selectAudio(id);
 		if (remote) cast?.send({ type: "audio", audio: audioOf(id) });
 	}
 
-	/**
-	 * The browser's own player for an MP4 or WebM whose codecs it decodes,
-	 * read from the file's index (its head, or its tail for an MP4 with the
-	 * index last: the recovery fetches both first). Anything else, or a file
-	 * whose index can't be read, plays through libmedia.
-	 */
 	async function choose(signal: AbortSignal): Promise<{ native: boolean; codecs: MediaCodecs | null }> {
 		if (!url || !nativeCandidate(name)) return { native: false, codecs: null };
 		const codecs = await probeCodecs(source, extensionOf(name), signal).catch(() => null);
@@ -342,7 +258,6 @@
 	function onChange(next: PlayerState) {
 		s = next;
 		followRate(next.rate);
-		// While casting the position kept is the receiver's (the subscription above), not the paused player's.
 		if (!remote && (next.status === "playing" || next.status === "paused" || next.status === "ended")) onTime?.(next.currentMs, next.durationMs);
 	}
 
@@ -362,8 +277,6 @@
 			codecs: codecs ? { video: codecs.video[0] ?? null, audio: codecs.audio[0] ?? null } : undefined,
 			onChange,
 			onEvent: report,
-			// The browser can't decode it after all: libmedia plays it from the same bytes,
-			// from where it stood (or where the first play was to start).
 			onUnsupported: (_reason, atMs) => {
 				if (player !== native) return;
 				const at = atMs > 0 ? atMs : native.current.currentMs;
@@ -378,7 +291,6 @@
 		return native;
 	}
 
-	// The remembered position may arrive after the player was made.
 	$effect(() => {
 		const at = startMs;
 		if (at > 0) player?.resumeAt(at);
@@ -389,17 +301,11 @@
 		void player?.play();
 	}
 
-	/** Takes back a first play still waiting for its buffer: playback waits for the viewer. */
 	function pause(): void {
-		// Also takes back a first play still waiting for its buffer.
 		void player?.pause();
 		pressed = false;
 	}
 
-	/**
-	 * A new playback speed: clamped and rounded, kept for the session and
-	 * applied. What the player then reports (onChange) is the rate in force.
-	 */
 	function setRate(next: number) {
 		const r = normalizeRate(next);
 		wantedRate = r;
@@ -409,24 +315,20 @@
 		if (remote) cast?.send({ type: "rate", rate: r });
 	}
 
-	/** The rate in force changed: shown, and told to the page (the recovery's bitrate, the speed tag). */
 	function followRate(next: number) {
 		if (next === rate) return;
 		rate = next;
 		onRate?.(next);
 	}
 
-	/** The ⚙ menu's Subtitles row (mobile): the track shown, or "Off". */
 	function subtitleValue(st: PlayerState): string {
 		return st.subtitleTracks.find((t) => t.key === st.subtitle)?.label ?? "Off";
 	}
 
-	/** The ⚙ menu's Audio row (mobile): the track playing. */
 	function audioValue(st: PlayerState): string {
 		return st.audioTracks.find((t) => t.id === st.audioId)?.label ?? "—";
 	}
 
-	/** Mobile: a row of the settings list opens its panel in place of the list; focus goes into it. */
 	async function openPanel(panel: SettingsPanel) {
 		settingsPanel = panel;
 		await tick();
@@ -438,7 +340,6 @@
 		into?.focus();
 	}
 
-	/** Back from a panel to the settings list: focus goes to the row that opened it (not lost to the page). */
 	async function closePanel() {
 		const from = settingsPanel ?? "speed";
 		settingsPanel = null;
@@ -447,7 +348,6 @@
 		settingsContent?.querySelector<HTMLElement>(`[data-settings-row="${from}"]`)?.focus();
 	}
 
-	/** A tap on the picture shows hidden controls first (touch screens have no hover). */
 	function onPicture() {
 		if (lastPointer === "touch" && !showControls) poke();
 		else toggle();
@@ -460,7 +360,6 @@
 		}
 		if (!player || !s || s.status === "error") return;
 		if (s.status === "playing") void player.pause();
-		// Waiting for the first play's buffer: the viewer takes it back.
 		else if (pressed && (s.status === "ready" || s.status === "loading")) pause();
 		else play();
 	}
@@ -474,7 +373,6 @@
 		const first = s.status === "ready" && !pressed;
 		if (s.status === "ended") pressed = true;
 		void player.seek(Math.max(0, Math.min(ms, duration)));
-		// Before the first play a seek picks where it starts, and starts it.
 		if (first) play();
 	}
 
@@ -515,15 +413,11 @@
 	}
 
 	function onKey(e: KeyboardEvent) {
-		// AltGr (Ctrl+Alt on Windows) types ">" and "<" on some layouts.
 		const altGraph = e.getModifierState?.("AltGraph") ?? false;
-		// While casting the keys drive the receiver, even if the page's (paused) player failed meanwhile.
 		if (!s || (s.status === "error" && !remote) || e.metaKey || ((e.ctrlKey || e.altKey) && !altGraph)) return;
 		const target = e.target as HTMLElement | null;
-		// A slider (the volume) takes its own arrows.
 		if (target?.closest("input, textarea, select, [contenteditable], dialog, [role=menu], [role=slider]:not([tabindex='-1'])")) return;
 		if (document.querySelector("dialog[open]")) return;
-		// Shift+> / Shift+<: 0.25 faster / slower, like YouTube.
 		const stepped = rateForKey(e.key, shownRate);
 		if (stepped !== null) {
 			setRate(stepped);
@@ -531,7 +425,6 @@
 			poke();
 			return;
 		}
-		// The other shortcuts are plain keys.
 		if (e.ctrlKey || e.altKey) return;
 		switch (e.key) {
 			case " ":
@@ -548,7 +441,6 @@
 				toggleFullscreen();
 				break;
 			case "m":
-				// Volume is the TV's while casting: the key does nothing (design §6.3).
 				if (!remote) player?.setMuted(!s.muted);
 				break;
 			case "c":
@@ -565,14 +457,11 @@
 <svelte:window onkeydown={onKey} />
 
 {#snippet volumeNote()}
-	<!-- In the frame (dark whatever the theme) and kept inside it (design §4.1 Tooltip). -->
 	<Tooltip.Content portalProps={{ to: frame }} collisionBoundary={frame} collisionPadding={8} sideOffset={8} role="tooltip" class="dark">{VOLUME_NOTE}</Tooltip.Content>
 {/snippet}
 
-<!-- The audio and subtitle lists: in their own menus on desktop, in the ⚙ menu's panels on mobile (design §6.1). -->
 {#snippet audioList(st: PlayerState)}
 	{#if castUi.audioNote}
-		<!-- Casting to a TV that plays only the file's default track (its hello): said, not pretended. -->
 		<p id={audioNoteId} class="text-muted-foreground px-2 pb-1.5 text-xs" data-testid="cast-audio-note">{castUi.audioNote}</p>
 	{/if}
 	<DropdownMenu.RadioGroup
@@ -651,10 +540,8 @@
 		if (e.pointerType === "mouse") active = false;
 	}}
 >
-	<!-- libmedia draws here (a canvas, or a <video> for formats the browser plays itself). -->
 	<div bind:this={stage} class="absolute inset-0 [&>canvas]:!h-full [&>canvas]:!w-full [&>video]:h-full [&>video]:w-full"></div>
 
-	<!-- Clicking the picture plays or pauses. -->
 	<button
 		type="button"
 		class="absolute inset-0 h-full w-full {showControls ? 'cursor-default' : 'cursor-none'}"
@@ -664,9 +551,7 @@
 		disabled={!remote && (!s || s.status === "error")}
 	></button>
 
-	<!-- Casting: the dark frame while the receiver plays, and the one status line (design §6.3). -->
 	<CastOverlay view={castUi}>
-		<!-- Under the cast line, in the same slot: they never overlap (a failed cast whose local restart was refused sound shows both). -->
 		{#if readingHeader}
 			<FramePill icon="spinner">Reading the video's header…</FramePill>
 		{/if}
@@ -679,17 +564,13 @@
 	</CastOverlay>
 
 	{#if remote}
-		<!-- The receiver has playback: nothing of the page's player shows over the frame. -->
 	{:else if s?.status === "error"}
 		<div class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 p-6 text-center">
-			<!-- Below `sm` the icon is left out, as on the cast still: the frame is about 190 px tall there. -->
 			<CircleAlertIcon class="size-8 shrink-0 text-destructive max-sm:hidden" />
 			<p class="font-medium">This video can't be played here</p>
-			<!-- Why, in words (design §6): the player's raw error is in the Diagnostics report only. -->
 			<p class="max-w-md text-sm text-white/80" data-testid="cant-play-reason">{cantPlayReason(s.error)}</p>
 			<p class="text-xs text-white/60">Recovery carries on.</p>
 			{#if download}
-				<!-- The same control as in the bar: the file can still be saved once it is complete. -->
 				<div class="text-white">
 					<DownloadButton
 						{name}
@@ -705,7 +586,6 @@
 			<FramePill icon="spinner">{s?.waiting ? "Waiting for data…" : "Loading…"}</FramePill>
 		</div>
 	{:else if !pressed || s?.status === "ended"}
-		<!-- Above the control bar: on a phone the bar (44 px controls, the seek bar's touch area) reaches under it. -->
 		<button
 			type="button"
 			class="absolute top-1/2 left-1/2 z-10 flex size-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-white/90 text-black shadow-lg transition-transform hover:scale-105 disabled:opacity-60"
@@ -720,7 +600,6 @@
 		</button>
 	{/if}
 
-	<!-- While casting the controls stay: they drive the receiver even if the page's (paused) player failed. -->
 	{#if s && (s.status !== "error" || remote)}
 		<div
 			bind:clientHeight={barHeight}
@@ -730,7 +609,6 @@
 			onpointerenter={(e) => (overControls = e.pointerType === "mouse")}
 			onpointerleave={() => (overControls = false)}
 		>
-			<!-- Seek bar: what's in (approximate: bytes mapped to time), played, and the hover time. -->
 			<div
 				bind:this={bar}
 				class="relative flex h-4 cursor-pointer touch-none items-center pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-top-7 pointer-coarse:before:bottom-0 pointer-coarse:before:content-['']"
@@ -766,10 +644,6 @@
 				{/if}
 			</div>
 
-			<!--
-				The bar (design §6). Below `sm`, the mobile set: play, time, spacer, cast,
-				download, ⚙ (speed, subtitles, audio), full screen; 44 px controls on touch.
-			-->
 			<div class="flex items-center gap-1 pointer-coarse:gap-0">
 				<button type="button" class="control" aria-label={playing ? "Pause" : "Play"} onclick={toggle}>
 					{#if playing}
@@ -779,14 +653,12 @@
 					{/if}
 				</button>
 				{#if !narrow.current}
-					<!-- As ← and → (the receiver's position while casting). -->
 					<button type="button" class="control" aria-label="Back 10 seconds" onclick={() => seekTo(position - SKIP_MS)}>
 						<RotateCcwIcon class="size-5" />
 					</button>
 					<button type="button" class="control" aria-label="Forward 10 seconds" onclick={() => seekTo(position + SKIP_MS)}>
 						<RotateCwIcon class="size-5" />
 					</button>
-					<!-- Casting: both stay (no layout shift) but are off, aria-disabled as the Download control is, with a tooltip (a tap shows it too). -->
 					<Tooltip.Provider>
 						<Tooltip.Root open={volumeTip === "mute"} onOpenChange={(o) => (volumeTip = o ? "mute" : volumeTip === "mute" ? null : volumeTip)} disabled={!remote}>
 							<Tooltip.Trigger>
@@ -817,7 +689,6 @@
 							{@render volumeNote()}
 						</Tooltip.Root>
 						<Tooltip.Root open={volumeTip === "slider"} onOpenChange={(o) => (volumeTip = o ? "slider" : volumeTip === "slider" ? null : volumeTip)} disabled={!remote}>
-							<!-- The thumb inside takes focus: the slider's root is no tab stop of its own. -->
 							<Tooltip.Trigger tabindex={-1}>
 								{#snippet child({ props })}
 									<Slider
@@ -850,7 +721,6 @@
 				</span>
 				<span class="flex-1"></span>
 
-				<!-- Cast (design §6.3): only while a device is around and the file can be cast. -->
 				<CastButton
 					view={castUi}
 					{frame}
@@ -869,7 +739,6 @@
 					/>
 				{/if}
 
-				<!-- Desktop only: below `sm` both are rows of the ⚙ menu. Menus open upward and stay in the frame (also in full screen). -->
 				{#if !narrow.current && s.audioTracks.length > 1}
 					<DropdownMenu.Root bind:open={audioOpen}>
 						<DropdownMenu.Trigger>
@@ -929,10 +798,6 @@
 					</DropdownMenu.Root>
 				{/if}
 
-				<!--
-					Settings (design §6.1): speed, a sub-menu on desktop; on mobile the rows
-					Speed, Subtitles and Audio, each opening its panel in place of the list.
-				-->
 				<DropdownMenu.Root
 					onOpenChange={(open) => {
 						settingsOpen = open;
@@ -949,11 +814,6 @@
 							</button>
 						{/snippet}
 					</DropdownMenu.Trigger>
-					<!--
-						Opens upward and stays in the frame (also in full screen, where nothing else shows).
-						Below `sm`, out of full screen, the frame (about 190 px tall) can't hold its 44 px rows:
-						the menu opens over the page, upward from the button, still `dark`.
-					-->
 					<DropdownMenu.Content
 						bind:ref={settingsContent}
 						side="top"
@@ -998,7 +858,6 @@
 									<span class="flex-1">Speed</span>
 									<span class="text-muted-foreground text-xs tabular-nums">{formatRate(shownRate)}×</span>
 								</DropdownMenu.SubTrigger>
-								<!-- Beside the list, on the left: the settings button sits at the frame's right edge. -->
 								<DropdownMenu.SubContent
 									bind:ref={speedContent}
 									side="left"
@@ -1037,26 +896,16 @@
 </div>
 
 <style>
-	/*
-	 * Subtitles clear the control bar while it shows, and go back down when it
-	 * hides. libmedia's renderer (`.ASS-box`, over the canvas or video) is drawn
-	 * above the bar's gradient and lifted past the seek bar (--cue-lift); the
-	 * native <track> cues live inside the <video>, under the bar, so they are
-	 * lifted past the whole bar, gradient included (--bar-lift). No transition:
-	 * design.md §7 animates colour and opacity only.
-	 */
 	.player-frame :global(.ASS-box) {
 		z-index: 1;
 		transform: translateY(calc(-1 * var(--cue-lift, 0px)));
 	}
-	/* Above the bar, the cues would also draw over the cast still: none while it shows. */
 	.player-frame[data-cast-still] :global(.ASS-box) {
 		visibility: hidden;
 	}
 	.player-frame :global(video::-webkit-media-text-track-container) {
 		transform: translateY(calc(-1 * var(--bar-lift, 0px)));
 	}
-	/* :global, so the download button and the cast button (their own components) look like the controls here. */
 	.player-frame :global(.control) {
 		display: inline-flex;
 		align-items: center;
@@ -1076,7 +925,6 @@
 		outline: 2px solid white;
 		outline-offset: -2px;
 	}
-	/* 44 × 44 px on touch (design §6, §7); the mobile control set fits the bar at 375 px. */
 	@media (pointer: coarse) {
 		.player-frame :global(.control) {
 			width: 2.75rem;

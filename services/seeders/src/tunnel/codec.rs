@@ -1,30 +1,13 @@
-//! Frames of the browser ↔ gateway tunnel (docs/tunnel-protocol.md), the
-//! Rust twin of `packages/tunnel-protocol/src/codec.ts`:
-//!
-//! ```text
-//! [type u8][conn u16][length u32][payload: length bytes]   (big-endian)
-//! ```
-//!
-//! One binary WebSocket message carries one or more whole frames. Decoding
-//! is explicit binary parsing with bounded work: every length is checked
-//! against the bytes present and the limits, and malformed input yields a
-//! typed error (the same codes, in the same order of checks, as the
-//! TypeScript decoder; the shared vectors in
-//! `packages/tunnel-protocol/fixtures` are the contract).
-
 use bytes::Bytes;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-/// `Sec-WebSocket-Protocol` both sides must agree on.
 pub const SUBPROTOCOL: &str = "magnet-tunnel.v1";
 pub const HEADER_LEN: usize = 7;
 pub const DEFAULT_MAX_PAYLOAD: usize = 1 << 20;
 pub const DEFAULT_MAX_FRAMES: usize = 1024;
 pub const MAX_PING_PAYLOAD: usize = 8;
-/// Client connections (`open`) use 1..=0x7fff; gateway ones (`accept`) 0x8000..=0xffff.
 pub const CLIENT_CONN_MAX: u16 = 0x7fff;
 pub const GATEWAY_CONN_MIN: u16 = 0x8000;
-/// Tracker URLs an `announce` may carry, and the longest one (printable ASCII).
 pub const MAX_ANNOUNCE_TRACKERS: usize = 16;
 pub const MAX_TRACKER_URL_LEN: usize = 512;
 
@@ -41,7 +24,6 @@ pub mod frame_type {
     pub const WITHDRAW: u8 = 0x0a;
 }
 
-/// State of a session's announce for one info-hash (`announced`).
 pub mod announce_status {
     pub const ACTIVE: u8 = 0;
     pub const STOPPED: u8 = 1;
@@ -60,7 +42,6 @@ pub mod announce_status {
     }
 }
 
-/// Why an `open` did not produce an `opened`.
 pub mod fail_reason {
     pub const REFUSED: u8 = 1;
     pub const TIMEOUT: u8 = 2;
@@ -70,10 +51,7 @@ pub mod fail_reason {
     pub const TOO_MANY_CONNECTIONS: u8 = 6;
     pub const CONN_IN_USE: u8 = 7;
     pub const REMOTE_CLOSED: u8 = 8;
-    /// Anything else (a uTP connection limit of the gateway).
     pub const INTERNAL_ERROR: u8 = 9;
-    /// The `open`'s transport is not available: uTP while the session does
-    /// not announce the info-hash, or an unknown transport.
     pub const UNSUPPORTED_TRANSPORT: u8 = 10;
 
     pub fn name(reason: u8) -> &'static str {
@@ -92,9 +70,6 @@ pub mod fail_reason {
     }
 }
 
-/// Transport of an `open` or an `accept`: TCP is encoded by leaving the
-/// byte out (the frames of protocol v1 before uTP), any other one as a
-/// trailing byte.
 pub mod transport {
     pub const TCP: u8 = 0;
     pub const UTP: u8 = 1;
@@ -108,7 +83,6 @@ pub mod transport {
     }
 }
 
-/// Why a connection ended.
 pub mod close_reason {
     pub const NORMAL: u8 = 0;
     pub const REMOTE_CLOSED: u8 = 1;
@@ -135,7 +109,6 @@ pub mod close_reason {
     }
 }
 
-/// WebSocket close codes of a gateway.
 pub mod close_code {
     pub const NORMAL: u16 = 1000;
     pub const PROTOCOL_ERROR: u16 = 1002;
@@ -145,15 +118,12 @@ pub mod close_code {
     pub const SHUTDOWN: u16 = 4002;
 }
 
-/// The handshake fields and address of `open` and `accept`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerFields {
     pub info_hash: [u8; 20],
     pub reserved: [u8; 8],
     pub peer_id: [u8; 20],
-    /// An IPv4 or IPv6 literal (IPv4-mapped IPv6 stays IPv6) and a port 1..=65535.
     pub addr: SocketAddr,
-    /// [`transport`]: TCP unless the frame carries a transport byte.
     pub transport: u8,
 }
 
@@ -187,12 +157,10 @@ pub enum Frame {
     Ping {
         payload: Bytes,
     },
-    /// Join the swarm of `info_hash` (VPS gateway): announce, accept inbound peers.
     Announce {
         info_hash: [u8; 20],
         reserved: [u8; 8],
         peer_id: [u8; 20],
-        /// 0..=16 URLs of 1..=512 printable ASCII bytes (not checked further here).
         trackers: Vec<String>,
     },
     Announced {
@@ -235,7 +203,6 @@ impl Frame {
         }
     }
 
-    /// Bytes this frame takes in a message.
     pub fn encoded_len(&self) -> usize {
         HEADER_LEN + self.payload_len()
     }
@@ -267,7 +234,6 @@ pub enum FrameErrorCode {
 }
 
 impl FrameErrorCode {
-    /// The code's name in docs/tunnel-protocol.md (and the TS decoder).
     pub fn as_str(self) -> &'static str {
         match self {
             FrameErrorCode::UnknownType => "unknown_type",
@@ -284,7 +250,6 @@ impl FrameErrorCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameError {
     pub code: FrameErrorCode,
-    /// Byte offset of the offending frame within the message.
     pub offset: usize,
 }
 
@@ -303,7 +268,6 @@ impl Default for DecodeLimits {
     }
 }
 
-/// Which `conn` values each frame type may carry.
 pub fn conn_allowed(frame_type: u8, conn: u16) -> bool {
     match frame_type {
         frame_type::PING | frame_type::ANNOUNCE | frame_type::ANNOUNCED | frame_type::WITHDRAW => {
@@ -322,11 +286,6 @@ fn peer_fields_len(peer: &PeerFields) -> usize {
     PEER_FIELDS_LEN + 1 + if peer.addr.is_ipv4() { 4 } else { 16 } + 2 + transport
 }
 
-// ------------------------------------------------------------- encoding
-
-/// Encode frames into one WebSocket message. Panics on a frame the protocol
-/// forbids (a `conn` outside its range, an empty `data`, a ping over 8 bytes,
-/// port 0): those are gateway bugs, never peer input.
 pub fn encode_frames(frames: &[Frame]) -> Vec<u8> {
     assert!(!frames.is_empty(), "no frames to encode");
     let mut out = Vec::with_capacity(frames.iter().map(Frame::encoded_len).sum());
@@ -404,15 +363,10 @@ fn encode_into(frame: &Frame, out: &mut Vec<u8>) {
     }
 }
 
-/// 1..=512 printable ASCII bytes (0x21..=0x7e): no spaces, no controls.
 pub fn is_tracker_url_text(url: &[u8]) -> bool {
     (1..=MAX_TRACKER_URL_LEN).contains(&url.len()) && url.iter().all(|b| (0x21..=0x7e).contains(b))
 }
 
-// ------------------------------------------------------------- decoding
-
-/// Decode one WebSocket message: whole frames only. `data` and `ping`
-/// payloads are slices of `message` (no copy).
 pub fn decode_message(message: &Bytes, limits: DecodeLimits) -> Result<Vec<Frame>, FrameError> {
     if message.is_empty() {
         return Err(FrameError {
@@ -457,7 +411,6 @@ pub fn decode_message(message: &Bytes, limits: DecodeLimits) -> Result<Vec<Frame
     Ok(frames)
 }
 
-/// The frame, or `None` if its payload has the wrong layout.
 fn decode_payload(ty: u8, conn: u16, p: Bytes) -> Option<Frame> {
     match ty {
         frame_type::OPEN => Some(Frame::Open {
@@ -489,7 +442,6 @@ fn decode_payload(ty: u8, conn: u16, p: Bytes) -> Option<Frame> {
     }
 }
 
-/// `info_hash[20] reserved[8] peer_id[20] count u8 (count × [len u16][url])`.
 fn read_announce(p: &[u8]) -> Option<Frame> {
     if p.len() < PEER_FIELDS_LEN + 1 {
         return None;
@@ -536,7 +488,6 @@ fn read_peer_fields(p: &[u8]) -> Option<PeerFields> {
     let base = PEER_FIELDS_LEN + 1 + ip_len + 2;
     let transport = match p.len() {
         n if n == base => transport::TCP,
-        // One encoding per frame: TCP is the byte left out, never an explicit 0.
         n if n == base + 1 && p[base] != transport::TCP => p[base],
         _ => return None,
     };
@@ -561,8 +512,6 @@ fn read_peer_fields(p: &[u8]) -> Option<PeerFields> {
     })
 }
 
-/// `"<reason> in=<n> up=<n> down=<n>"`: the WebSocket close reason with the
-/// session's counters (always within the 123-byte limit).
 pub fn format_session_end(
     reason: &str,
     messages_in: u64,
@@ -575,7 +524,6 @@ pub fn format_session_end(
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
     let reason = if ok { reason } else { "internal_error" };
-    // u64 counters fit 20 digits: 32 + 3·(5 + 20) < 123.
     format!("{reason} in={messages_in} up={bytes_up} down={bytes_down}")
 }
 
@@ -616,7 +564,6 @@ mod tests {
         l
     }
 
-    /// The JSON description of a frame in vectors.json.
     fn describe(frame: &Frame) -> Value {
         let peer = |p: &PeerFields| {
             let ip = match p.addr.ip() {
@@ -755,7 +702,6 @@ mod tests {
         assert_eq!(utp[utp.len() - 1], transport::UTP);
         let back = decode_message(&Bytes::from(utp.clone()), DecodeLimits::default()).unwrap();
         assert_eq!(back, vec![Frame::Open { conn: 1, peer }]);
-        // An unknown transport decodes (the session fails it); an explicit 0 does not.
         let mut odd = utp.clone();
         *odd.last_mut().unwrap() = 9;
         assert!(decode_message(&Bytes::from(odd), DecodeLimits::default()).is_ok());

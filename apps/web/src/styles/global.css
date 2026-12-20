@@ -30,8 +30,6 @@
 	--chart-4: oklch(0.371 0 0);
 	--chart-5: oklch(0.269 0 0);
 	--radius: 0.625rem;
-	/* Status scale of the speed tag only (docs/design.md §3): the hue is
-	   interpolated in oklch between these and set as --status-color. */
 	--status-red: oklch(0.63 0.2 25);
 	--status-yellow: oklch(0.8 0.16 85);
 	--status-green: oklch(0.7 0.17 150);

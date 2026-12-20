@@ -1,8 +1,3 @@
-// The deadline picker through wrangler dev, on fake peers that are fast,
-// slow, partial or stalling: the playback window goes to the fast peers, a
-// late block is asked of another peer and its duplicate dropped, and a seek
-// sends cancels without closing a connection.
-
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeTorrent, startFakePeer, type FakePeer } from "@magnet-stream/fake-peer";
 import { freePort, startWranglerDev, type WranglerDev } from "@magnet-stream/harness";
@@ -53,7 +48,6 @@ describe("deadline picker through the gateway", () => {
 		mgr.addPeers([slow.addr, partial.addr, fastA.addr, fastB.addr]);
 		await mgr.connect();
 		mgr.setInfo(meta);
-		// Warm-up: every peer delivers for a while, so the session knows their rates.
 		const started = Date.now();
 		const warm = mgr.recover({ offset: 0, size: 4 * MiB });
 		await warm.done;
@@ -61,7 +55,6 @@ describe("deadline picker through the gateway", () => {
 		expect(slow.stats.served).toBeGreaterThan(0);
 		const mark = new Map([fastA, fastB, slow, partial].map((p) => [p, p.stats.servedPieces.length]));
 
-		// The file: 12 MiB at 8 MiB; window 2 MiB (32 pieces) after the index piece.
 		const first = (8 * MiB) / PL;
 		const windowPieces = new Set(Array.from({ length: 31 }, (_, i) => first + 1 + i));
 		const verified: number[] = [];
@@ -71,7 +64,6 @@ describe("deadline picker through the gateway", () => {
 		const inWindow = (p: FakePeer) => after(p).filter((piece) => windowPieces.has(piece)).length;
 		expect(inWindow(slow)).toBe(0);
 		expect(inWindow(fastA) + inWindow(fastB) + inWindow(partial)).toBeGreaterThanOrEqual(31 * 4);
-		// Read-ahead went to everyone unchoked, the slow peer too.
 		expect(after(slow).length).toBeGreaterThan(0);
 		expect(after(partial).every((piece) => piece >= meta.pieceCount / 2)).toBe(true);
 		expect(new Set(verified).size).toBe((12 * MiB) / PL);
@@ -94,16 +86,13 @@ describe("deadline picker through the gateway", () => {
 		mgr.addPeers([stalling.addr]);
 		const started = Date.now();
 		const pending = mgr.download(meta);
-		// The stalling peer is alone at first: it takes the head of the window.
 		await until(() => stalling.stats.requests > 0);
 		mgr.addPeers([fast.addr]);
 		const result = await pending;
 		const elapsed = Date.now() - started;
 		expect(result.verified).toHaveLength(meta.pieceCount);
 		expect(result.hedges).toBeGreaterThan(0);
-		// Far less than the stalling peer would need for its queue (8 s per block).
 		expect(elapsed).toBeLessThan(20_000);
-		// The losing requests were withdrawn.
 		await until(() => stalling.stats.cancels > 0, 5_000);
 	}, 60_000);
 
@@ -126,10 +115,9 @@ describe("deadline picker through the gateway", () => {
 		await until(() => verifiedAt.size >= 8 && mgr.liveCount === 3);
 		const live = mgr.liveCount;
 		const seekAt = Date.now();
-		const target = 192; // 12 MiB in
+		const target = 192;
 		rec.seek(target * PL);
 		expect(mgr.cancels).toBeGreaterThan(0);
-		// The new window (16 pieces from 192) arrives within a few seconds.
 		await until(() => [...Array(16).keys()].every((i) => verifiedAt.has(target + i)), 15_000);
 		expect(Math.max(...[...Array(16).keys()].map((i) => verifiedAt.get(target + i)! - seekAt))).toBeLessThan(10_000);
 		await until(() => swarm.reduce((n, p) => n + p.stats.cancels, 0) > 0, 5_000);

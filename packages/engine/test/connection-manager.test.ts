@@ -1,6 +1,3 @@
-// Scoring, replacement, upstream coalescing (simulated clock), the urgent
-// path, and the in-flight cap. The gateway integration lives next to this.
-
 import { describe, expect, it } from "vitest";
 import type { Frame } from "@magnet-stream/tunnel-protocol";
 import { PeerConnection } from "../src/index.ts";
@@ -122,7 +119,6 @@ describe("connection score", () => {
 		expect(quick).toBeGreaterThan(slowUnchoke);
 		const failed = connectionScore({ ...base, consecutiveFailures: 2 }, now);
 		expect(failed).toBeLessThan(connectionScore(base, now));
-		// Shared terms, copied from apps/web swarm.ts score (no random tie-break).
 		const shared =
 			2 +
 			1.5 +
@@ -176,7 +172,6 @@ describe("replacement policy", () => {
 		expect(replacementVictim([chokedUseful, slower, useless], 30_000, 30_000)?.key).toBe("choked");
 		useless.useless = true;
 		expect(replacementVictim([chokedUseful, slower, useless], 30_000, 30_000)?.key).toBe("useless");
-		// Even before the choked one's grace period, and never one that delivers.
 		expect(replacementVictim([slot({ key: "young", choked: true, openedAt: 29_000 }), useless], 30_000, 30_000)?.key).toBe("useless");
 		expect(replacementVictim([slot({ key: "d", delivering: true, useless: true })], 30_000, 30_000)).toBeUndefined();
 	});
@@ -187,9 +182,7 @@ describe("replacement policy", () => {
 		expect(replacementVictim([seed], 35_000, 30_000, 120_000)).toBeUndefined();
 		expect(replacementVictim([seed, partial], 35_000, 30_000, 120_000)?.key).toBe("partial");
 		expect(replacementVictim([seed], 120_000, 30_000, 120_000)?.key).toBe("seed");
-		// It delivered until 100 s: choked only since then.
 		expect(replacementVictim([{ ...partial, chokedSince: 100_000 }], 120_000, 30_000, 120_000)).toBeUndefined();
-		// Without a patience the grace is the same for everyone.
 		expect(replacementVictim([seed], 30_000, 30_000)?.key).toBe("seed");
 	});
 });
@@ -227,15 +220,11 @@ describe("request refill", () => {
 	});
 
 	it("sizes a peer's queue to 8 s of its rate, within its reqq and the socket cap", () => {
-		// Unknown rate: a small start.
 		expect(queueDepth(0, 250)).toBe(16);
-		// 50 KB/s → 8 s ≈ 24 blocks; 200 KB/s → ~98.
 		expect(queueDepth(50_000, 250)).toBe(24);
 		expect(queueDepth(200_000, 250)).toBe(98);
-		// Fast peers are bounded by reqq, then by the 16 MiB socket cap (1024 blocks).
 		expect(queueDepth(10_000_000, 250)).toBe(250);
 		expect(queueDepth(10_000_000, 5000)).toBe(1024);
-		// Very slow: never under 4.
 		expect(queueDepth(100, 250)).toBe(4);
 	});
 });

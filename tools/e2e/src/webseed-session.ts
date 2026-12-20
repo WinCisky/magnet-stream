@@ -1,24 +1,3 @@
-// Web seeds in the browser (M5-02, BEP 19; docs/architecture.md §Chunk
-// recovery › Peer sources):
-//
-//   chromium (system or CHROMIUM_PATH) + three local web seeds + /peers stub
-//   (the info dict only, no peer) + the site's primary gateway + the site's
-//   production build
-//
-// A torrent nobody seeds over BitTorrent: the file list comes from the VPS
-// info line, and the bytes only from HTTP. The magnet names two web seeds
-// (`ws=`) that cannot serve (one sends no CORS headers, the other answers
-// 404); the info dict's `url-list` names one that can (CORS, Range). The
-// page (on another origin than the seeds, so CORS applies) downloads the
-// whole file from that one alone, every piece verified; the two others fail
-// (no CORS: a network error on its first request, dropped at once, IMP-06;
-// 404: dropped at once) without blocking the
-// session. The diagnostics count the bytes on
-// the `webseed` path (none through a gateway) and the dropped seeds by
-// reason, with no URL anywhere.
-//
-//   npm run e2e:webseed -w tools/e2e
-
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -42,8 +21,6 @@ const seeds: FakeWebSeed[] = [];
 let failed = false;
 
 async function main(): Promise<void> {
-	// The seeds hold the files; the torrent's info dict then names the good one
-	// (same name and bytes: the url-list only changes the info-hash).
 	const spec = { seed: 1960, name: "webseed.mkv", size: 6 * MiB + 12_345, pieceLength: 256 * 1024 };
 	const plain = makeTorrent(spec);
 	const good = await startFakeWebSeed(plain);
@@ -68,7 +45,6 @@ async function main(): Promise<void> {
 		const browser = await chromium.launch({ executablePath: chromiumPath, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
 		const page = await browser.newPage({ acceptDownloads: true });
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
-		// (COEP require-corp: the web seed answers are CORS responses, allowed.)
 		check(await page.evaluate(() => (globalThis as unknown as { crossOriginIsolated: boolean }).crossOriginIsolated), "the page is not cross-origin isolated");
 
 		const started = Date.now();
@@ -76,11 +52,9 @@ async function main(): Promise<void> {
 		await complete(page, 90_000);
 		const ms = Date.now() - started;
 
-		// Every byte came from the good seed, by ranges, under its URL (BEP 19: URL + name).
 		check(good.stats.served === torrent.totalLength, `the good web seed served ${good.stats.served} of ${torrent.totalLength} bytes`);
 		check(good.stats.log.length > 0 && good.stats.log.every((l) => l.startsWith(`/files/${torrent.name} bytes=`)), `the good web seed's requests: ${good.stats.log.slice(0, 3).join(", ")}`);
 		check(good.stats.requests < torrent.totalLength / (16 * 1024) / 4, `${good.stats.requests} HTTP requests for ${torrent.totalLength} bytes: blocks not coalesced`);
-		// The two others gave nothing (the browser keeps the no-CORS answers from the page).
 		check(noCors.stats.requests + noCors.stats.preflights >= 1 && noCors.stats.requests <= 3, `the no-CORS web seed: ${noCors.stats.requests} requests`);
 		check(missing.stats.requests <= 1, `the 404 web seed was asked ${missing.stats.requests} times`);
 		console.log(
@@ -91,7 +65,6 @@ async function main(): Promise<void> {
 		const body = await page.locator("body").innerText();
 		check(!body.includes("127.0.0.1"), "the page shows a web seed's address");
 
-		// The diagnostics: the bytes on the web seed path, none through a gateway; the dropped seeds by reason.
 		await page.getByRole("button", { name: "Home" }).click();
 		await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 10_000 });
 		await page.waitForTimeout(5_500);
@@ -113,9 +86,6 @@ async function main(): Promise<void> {
 		const last = report.visits.flatMap((v) => v.sessions ?? []).at(-1)?.tunnel;
 		check((last?.paths?.webseed?.downloaded ?? 0) >= torrent.totalLength, `the session's paths: ${JSON.stringify(last?.paths)}`);
 		check(last?.webseeds?.sources === 3 && last.webseeds.refused === 0, `the session's web seeds: ${JSON.stringify(last?.webseeds)}`);
-		// Both are dropped at once: the 404 seed (`http_4xx`), and the no-CORS one,
-		// whose first request failed with `network` before it ever sent a byte
-		// (the browser refuses its answer; retrying cannot help, IMP-06).
 		const failures = last?.webseeds?.failures ?? {};
 		const dropped = last?.webseeds?.dropped ?? {};
 		check(dropped.http_4xx === 1 && dropped.network === 1 && failures.network === 1 && failures.http_4xx === 1, `web seeds failed ${JSON.stringify(failures)}, dropped ${JSON.stringify(dropped)}`);

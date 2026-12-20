@@ -1,5 +1,3 @@
-// The removed block route stays gone: wrangler dev answers 404.
-
 import { startWranglerDev } from "@magnet-stream/harness";
 
 const dev = await startWranglerDev();

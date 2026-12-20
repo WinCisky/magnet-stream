@@ -19,7 +19,7 @@ describe("the App ID (PUBLIC_CAST_APP_ID)", () => {
 describe("castPlatform", () => {
 	it("is Chromium with the Presentation API in a secure context, not iOS", () => {
 		expect(castPlatform(fakePage().env)).toBe(true);
-		expect(castPlatform(fakePage({ chrome: false }).env)).toBe(false); // Firefox, Safari
+		expect(castPlatform(fakePage({ chrome: false }).env)).toBe(false);
 		expect(castPlatform(fakePage({ presentation: false }).env)).toBe(false);
 		expect(castPlatform(fakePage({ secure: false }).env)).toBe(false);
 		expect(castPlatform(fakePage({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 CriOS/140.0 Mobile/15E148 Safari/604.1" }).env)).toBe(false);
@@ -97,7 +97,6 @@ describe("no Cast script unless casting is possible", () => {
 		expect(page.urls).toEqual([`cast:${APP}`]);
 		expect(page.scripts).toEqual([]);
 		expect(seen).toEqual([]);
-		// A device appears: now the SDK, once, from gstatic.
 		page.availability.set(true);
 		await tick();
 		expect(page.scripts.map((s) => s.src)).toEqual([SENDER_SDK_URL]);
@@ -120,13 +119,11 @@ describe("no Cast script unless casting is possible", () => {
 		expect(page.scripts).toHaveLength(1);
 		expect(tv.context.options).toEqual({ receiverApplicationId: APP, autoJoinPolicy: "page_scoped", resumeSavedSession: false });
 		expect(seen).toEqual([{ type: "devices", available: true }]);
-		// Gone only once neither the SDK nor the browser's own watch sees a device (after DEVICES_LOSS_MS).
 		tv.context.setCastState(FRAMEWORK_CONSTANTS.CastState.NO_DEVICES_AVAILABLE);
 		expect(seen.at(-1)).toEqual({ type: "devices", available: true });
 		page.availability.set(false);
 		await tick(DEVICES_LOSS_MS + 100);
 		expect(seen.at(-1)).toEqual({ type: "devices", available: false });
-		// A second adapter on the same page reuses the SDK.
 		const again = createCastAdapter({ appId: APP, env: page.env, castable: true });
 		await tick();
 		expect(page.scripts).toHaveLength(1);
@@ -147,7 +144,7 @@ describe("no Cast script unless casting is possible", () => {
 	});
 
 	it("the script fails or never calls back: Cast stays unavailable, connect fails with an event", async () => {
-		const page = fakePage(); // no TV: the script errors
+		const page = fakePage();
 		const adapter = createCastAdapter({ appId: APP, env: page.env, castable: true });
 		const seen = events(adapter);
 		await tick();

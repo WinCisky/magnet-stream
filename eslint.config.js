@@ -1,6 +1,3 @@
-// Root lint config for every TypeScript/JavaScript workspace.
-// Svelte and Astro components are covered by `astro check` (npm run typecheck).
-
 import js from "@eslint/js";
 import globals from "globals";
 import tseslint from "typescript-eslint";
@@ -15,7 +12,6 @@ export default tseslint.config(
 			"target/**",
 			"**/worker-configuration.d.ts",
 			"apps/web/public/**",
-			// e2e output: the sessions build the site in here (git-ignored)
 			"tools/e2e/results/**",
 		],
 	},
@@ -28,7 +24,6 @@ export default tseslint.config(
 			globals: { ...globals.browser, ...globals.node, ...globals.worker },
 		},
 		rules: {
-			// No eval, ever (security rules of the plan).
 			"no-eval": "error",
 			"no-empty": ["error", { allowEmptyCatch: true }],
 			"no-implied-eval": "error",

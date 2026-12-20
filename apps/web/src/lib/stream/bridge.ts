@@ -1,14 +1,6 @@
-// The page's side of the streaming service worker (sw.ts): the files this
-// page has open, by info-hash and file index, and the answers to the
-// worker's questions about them. Only files handed to `serveFile` are ever
-// served, and only while they stay open; the bytes come from the file's
-// `read(offset, into)` (a recovering torrent file: a read of missing data
-// moves the recovery there and waits).
-
 import { KEEPALIVE, MAX_READ, parseOpenRequest, parsePortRequest, type OpenReply, type ReadReply } from "./protocol.ts";
 import { streamPath } from "./http.ts";
 
-/** Anything with a size and range reads (a torrent file's stream). */
 export interface StreamSource {
 	size(signal?: AbortSignal): Promise<number>;
 	read(offset: number, into: Uint8Array, signal?: AbortSignal): Promise<number>;
@@ -17,41 +9,30 @@ export interface StreamSource {
 interface OpenFile {
 	source: StreamSource;
 	name: string;
-	/** Reads in progress for the worker, stopped when the file is closed. */
 	readonly ports: Set<{ abort(): void }>;
 }
 
 const files = new Map<string, OpenFile>();
-/** Ports with a response in progress (they keep the worker alive). */
 let streaming = 0;
 let keepalive: ReturnType<typeof setInterval> | undefined;
-/** A ping this often while bytes flow (the worker may be stopped after 30 s without events). */
 const KEEPALIVE_MS = 20_000;
 let listening = false;
 
 const key = (infoHash: string, file: number) => `${infoHash}/${file}`;
 
-/** The site's base path ("/" at the root). */
 function basePath(): string {
 	return import.meta.env.BASE_URL.replace(/\/?$/, "/");
 }
 
-/** The URL of an open file: a <video> src, or a download link with `?download=1`. */
 export function streamUrl(infoHash: string, file: number): string {
 	return streamPath(infoHash, file, basePath());
 }
 
-/**
- * Whether the streaming worker controls this page (it may take a moment on
- * the first visit, never after a hard reload). Resolves false after `ms`.
- */
 export async function streamWorkerReady(ms = 3_000): Promise<boolean> {
 	const sw = typeof navigator !== "undefined" ? navigator.serviceWorker : undefined;
 	if (!sw || typeof window === "undefined" || !window.isSecureContext) return false;
 	listen();
 	if (sw.controller) return true;
-	// Activated yet not in control: a hard reload, which no worker sees until
-	// the next load. Otherwise it is being installed (the first visit): wait.
 	const registration = await sw.getRegistration().catch(() => undefined);
 	const settled = registration?.active?.state === "activated" && !registration.installing && !registration.waiting;
 	const wait = settled ? Math.min(ms, 300) : ms;
@@ -68,10 +49,6 @@ export async function streamWorkerReady(ms = 3_000): Promise<boolean> {
 	});
 }
 
-/**
- * Serve a file at `streamUrl(infoHash, file)` until the returned function is
- * called (the reads in progress are stopped then).
- */
 export function serveFile(infoHash: string, file: number, source: StreamSource, name: string): () => void {
 	listen();
 	const k = key(infoHash, file);
@@ -91,7 +68,6 @@ function listen(): void {
 		const request = parseOpenRequest(event.data);
 		const port = event.ports[0];
 		if (!request || !port) return;
-		// Only our own worker asks (a message from elsewhere has no business here).
 		if (!(event.source instanceof ServiceWorker) || event.source !== navigator.serviceWorker.controller) {
 			port.close();
 			return;
@@ -164,16 +140,8 @@ function stopped(): void {
 	}
 }
 
-/** Hidden frames of downloads in progress are removed after this long (the download goes on without them). */
 const DOWNLOAD_FRAME_MS = 60_000;
 
-/**
- * Download an open file from its stream URL. Chromium sends a link with a
- * `download` attribute straight to the network, past the service worker; a
- * navigation is seen by the worker, and its `attachment` answer turns into
- * a download. It runs in a hidden frame, so the page stays put even if the
- * answer is not a download.
- */
 export function downloadStream(url: string): void {
 	const target = new URL(url, location.href);
 	if (target.origin !== location.origin) throw new Error("not a stream URL");

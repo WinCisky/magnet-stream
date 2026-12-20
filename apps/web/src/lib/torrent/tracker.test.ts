@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PieceState } from "./scheduler";
+import { PieceState } from "./piece-state";
 import { PieceTracker } from "./tracker";
 
 const PL = 1024 * 1024;
@@ -41,7 +41,6 @@ describe("piece tracker", () => {
 		expect(states[2]).toBe(PieceState.Verifying);
 		expect(states[3]).toBe(PieceState.Pending);
 		expect(t.active).toBe(2);
-		// Piece 2 left the list unverified: it failed its hash check.
 		t.setAssembling([1, 40, 64], 100);
 		t.fillStates(states, progress, 200);
 		expect(states[2]).toBe(PieceState.Failed);

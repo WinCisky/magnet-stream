@@ -1,8 +1,3 @@
-// The recovery engine and the library (OQ-13 revised): the file's record is
-// written before the recovery may save anything, a scratch (ephemeral) open
-// whose record couldn't be written keeps its pieces in memory, and a
-// download of the file stops reading once the video closes.
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Metainfo } from "@magnet-stream/engine/metainfo";
 import { RecoveryEngine } from "./engine";
@@ -21,7 +16,6 @@ vi.mock("./library", () => ({
 	storedPieces: library.storedPieces,
 }));
 
-/** Just enough of a tunnel session: what the engine asks of it, recorded. */
 function fakeSession(data: Uint8Array, pieceLength: number) {
 	const recoveries: { save?: boolean; have?: readonly number[] }[] = [];
 	const reads: number[] = [];

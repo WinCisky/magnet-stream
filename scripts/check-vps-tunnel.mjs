@@ -1,24 +1,4 @@
 #!/usr/bin/env node
-// Smoke test of the VPS tunnel gateway (M4-10, docs/operations.md ›
-// Escalation `unavailable`): does what a page's escalation does, step by
-// step, and says which step fails and why.
-//
-//   node scripts/check-vps-tunnel.mjs --gateway https://<vps> --origin https://<site>
-//
-// Steps: DNS, TCP, TLS (https/wss), the WebSocket upgrade of /v1/tunnel with
-// the site's Origin and `Sec-WebSocket-Protocol: magnet-tunnel.v1` (HTTP
-// status, and the likely cause when it is not 101), the subprotocol, an
-// `announce` for a random info-hash (docs/tunnel-protocol.md › Announce and
-// inbound connections: ACTIVE, or refused and why), its `withdraw` right
-// away, and the close. Exit 0 only when every step is ok.
-//
-// The upgrade is done by hand over net/tls (not with a WebSocket library),
-// so a refused upgrade shows its HTTP status and body. No dependency: plain
-// Node (>= 18). The tunnel frames are encoded here following
-// docs/tunnel-protocol.md (tools/e2e checks them against
-// packages/tunnel-protocol). Prints no secret, no resolved address and no
-// info-hash: the announce is for a random info-hash nobody shares, and it is
-// withdrawn at once (it costs the gateway one announce round).
 
 import { createHash, randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
@@ -28,12 +8,10 @@ import { pathToFileURL } from "node:url";
 
 export const SUBPROTOCOL = "magnet-tunnel.v1";
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-/** Frame types (docs/tunnel-protocol.md › Frame types). */
 const ANNOUNCE = 0x08;
 const ANNOUNCED = 0x09;
 const WITHDRAW = 0x0a;
 const HEADER = 7;
-/** BEP 10 extension protocol and BEP 6 fast bits, as the engine announces. */
 const RESERVED = Uint8Array.of(0, 0, 0, 0, 0, 0x10, 0, 0x04);
 export const ANNOUNCE_STATUS = ["ACTIVE", "STOPPED", "UNSUPPORTED", "LIMIT_REACHED", "INTERNAL_ERROR"];
 const MAX_HEADER_BYTES = 16 * 1024;
@@ -60,10 +38,6 @@ ${SUBPROTOCOL}), an announce for a random info-hash, its withdraw, the close.
 
 Exit 0 when every step is ok, 1 otherwise (with the likely cause).`;
 
-// ---------------------------------------------------------------------------
-// Tunnel frames (docs/tunnel-protocol.md › Message and frame layout).
-
-/** `[type u8][conn u16][length u32][payload]`, big-endian. */
 function frame(type, conn, payload) {
 	const out = new Uint8Array(HEADER + payload.length);
 	const view = new DataView(out.buffer);
@@ -74,7 +48,6 @@ function frame(type, conn, payload) {
 	return out;
 }
 
-/** `announce` with no tracker: `info_hash[20] reserved[8] peer_id[20] count u8 (0)`. */
 export function encodeAnnounce(infoHash, peerId, reserved = RESERVED) {
 	if (infoHash.length !== 20 || peerId.length !== 20 || reserved.length !== 8) throw new RangeError("bad announce fields");
 	const payload = new Uint8Array(49);
@@ -85,16 +58,11 @@ export function encodeAnnounce(infoHash, peerId, reserved = RESERVED) {
 	return frame(ANNOUNCE, 0, payload);
 }
 
-/** `withdraw`: `info_hash[20]`. */
 export function encodeWithdraw(infoHash) {
 	if (infoHash.length !== 20) throw new RangeError("bad info-hash");
 	return frame(WITHDRAW, 0, infoHash);
 }
 
-/**
- * The frames of one gateway message: `{ type, conn, payload }[]`, or null if
- * the bytes are not a sequence of whole frames.
- */
 export function parseFrames(bytes) {
 	const frames = [];
 	let at = 0;
@@ -109,10 +77,6 @@ export function parseFrames(bytes) {
 	return frames.length > 0 ? frames : null;
 }
 
-// ---------------------------------------------------------------------------
-// Arguments.
-
-/** The tunnel URL the engine opens for this gateway (connection-manager.ts tunnelUrl), with a random session. */
 export function tunnelUrl(gateway) {
 	let url;
 	try {
@@ -174,9 +138,6 @@ export function parseArgs(argv) {
 	return out;
 }
 
-// ---------------------------------------------------------------------------
-// Steps.
-
 class StepError extends Error {
 	constructor(detail, cause) {
 		super(detail);
@@ -194,7 +155,6 @@ function withTimeout(promise, ms, what) {
 	]);
 }
 
-/** Why the upgrade was refused, from the status and the service's JSON error code. */
 export function upgradeCause(status, code, { cloudflare = false, origin = "" } = {}) {
 	if (status === 403 && code === "origin_not_allowed")
 		return `the origin ${origin} is not in ALLOWED_ORIGINS of the VPS (/etc/magnet-stream/magnet-stream.env): add it and restart magnet-stream`;
@@ -227,7 +187,6 @@ export function upgradeCause(status, code, { cloudflare = false, origin = "" } =
 	return `unexpected HTTP ${status}`;
 }
 
-/** What an `announced` status means for the escalation. */
 export function announceCause(status) {
 	switch (status) {
 		case 2:
@@ -243,7 +202,6 @@ export function announceCause(status) {
 	}
 }
 
-/** One WebSocket over a raw socket: masked client frames, a reader of server frames. */
 class RawWebSocket {
 	constructor(socket, initial) {
 		this.socket = socket;
@@ -345,7 +303,6 @@ class RawWebSocket {
 		for (const w of this.waiters.splice(0)) w();
 	}
 
-	/** The next message satisfying `pick`, or a rejection when the WebSocket closes or errs first. */
 	async next(pick, timeoutMs, what) {
 		const deadline = Date.now() + timeoutMs;
 		for (;;) {
@@ -367,7 +324,6 @@ class RawWebSocket {
 		}
 	}
 
-	/** Our close, then the gateway's answer (or the end of the socket). */
 	async end(timeoutMs) {
 		this.close(1000);
 		const deadline = Date.now() + Math.min(timeoutMs, 3_000);
@@ -386,7 +342,6 @@ function closeCause(code) {
 	return `the gateway closed the WebSocket (${code})`;
 }
 
-/** Read the HTTP response head (and the bytes after it), bounded. */
 function readHead(socket, timeoutMs) {
 	return withTimeout(
 		new Promise((resolve, reject) => {
@@ -411,7 +366,6 @@ function readHead(socket, timeoutMs) {
 				reject(e);
 			};
 			const cleanup = () => {
-				// Hold what comes next (WebSocket frames, a body) for the next reader.
 				socket.pause();
 				socket.off("data", onData);
 				socket.off("end", onEnd);
@@ -428,7 +382,6 @@ function readHead(socket, timeoutMs) {
 	);
 }
 
-/** Up to MAX_BODY_BYTES of a refused upgrade's body (Content-Length, or until the close / 2 s). */
 function readBody(socket, rest, headers) {
 	const length = Number(headers["content-length"]);
 	return new Promise((resolve) => {
@@ -465,7 +418,6 @@ function parseHead(head) {
 	return { status: Number(m[1]), text: (m[2] ?? "").slice(0, 60), headers };
 }
 
-/** A short, printable description of a refused upgrade's body: the service's error code, a page title, or text. */
 function describeBody(body) {
 	const trimmed = body.trim();
 	if (!trimmed) return { code: undefined, text: "empty body" };
@@ -478,10 +430,6 @@ function describeBody(body) {
 	return { code: undefined, text };
 }
 
-/**
- * Run every step, printing one line each to `print`. Resolves with
- * `{ ok, cause }`; never throws for a failing gateway.
- */
 export async function checkVpsTunnel({ gateway, origin, inbound, timeoutMs = 10_000 }, print = console.log) {
 	const line = (ok, step, detail) => print(`${ok ? "ok  " : "FAIL"} ${step.padEnd(12)} ${detail}`);
 	let ws;
@@ -502,7 +450,6 @@ export async function checkVpsTunnel({ gateway, origin, inbound, timeoutMs = 10_
 		print(`origin       ${siteOrigin}`);
 		print("");
 
-		// 1. DNS (the address is used, not printed).
 		let address = host;
 		if (net.isIP(host)) line(true, "DNS", `${host} is an address, nothing to resolve`);
 		else {
@@ -516,7 +463,6 @@ export async function checkVpsTunnel({ gateway, origin, inbound, timeoutMs = 10_
 			}
 		}
 
-		// 2. TCP.
 		try {
 			socket = await withTimeout(
 				new Promise((resolve, reject) => {
@@ -538,7 +484,6 @@ export async function checkVpsTunnel({ gateway, origin, inbound, timeoutMs = 10_
 			);
 		}
 
-		// 3. TLS.
 		if (secure) {
 			try {
 				const plain = socket;
@@ -557,7 +502,6 @@ export async function checkVpsTunnel({ gateway, origin, inbound, timeoutMs = 10_
 			}
 		} else line(true, "TLS", "none (ws:// or http://: local tests only; a page on https needs wss)");
 
-		// 4. The upgrade.
 		const key = randomBytes(16).toString("base64");
 		const hostHeader = url.port ? url.host : url.hostname;
 		socket.write(
@@ -598,14 +542,12 @@ export async function checkVpsTunnel({ gateway, origin, inbound, timeoutMs = 10_
 		}
 		line(true, "HTTP upgrade", `101 Switching Protocols${via}`);
 
-		// 5. The subprotocol.
 		const protocol = headers["sec-websocket-protocol"];
 		if (protocol !== SUBPROTOCOL) {
 			return fail("subprotocol", protocol ? `"${protocol.slice(0, 40)}"` : "none", `the gateway did not select ${SUBPROTOCOL}: the page closes such a WebSocket at once (an old binary, or a proxy dropping Sec-WebSocket-Protocol)`);
 		}
 		line(true, "subprotocol", SUBPROTOCOL);
 
-		// 6. Announce a random info-hash.
 		ws = new RawWebSocket(socket, response.rest);
 		const infoHash = randomBytes(20);
 		const peerId = Buffer.concat([Buffer.from("-MS0001-"), randomBytes(12)]);
@@ -635,7 +577,6 @@ export async function checkVpsTunnel({ gateway, origin, inbound, timeoutMs = 10_
 		}
 		line(true, "announce", "ACTIVE: the gateway takes inbound peers (random info-hash, no tracker)");
 
-		// 6b. Optional: the inbound port, while the listener is up.
 		let inboundFailure;
 		if (inbound) {
 			try {
@@ -661,7 +602,6 @@ export async function checkVpsTunnel({ gateway, origin, inbound, timeoutMs = 10_
 			}
 		}
 
-		// 7. Withdraw at once.
 		ws.send(0x2, encodeWithdraw(infoHash));
 		try {
 			await ws.next(answer(1), timeoutMs, "answer to withdraw");
@@ -670,7 +610,6 @@ export async function checkVpsTunnel({ gateway, origin, inbound, timeoutMs = 10_
 			return fail("withdraw", e.message, e instanceof StepError ? e.cause : `the WebSocket failed: ${e.message}`);
 		}
 
-		// 8. Close.
 		const closed = await ws.end(timeoutMs);
 		ws = undefined;
 		line(true, "close", `code ${closed?.code ?? 1006}`);

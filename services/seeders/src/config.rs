@@ -1,8 +1,3 @@
-//! Configuration, loaded entirely from environment variables. Every value has
-//! a sane default and a bad value is logged and ignored (falls back to the
-//! default) rather than crashing the process — this service should come up
-//! even if it's misconfigured.
-
 use std::env;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -16,127 +11,60 @@ pub struct Config {
     pub allowed_origins: AllowedOrigins,
     pub default_trackers: Vec<String>,
     pub max_trackers: usize,
-    /// Byte budget of each discovery result cache (`PEERS_CACHE_MB`).
     pub peers_cache_bytes: u64,
     pub dht_port: u16,
-    /// DHT bootstrap nodes (`DHT_BOOTSTRAP`): `None` the DHT library's
-    /// defaults (public routers); an empty list (`none`) no bootstrap at all,
-    /// so the node never contacts the public DHT (hermetic tests).
     pub dht_bootstrap: Option<Vec<String>>,
-    /// Max peer probes in flight in total (the scout's pool).
     pub probe_concurrency: usize,
-    /// Max peers the scout probes per info-hash per `scout_reprobe` window.
     pub max_probe_peers: usize,
     pub probe_connect_timeout: Duration,
-    /// Hard cap on one probe (connect + handshake + first messages).
     pub probe_timeout: Duration,
-    /// How long a probe waits for an unchoke after saying it's interested.
     pub probe_unchoke_wait: Duration,
-    /// A metadata fetch gives up after this long (`METADATA_DEADLINE_MS`).
     pub metadata_deadline: Duration,
-    /// Byte budget of the info dict cache (`METADATA_CACHE_MB`).
     pub metadata_cache_bytes: u64,
-    /// Larger info dicts are served but not cached (`METADATA_CACHE_MAX_ENTRY_MB`).
     pub metadata_cache_max_entry_bytes: usize,
-    /// Metadata fetches in flight in total (`METADATA_FETCHES`).
     pub metadata_fetches: usize,
-    /// Scout: probes in flight per `/peers` stream.
     pub scout_per_stream: usize,
-    /// Scout: an address probed more recently is not probed again.
     pub scout_reprobe: Duration,
-    /// Scout: scores fade toward "unknown" with this half-life.
     pub scout_half_life: Duration,
-    /// Scout: an info-hash nobody asked about for this long is forgotten.
     pub scout_idle: Duration,
-    /// Scout: byte budget of the scores in memory.
     pub scout_cache_bytes: u64,
-    /// Scout: addresses remembered per info-hash.
     pub scout_max_addrs: usize,
-    /// Allow probing loopback/private peers. Only for local testing.
     pub allow_private_peers: bool,
-    /// Streamed `/peers`: the response closes after this long.
     pub peers_stream_deadline: Duration,
-    /// Streamed `/peers`: requests per minute per client IP.
     pub peers_per_ip_per_minute: u32,
-    /// Streamed `/peers`: concurrent streams per client IP.
     pub peers_streams_per_ip: u32,
-    /// Streamed `/peers`: concurrent streams in total.
     pub peers_streams_total: u32,
-    /// Header carrying the client IP, set by the reverse proxy (nginx's
-    /// `X-Real-IP`); trusted only on connections from loopback.
     pub client_ip_header: String,
-    /// The tunnel gateway `/v1/tunnel` (`TUNNEL_*`, docs/tunnel-protocol.md).
     pub tunnel: TunnelSettings,
 }
 
-/// Limits of the tunnel gateway. Same variable names and defaults as the
-/// Cloudflare gateway (apps/gateway/src/tunnel/config.ts) where they exist;
-/// a value that is not an integer within its range is logged and replaced
-/// by the default.
 #[derive(Debug, Clone)]
 pub struct TunnelSettings {
-    /// TCP connect timeout of an `open` (`TUNNEL_CONNECT_TIMEOUT_MS`, 5000, 100..=60000).
     pub connect_timeout: Duration,
-    /// Wait for the remote's handshake (`TUNNEL_HANDSHAKE_TIMEOUT_MS`, 10000, 100..=60000).
     pub handshake_timeout: Duration,
-    /// Connections per WebSocket (`TUNNEL_MAX_CONNECTIONS`, 6, 1..=64).
     pub max_connections: usize,
-    /// A connection, or a WebSocket, without traffic is closed after this
-    /// (`TUNNEL_IDLE_TIMEOUT_MS`, 90000, 1000..=600000).
     pub idle_timeout: Duration,
-    /// Maximum session length (`TUNNEL_SESSION_TIMEOUT_S`, 7200, 5..=86400).
     pub session_timeout: Duration,
-    /// WebSockets per session (`TUNNEL_SOCKETS_PER_SESSION`, 3, 1..=8).
     pub sockets_per_session: usize,
-    /// Upgrades per minute per client IP (`TUNNEL_UPGRADES_PER_MINUTE`, 30, 1..=600).
     pub upgrades_per_minute: u32,
-    /// Bytes held for a peer that does not read before its connection is
-    /// closed (`TUNNEL_MAX_PENDING_WRITE_BYTES`, 4 MiB, 64 KiB..=256 MiB).
     pub max_pending_write: usize,
-    /// Concurrent WebSockets per client IP (`TUNNEL_SOCKETS_PER_IP`, 12, 1..=1000).
     pub sockets_per_ip: u32,
-    /// Concurrent WebSockets in total (`TUNNEL_MAX_SOCKETS`, 256, 1..=100000):
-    /// with `TUNNEL_MAX_CONNECTIONS` it bounds the peer sockets (and file
-    /// descriptors) the gateway holds.
     pub max_sockets: u32,
-    /// Inbound peers (docs/tunnel-protocol.md › Announce and inbound
-    /// connections): where the listener binds while a session announces
-    /// (`TUNNEL_INBOUND_ADDR`, e.g. `0.0.0.0:6883`): TCP and, on the same
-    /// port number, UDP for uTP, so the port must differ from `DHT_PORT`
-    /// (a clash turns inbound peers off). Unset: no announce, no listener
-    /// (`announced` UNSUPPORTED).
     pub inbound_addr: Option<SocketAddr>,
-    /// Port announced to trackers and the DHT (`TUNNEL_ANNOUNCE_PORT`, 0 =
-    /// the listener's own; else 1024..=65535, for a forwarded port).
     pub announce_port: u16,
-    /// Re-announce period while a session announces (`TUNNEL_ANNOUNCE_INTERVAL_S`, 900, 60..=3600).
     pub announce_interval: Duration,
-    /// Announce to the DHT too (`TUNNEL_ANNOUNCE_DHT`, on unless `0`/`false`).
     pub announce_dht: bool,
-    /// Inbound connections per session (`TUNNEL_INBOUND_PER_SESSION`, 16, 1..=256).
     pub inbound_per_session: usize,
-    /// Inbound connections in total (`TUNNEL_INBOUND_MAX`, 256, 1..=100000).
     pub inbound_max: usize,
-    /// Inbound connections still handshaking, in total (`TUNNEL_INBOUND_PENDING`, 64, 1..=10000).
     pub inbound_pending: usize,
-    /// Info-hashes one WebSocket may announce (`TUNNEL_ANNOUNCES_PER_SOCKET`, 2, 1..=16).
     pub announces_per_socket: usize,
-    /// Info-hashes announced at once on the gateway (`TUNNEL_ANNOUNCES_MAX`, 64, 1..=10000).
     pub announces_max: usize,
-    /// Info-hashes the WebSockets of one client IP (an IPv6 /64) may
-    /// announce at once (`TUNNEL_ANNOUNCES_PER_IP`, 4, 1..=1000).
     pub announces_per_ip: usize,
-    /// Announce rounds a client IP may start per minute: a new swarm, or
-    /// trackers added to one (`TUNNEL_ANNOUNCE_ROUNDS_PER_IP_PER_MINUTE`, 6, 1..=600).
     pub announce_rounds_per_ip: u32,
-    /// Announce rounds started per minute on the gateway, all clients
-    /// together (`TUNNEL_ANNOUNCE_ROUNDS_PER_MINUTE`, 60, 1..=10000).
     pub announce_rounds_max: u32,
 }
 
 impl TunnelSettings {
-    /// The inbound port takes uTP on UDP too, so it cannot be the DHT
-    /// node's UDP port: on a clash inbound peers are turned off (logged).
     pub fn without_dht_clash(mut self, dht_port: u16) -> Self {
         if let Some(addr) = self.inbound_addr {
             if addr.port() != 0 && addr.port() == dht_port {
@@ -221,12 +149,8 @@ impl TunnelSettings {
 
 #[derive(Debug, Clone)]
 pub enum AllowedOrigins {
-    /// No `ALLOWED_ORIGINS` configured: CORS headers are not sent, so only
-    /// non-browser clients can use the API.
     None,
-    /// `ALLOWED_ORIGINS=*`
     Any,
-    /// `ALLOWED_ORIGINS=https://a.com,https://b.com`
     List(Vec<String>),
 }
 
@@ -244,7 +168,6 @@ const DEFAULT_TRACKERS: &[&str] = &[
 const MIB: u64 = 1024 * 1024;
 
 impl Config {
-    /// The scout's settings (docs/architecture.md › Scouting on the VPS).
     pub fn scout_settings(&self) -> crate::scout::ScoutSettings {
         crate::scout::ScoutSettings {
             timeouts: crate::probe::ProbeTimeouts {
@@ -261,7 +184,6 @@ impl Config {
         }
     }
 
-    /// The info dict fetches and cache (docs/architecture.md › Scouting on the VPS, Metadata).
     pub fn info_settings(&self) -> crate::info::InfoSettings {
         crate::info::InfoSettings {
             deadline: self.metadata_deadline,
@@ -352,8 +274,6 @@ fn default_trackers_from_env() -> Vec<String> {
     }
 }
 
-/// `DHT_BOOTSTRAP`: unset or empty = the library's defaults; `none` (or
-/// `off`) = no bootstrap; else a comma-separated list of `host:port`.
 fn dht_bootstrap_from_env() -> Option<Vec<String>> {
     parse_dht_bootstrap(env::var("DHT_BOOTSTRAP").ok().as_deref())
 }
@@ -385,8 +305,6 @@ fn env_parse<T: std::str::FromStr>(key: &str, default: T) -> T {
     }
 }
 
-/// A switch: `1` or `true` (any case) turns it on; unset, empty, `0` or
-/// `false` leave it off; anything else is logged and leaves it off.
 fn env_flag(key: &str) -> bool {
     let Ok(raw) = env::var(key) else {
         return false;
@@ -401,8 +319,6 @@ fn env_flag(key: &str) -> bool {
     }
 }
 
-/// A switch with a default for unset or empty: `1`/`true` on, `0`/`false`
-/// off; anything else is logged and gives the default.
 fn env_flag_or(key: &str, default: bool) -> bool {
     let Ok(raw) = env::var(key) else {
         return default;
@@ -418,8 +334,6 @@ fn env_flag_or(key: &str, default: bool) -> bool {
     }
 }
 
-/// A socket address (`0.0.0.0:6881`, `[::]:6881`); unset or empty: None;
-/// anything else is logged and gives None.
 fn env_addr(key: &str) -> Option<SocketAddr> {
     let raw = env::var(key).ok()?;
     let raw = raw.trim();
@@ -435,8 +349,6 @@ fn env_addr(key: &str) -> Option<SocketAddr> {
     }
 }
 
-/// An integer variable within `min..=max`; anything else is logged and
-/// replaced by `default`.
 fn env_range(key: &str, default: u64, min: u64, max: u64) -> u64 {
     let value = env_parse(key, default);
     if (min..=max).contains(&value) {
@@ -492,7 +404,6 @@ mod tests {
         );
         let other = with("0.0.0.0:6883").without_dht_clash(6881);
         assert_eq!(other.inbound_addr, Some("0.0.0.0:6883".parse().unwrap()));
-        // Port 0 (tests) picks a free port, never the DHT's.
         let any = with("127.0.0.1:0").without_dht_clash(6881);
         assert!(any.inbound_addr.is_some());
     }

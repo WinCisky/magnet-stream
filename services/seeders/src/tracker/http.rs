@@ -1,6 +1,3 @@
-//! HTTP(S) tracker protocol (BEP 3, with the BEP 23 compact extension and
-//! the BEP 7 IPv6 `peers6` extension).
-
 use super::{AnnounceEvent, AnnounceParams, TrackerError};
 use crate::bencode::{self, Value};
 use crate::netguard;
@@ -14,8 +11,6 @@ pub async fn announce(
     params: &AnnounceParams,
     per_call_timeout: Duration,
 ) -> Result<Vec<SocketAddr>, TrackerError> {
-    // The client's DNS resolver applies the SSRF guard to host names, but an
-    // IP literal never goes through a resolver: check it here.
     let literal = match url.host() {
         Some(url::Host::Ipv4(ip)) => Some(std::net::IpAddr::V4(ip)),
         Some(url::Host::Ipv6(ip)) => Some(std::net::IpAddr::V6(ip)),
@@ -133,7 +128,7 @@ mod tests {
     #[test]
     fn parses_compact_v6() {
         let mut data = [0u8; 18];
-        data[15] = 1; // ::1
+        data[15] = 1;
         data[16..18].copy_from_slice(&6881u16.to_be_bytes());
         let peers = parse_compact_v6(&data);
         assert_eq!(peers[0].ip().to_string(), "::1");

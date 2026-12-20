@@ -1,31 +1,3 @@
-// The torrents and peers behind the layout session's states (U5-01): every
-// screen of docs/design.md reached hermetically, one torrent per kind of
-// state, served by fake peers on loopback through a /peers stub.
-//
-// - `show`: a directory torrent of 9 videos in two folders (noise, so a
-//   video of it can't play): the file select page with its filter (8 videos
-//   and up), the player's "Other videos" dialog.
-// - `fast`: the MP4 test clip, served at full speed: complete in a second
-//   (speed tag "Complete", Download ready, the settings menu, Cast).
-// - `paced`: the clip with its samples spread to about 16 MiB, one 16 KiB
-//   block every 20 ms: playing while it recovers (speed tag with a rate,
-//   Download disabled with its tooltip).
-// - `stalled`: the clip from a peer that never unchokes: the player page
-//   loading, the speed tag measuring.
-// - `broken`: one MP4 of noise: "This video can't be played here" with the
-//   Download control under it.
-// - `subtitled`: the clip as Matroska with an SRT track (libmedia): the
-//   subtitles control and menu.
-// - `waiting`: discovery finds one dead address, then stays open: the home
-//   prompt "looking up".
-// - `dead`: only dead addresses: the lookup error with Retry.
-// - `longClip`: the clip under a 152-character dotted release name (it
-//   plays, completes and is saved): the Library row and the cast states
-//   with long names (U5-05: names wrap at separators, never cut).
-// - `longShow`: a 123-character torrent name, two videos of noise with long
-//   names two folders deep (long folder names): the file select page and
-//   the player's title block with a long folders line.
-
 import { readFileSync } from "node:fs";
 import { makeTorrent, startFakePeer, type FakePeer, type FakeTorrent, type PeerBehaviour } from "@magnet-stream/fake-peer";
 import { closedPort, startPeersStub, type PeersStub, type StubLine } from "@magnet-stream/harness";
@@ -47,7 +19,6 @@ export interface LayoutFixtures {
 		longClip: string;
 		longShow: string;
 	};
-	/** The show's info-hash (the Library plants a partial video beside it). */
 	showInfoHash: string;
 	stub: PeersStub;
 	close(): Promise<void>;
@@ -100,7 +71,6 @@ export async function startLayoutFixtures(): Promise<LayoutFixtures> {
 		[subtitled.infoHashHex, [await peer(subtitled)]],
 		[longClip.infoHashHex, [await peer(longClip)]],
 		[longShow.infoHashHex, [await peer(longShow)]],
-		// One address that refuses, then the stream stays open: the lookup keeps looking.
 		[waiting.infoHashHex, [`127.0.0.1:${await closedPort()}`, { pauseMs: 15 * 60_000 }]],
 		[dead.infoHashHex, [`127.0.0.1:${await closedPort()}`, `127.0.0.1:${await closedPort()}`]],
 	]);

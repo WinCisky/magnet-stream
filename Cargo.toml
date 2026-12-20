@@ -2,7 +2,6 @@
 resolver = "2"
 members = ["services/seeders"]
 
-# Profiles only take effect at the workspace root.
 [profile.release]
 lto = "fat"
 codegen-units = 1

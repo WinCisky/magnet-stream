@@ -1,14 +1,3 @@
-// Hermetic end-to-end test of M4-02 (docs/tunnel-protocol.md › Announce
-// and inbound connections): a seed behind "NAT" (a fake peer that only
-// dials out, finding peers through a fake tracker), the VPS gateway
-// (services/seeders) with an inbound address, and the engine. Nothing is
-// announced and no port listens until the session asks; then the gateway
-// announces to the tracker, the seed connects in, the engine gets `accept`
-// and downloads the whole torrent from it, every piece verified. When the
-// session ends the gateway announces `stopped` and closes the port.
-//
-//   npm run e2e:inbound -w tools/e2e
-
 import net from "node:net";
 import { AnnounceStatus, ConnectionManager, parseInfoDict } from "@magnet-stream/engine";
 import { makeTorrent, startFakePeer, type FakePeer } from "@magnet-stream/fake-peer";
@@ -29,7 +18,6 @@ async function main(): Promise<void> {
 		vars: {
 			ALLOW_PRIVATE_PEERS: "1",
 			TUNNEL_INBOUND_ADDR: `127.0.0.1:${inboundPort}`,
-			// Hermetic: no public DHT, no public trackers.
 			TUNNEL_ANNOUNCE_DHT: "0",
 			DEFAULT_TRACKERS: "",
 		},

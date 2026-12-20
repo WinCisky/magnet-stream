@@ -1,35 +1,3 @@
-//! Announce and inbound connections (M4-02; docs/architecture.md › Chunk
-//! recovery › Swarms with few seeders, step 3; docs/tunnel-protocol.md ›
-//! Announce and inbound connections).
-//!
-//! On a session's `announce` the gateway joins the swarm of that info-hash:
-//! it announces its own port to trackers and the DHT and accepts inbound
-//! TCP and uTP connections on that port (M4-04e: one UDP socket with the
-//! TCP listener's port number, `crate::utp::socket`). A remote must speak
-//! first with a BitTorrent handshake for an info-hash some WebSocket
-//! announces; anything else is closed without a byte in reply (a uTP one is
-//! forgotten without even an `ST_FIN`). A valid one is answered with the
-//! announcing session's reserved bytes and peer id and handed to that
-//! WebSocket, which sends `accept` and relays it like an outbound
-//! connection. The same UDP socket carries the outbound uTP connections of
-//! the sessions that announce (`open` with transport uTP, `session.rs`).
-//!
-//! Only while asked: nothing is announced and no port listens until a
-//! session announces; the TCP listener and the uTP gate close and the
-//! trackers get `stopped` when the last WebSocket announcing an info-hash
-//! withdraws or closes. The UDP socket itself stays bound, answering no
-//! SYN, only while uTP connections made through it last (as accepted TCP
-//! connections outlive their listener); a later announce reuses it.
-//! Bounded: info-hashes per WebSocket, per client IP and in total, inbound
-//! connections per session and in total, handshakes in flight, handshake
-//! timeout. Every announce round a client causes (a new swarm, or trackers
-//! added to one; each sends `started` and later `stopped` to up to 32
-//! trackers, and a DHT announce) is charged to its IP and to the gateway,
-//! per minute: a client that cycles `announce` and `withdraw` cannot turn
-//! the gateway into a request generator. The session's trackers must be on
-//! port 80, 443 or >= 1024. Logs carry counters and reason codes only (no
-//! peer address, no info-hash, no client IP).
-
 use super::codec::announce_status;
 use super::gate;
 use super::session::Group;
@@ -50,21 +18,13 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{AbortHandle, JoinSet};
 
-/// One tracker announce, and the DHT's, give up after this long.
 const TRACKER_TIMEOUT: Duration = Duration::from_secs(15);
 const DHT_TIMEOUT: Duration = Duration::from_secs(30);
-/// The `stopped` announces when a swarm is left.
 const STOPPED_TIMEOUT: Duration = Duration::from_secs(5);
-/// `left` we announce: anything above 0 says "leecher", so trackers give our
-/// address to seeders (a seed is not handed to other seeds).
 const LEFT: u64 = 1;
-/// The window of the announce-round rates.
 const RATE_WINDOW: Duration = Duration::from_secs(60);
-/// Client IPs whose round counts are remembered at once.
 const MAX_TRACKED_IPS: usize = 4096;
 
-/// Where announces go: the session's trackers, the configured defaults and
-/// the DHT.
 pub struct Announcer {
     pub http: reqwest::Client,
     pub dht: Option<Arc<DhtClient>>,
@@ -73,7 +33,6 @@ pub struct Announcer {
 }
 
 impl Announcer {
-    /// Only the sessions' own trackers: no DHT, no defaults (tests).
     #[cfg(test)]
     pub fn trackers_only() -> Self {
         let http = reqwest::Client::builder()
@@ -89,9 +48,6 @@ impl Announcer {
         }
     }
 
-    /// One announce to every tracker (the session's first, then the
-    /// defaults, deduplicated and capped) and, if `dht`, to the DHT, in
-    /// parallel. Returns (succeeded, failed).
     async fn round(
         &self,
         params: &AnnounceParams,
@@ -131,13 +87,10 @@ impl Announcer {
     }
 }
 
-/// `TUNNEL_INBOUND_*`, `TUNNEL_ANNOUNCE*` (config.rs).
 #[derive(Debug, Clone)]
 pub struct InboundSettings {
     pub listen: SocketAddr,
-    /// 0: the listener's own port.
     pub announce_port: u16,
-    /// The uTP socket on the listener's port: limits and timers.
     pub utp: SocketConfig,
     pub interval: Duration,
     pub dht: bool,
@@ -146,17 +99,12 @@ pub struct InboundSettings {
     pub max_pending: usize,
     pub per_socket: usize,
     pub max_announces: usize,
-    /// Info-hashes announced at once by the WebSockets of one client IP.
     pub per_ip: usize,
-    /// Announce rounds one client IP may start per minute.
     pub rounds_per_ip: u32,
-    /// Announce rounds started per minute, all clients together.
     pub rounds_max: u32,
     pub handshake_timeout: Duration,
 }
 
-/// The key of the per-IP limits: the address, an IPv6 one cut to its /64
-/// (one subscriber's prefix).
 fn ip_key(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(v6) => {
@@ -167,8 +115,6 @@ fn ip_key(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Announce rounds started in the current minute, per client IP and in
-/// total (fixed windows; a refused round is not counted).
 #[derive(Default)]
 struct Rates {
     all: Option<(Instant, u32)>,
@@ -176,7 +122,6 @@ struct Rates {
 }
 
 impl Rates {
-    /// Take one round for `ip`, if both windows have room.
     fn take(&mut self, ip: IpAddr, now: Instant, per_ip: u32, total: u32) -> bool {
         let fresh = |w: Option<(Instant, u32)>| match w {
             Some((start, n)) if now.duration_since(start) < RATE_WINDOW => (start, n),
@@ -200,23 +145,17 @@ impl Rates {
     }
 }
 
-/// An inbound peer that handshook for an info-hash its WebSocket announces.
 pub struct InboundPeer {
     pub stream: PeerStream,
     pub addr: SocketAddr,
     pub info_hash: [u8; 20],
-    /// The remote's reserved bytes and peer id.
     pub reserved: [u8; 8],
     pub peer_id: [u8; 20],
-    /// Peer-wire bytes that came with its handshake.
     pub extra: Bytes,
-    /// Our answer: the announcing session's reserved bytes and peer id.
     pub ours: ([u8; 8], [u8; 20]),
-    /// Held for the connection's lifetime (per-session and total counts).
     pub slot: InboundSlot,
 }
 
-/// One inbound connection's place in its session's and the gateway's counts.
 pub struct InboundSlot {
     group: Arc<Group>,
     _total: OwnedSemaphorePermit,
@@ -228,53 +167,39 @@ impl Drop for InboundSlot {
     }
 }
 
-/// Where an inbound peer goes, the handshake we answer it with, its slot.
 type Pick = (
     mpsc::UnboundedSender<InboundPeer>,
     ([u8; 8], [u8; 20]),
     InboundSlot,
 );
 
-/// What a WebSocket registers when it announces.
 pub struct Member {
     pub socket: u64,
     pub reserved: [u8; 8],
     pub peer_id: [u8; 20],
     pub group: Arc<Group>,
     pub tx: mpsc::UnboundedSender<InboundPeer>,
-    /// The WebSocket's client IP (per-IP limits only; never logged).
     pub client: IpAddr,
-    /// Loopback/private trackers and inbound addresses (local tests only).
     pub allow_private: bool,
 }
 
 struct Swarm {
     members: Vec<Member>,
-    /// The sessions' trackers, each with whether it may be private.
     trackers: Arc<Mutex<Vec<(String, bool)>>>,
     params: AnnounceParams,
     task: AbortHandle,
-    /// Round-robin among the members.
     next: usize,
 }
 
-/// The open inbound port: TCP listener and uTP gate on the same number.
 struct Listener {
-    /// The TCP accept loop (aborting it closes the TCP port).
     tcp: AbortHandle,
-    /// The UDP socket: inbound uTP, and the sessions' outbound uTP.
     utp: UtpSocket,
-    /// The uTP gate; closed with the listener.
     gate: Arc<UtpAcceptor>,
-    /// The uTP accept loop.
     utp_task: AbortHandle,
     port: u16,
 }
 
 impl Drop for Listener {
-    /// Closes both ports. Lock order: the `Inbound` state, then the uTP
-    /// socket's (its address filter reads an atomic, never the state); a
-    /// closed listener is still dropped after the state lock is released.
     fn drop(&mut self) {
         self.tcp.abort();
         self.gate.close();
@@ -286,19 +211,14 @@ impl Drop for Listener {
 struct State {
     swarms: HashMap<[u8; 20], Swarm>,
     listener: Option<Listener>,
-    /// The UDP socket of the last listener, alive while connections made
-    /// through it last; reused by the next one.
     lingering: Option<WeakUtpSocket>,
-    /// Announce rounds started this minute.
     rates: Rates,
 }
 
-/// Counters for the logs.
 #[derive(Default)]
 struct Counters {
     accepted: AtomicU64,
     rejected: AtomicU64,
-    /// Announces (or tracker additions) refused by the round rates.
     rate_limited: AtomicU64,
 }
 
@@ -310,8 +230,6 @@ pub struct Inbound {
     pending: Arc<Semaphore>,
     next_socket: AtomicU64,
     counters: Counters,
-    /// Some announcing WebSocket may see private addresses (local tests):
-    /// the uTP gate's filter reads it without a lock.
     any_private: Arc<AtomicBool>,
     me: Weak<Inbound>,
 }
@@ -331,7 +249,6 @@ impl Inbound {
         })
     }
 
-    /// An id for a WebSocket's memberships.
     pub fn socket_id(&self) -> u64 {
         self.next_socket.fetch_add(1, Ordering::Relaxed)
     }
@@ -340,14 +257,11 @@ impl Inbound {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The port the listener is bound to (tests).
     #[cfg(test)]
     pub fn listening_port(&self) -> Option<u16> {
         self.lock().listener.as_ref().map(|l| l.port)
     }
 
-    /// The uTP socket for an outbound uTP `open` of `group`'s session: only
-    /// while that session announces `info_hash` (the listener is open then).
     pub fn utp_for(&self, group: &Arc<Group>, info_hash: &[u8; 20]) -> Option<UtpSocket> {
         let st = self.lock();
         let swarm = st.swarms.get(info_hash)?;
@@ -365,8 +279,6 @@ impl Inbound {
         self.any_private.store(any, Ordering::Relaxed);
     }
 
-    /// Join (or update) the swarm of `info_hash` for `member`'s WebSocket:
-    /// the `announced` status.
     pub fn announce(&self, member: Member, info_hash: [u8; 20], trackers: Vec<String>) -> u8 {
         let private = member.allow_private;
         let trackers: Vec<(String, bool)> = trackers
@@ -385,7 +297,6 @@ impl Inbound {
             .values()
             .filter(|s| s.members.iter().any(|m| m.socket == socket))
             .count();
-        // Swarms this client IP is in, other than `info_hash`'s.
         let from_ip = st
             .swarms
             .iter()
@@ -406,13 +317,11 @@ impl Inbound {
             let fresh = unknown(&swarm.trackers, trackers);
             if !fresh.is_empty() {
                 if st.rates.take(client, now, per_ip_rounds, max_rounds) {
-                    // New trackers need not wait for the next round.
                     let fresh = merge(&swarm.trackers, fresh);
                     let (announcer, mut params) = (self.announcer.clone(), swarm.params.clone());
                     params.event = AnnounceEvent::Started;
                     tokio::spawn(async move { announcer.round(&params, &fresh, false).await });
                 } else {
-                    // Still announced, through the trackers it has.
                     self.counters.rate_limited.fetch_add(1, Ordering::Relaxed);
                     tracing::info!(event = "tunnel.announce_rate_limited", what = "trackers");
                 }
@@ -481,7 +390,6 @@ impl Inbound {
         announce_status::ACTIVE
     }
 
-    /// Leave the swarm of `info_hash` for one WebSocket.
     pub fn withdraw(&self, socket: u64, info_hash: &[u8; 20]) {
         let mut st = self.lock();
         let empty = match st.swarms.get_mut(info_hash) {
@@ -502,7 +410,6 @@ impl Inbound {
         drop(closed);
     }
 
-    /// A WebSocket is gone: leave every swarm it announced.
     pub fn withdraw_all(&self, socket: u64) {
         let mut st = self.lock();
         let mut gone = Vec::new();
@@ -523,7 +430,6 @@ impl Inbound {
         drop(closed);
     }
 
-    /// Stop the announce loop and tell the trackers we left (best effort).
     fn leave(&self, swarm: Swarm) {
         swarm.task.abort();
         let announcer = self.announcer.clone();
@@ -538,8 +444,6 @@ impl Inbound {
         tracing::info!(event = "tunnel.announce_stop");
     }
 
-    /// With no swarm left, the listener to close: the caller drops it after
-    /// releasing the state lock (see `Listener`'s `Drop`).
     fn take_idle_listener(&self, st: &mut State) -> Option<Listener> {
         if !st.swarms.is_empty() {
             return None;
@@ -563,11 +467,6 @@ impl Inbound {
         self.lock().swarms.contains_key(info_hash)
     }
 
-    /// Bind the TCP listener and the UDP socket on the same port and start
-    /// accepting (std's TCP bind sets SO_REUSEADDR, so the port can be bound
-    /// again right after a close). A UDP socket still alive from the last
-    /// listener is reused; with port 0 a few ports are tried until both
-    /// transports get the same one.
     fn bind(&self, lingering: Option<UtpSocket>) -> std::io::Result<Listener> {
         let ip = self.settings.listen.ip();
         if let Some(utp) = lingering {
@@ -605,7 +504,6 @@ impl Inbound {
         tcp.set_nonblocking(true)?;
         let listener = TcpListener::from_std(tcp)?;
         let port = listener.local_addr()?.port();
-        // SYNs from non-public addresses only while a session may see them.
         let private = self.any_private.clone();
         let filter = Arc::new(move |addr: SocketAddr| {
             private.load(Ordering::Relaxed) || netguard::is_public(addr.ip().to_canonical())
@@ -628,9 +526,6 @@ impl Inbound {
         tracing::debug!(event = "tunnel.inbound_rejected", why);
     }
 
-    /// Choose the WebSocket that gets an inbound peer for `info_hash`: round
-    /// robin among those whose session is under its inbound limit (and that
-    /// may see a private address, if it is one), within the total limit.
     fn pick(&self, info_hash: &[u8; 20], ip: IpAddr) -> Result<Pick, &'static str> {
         let mut st = self.lock();
         let Some(swarm) = st.swarms.get_mut(info_hash) else {
@@ -671,8 +566,6 @@ impl Inbound {
         Err(why)
     }
 
-    /// One inbound connection: wait for its handshake (bounded), check it,
-    /// and hand it to a WebSocket; anything else is dropped without a reply.
     async fn admit(
         self: Arc<Self>,
         mut stream: PeerStream,
@@ -736,7 +629,6 @@ impl Inbound {
         self.counters.accepted.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Drop a remote without a byte in reply.
     fn refuse(&self, stream: PeerStream, why: &'static str) {
         stream.discard();
         self.reject(why);
@@ -748,7 +640,6 @@ async fn accept_loop(listener: TcpListener, inbound: Weak<Inbound>) {
         let (stream, addr) = match listener.accept().await {
             Ok(v) => v,
             Err(_) => {
-                // Out of descriptors and the like: back off, do not spin.
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
@@ -764,10 +655,7 @@ async fn accept_loop(listener: TcpListener, inbound: Weak<Inbound>) {
     }
 }
 
-/// Inbound uTP: connections that completed the uTP handshake through the
-/// gate go through the same handshake gate and session check as TCP ones.
 async fn utp_accept_loop(gate: Arc<UtpAcceptor>, inbound: Weak<Inbound>) {
-    // Fails once the gate is closed.
     while let Ok(stream) = gate.accept().await {
         let Some(inbound) = inbound.upgrade() else {
             return;
@@ -803,8 +691,6 @@ fn trackers_vec(trackers: Arc<Mutex<Vec<(String, bool)>>>) -> Vec<(String, bool)
     trackers.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Add the trackers not there yet (at most MAX_ANNOUNCE_TRACKERS · 2 in a
-/// swarm); returns those added.
 fn merge(into: &Mutex<Vec<(String, bool)>>, add: Vec<(String, bool)>) -> Vec<(String, bool)> {
     let mut list = into.lock().unwrap_or_else(|e| e.into_inner());
     let mut fresh = Vec::new();
@@ -821,8 +707,6 @@ fn merge(into: &Mutex<Vec<(String, bool)>>, add: Vec<(String, bool)>) -> Vec<(St
     fresh
 }
 
-/// Of `add`, those `merge` would add: not in `list` yet, deduplicated,
-/// within the room left under the cap.
 fn unknown(list: &Mutex<Vec<(String, bool)>>, add: Vec<(String, bool)>) -> Vec<(String, bool)> {
     let list = list.lock().unwrap_or_else(|e| e.into_inner());
     let room = (2 * super::codec::MAX_ANNOUNCE_TRACKERS).saturating_sub(list.len());
@@ -838,10 +722,6 @@ fn unknown(list: &Mutex<Vec<(String, bool)>>, add: Vec<(String, bool)>) -> Vec<(
     out
 }
 
-/// An `http`, `https` or `udp` URL with a host, on port 80, 443 or >= 1024
-/// as trackers are (the port a session names is not a way to reach other
-/// services through the gateway; the SSRF guard applies when it is
-/// announced to: tracker/http.rs, tracker/udp.rs).
 pub fn tracker_url_ok(url: &str) -> bool {
     let Ok(u) = url::Url::parse(url) else {
         return false;
@@ -918,7 +798,6 @@ mod tests {
         );
         let port = inbound.listening_port().expect("listening");
         assert!(inbound.is_announced(&[1; 20]));
-        // Idempotent for the same WebSocket; another joins the same swarm.
         assert_eq!(
             inbound.announce(again(&a), [1; 20], vec![]),
             announce_status::ACTIVE
@@ -931,7 +810,6 @@ mod tests {
             inbound.announce(again(&a), [2; 20], vec![]),
             announce_status::ACTIVE
         );
-        // Two per WebSocket.
         assert_eq!(
             inbound.announce(again(&a), [3; 20], vec![]),
             announce_status::LIMIT_REACHED
@@ -940,7 +818,6 @@ mod tests {
             inbound.announce(again(&b), [3; 20], vec![]),
             announce_status::ACTIVE
         );
-        // Three in total.
         assert_eq!(
             inbound.announce(again(&b), [4; 20], vec![]),
             announce_status::LIMIT_REACHED
@@ -972,12 +849,10 @@ mod tests {
         let local: IpAddr = "127.0.0.1".parse().unwrap();
         let public: IpAddr = "8.8.8.8".parse().unwrap();
         assert_eq!(inbound.pick(&[9; 20], public).err(), Some("no_session"));
-        // Loopback only to the member that allows it, two per session.
         let s1 = inbound.pick(&[1; 20], local).ok().unwrap().2;
         let s2 = inbound.pick(&[1; 20], local).ok().unwrap().2;
         assert_eq!(g1.inbound.load(Ordering::Acquire), 2);
         assert!(inbound.pick(&[1; 20], local).is_err());
-        // A public address goes to the other session; then the total (3) is reached.
         let s3 = inbound.pick(&[1; 20], public).ok().unwrap().2;
         assert_eq!(g2.inbound.load(Ordering::Acquire), 1);
         assert!(inbound.pick(&[1; 20], public).is_err());
@@ -1005,7 +880,6 @@ mod tests {
             inbound.announce(again(&b), [2; 20], vec![]),
             announce_status::ACTIVE
         );
-        // Same IP, a third info-hash: refused; one it is in already: fine.
         assert_eq!(
             inbound.announce(again(&b), [3; 20], vec![]),
             announce_status::LIMIT_REACHED
@@ -1014,12 +888,10 @@ mod tests {
             inbound.announce(again(&b), [1; 20], vec![]),
             announce_status::ACTIVE
         );
-        // Another IP is not affected.
         assert_eq!(
             inbound.announce(again(&c), [3; 20], vec![]),
             announce_status::ACTIVE
         );
-        // And joining a swarm of another IP counts for this one.
         inbound.withdraw_all(c.socket);
         assert_eq!(
             inbound.announce(again(&c), [1; 20], vec![]),
@@ -1052,22 +924,18 @@ mod tests {
             );
             inbound.withdraw(a.socket, &[1; 20]);
         }
-        // The fourth new swarm within the minute: refused, nothing started.
         assert_eq!(
             inbound.announce(again(&a), [1; 20], vec![]),
             announce_status::LIMIT_REACHED
         );
         assert!(!inbound.is_announced(&[1; 20]));
         assert_eq!(inbound.listening_port(), None);
-        // Another IP has its own budget, within the gateway's (5).
         let (mut b, _rb) = member(&inbound, &group);
         b.client = "2001:db8:1:2:3:4:5:6".parse().unwrap();
         assert_eq!(
             inbound.announce(again(&b), [2; 20], vec![]),
             announce_status::ACTIVE
         );
-        // Trackers added to a swarm start a round: charged too. Over the
-        // gateway's budget they are ignored, the announce stays active.
         let t1 = vec!["udp://t1.example:1337/announce".to_string()];
         assert_eq!(
             inbound.announce(again(&b), [2; 20], t1),
@@ -1083,7 +951,6 @@ mod tests {
             trackers_vec(st.swarms[&[2; 20]].trackers.clone())
         };
         assert_eq!(trackers.len(), 1, "the second addition was over the budget");
-        // Known trackers cost nothing.
         let again1 = vec!["udp://t1.example:1337/announce".to_string()];
         assert_eq!(
             inbound.announce(again(&b), [2; 20], again1),
@@ -1122,7 +989,6 @@ mod tests {
         assert!(tracker_url_ok("http://t.example/announce"));
         assert!(tracker_url_ok("http://t.example:6969/announce"));
         assert!(tracker_url_ok("udp://t.example:80/announce"));
-        // Ports of other services, or none for udp.
         assert!(!tracker_url_ok("http://t.example:25/announce"));
         assert!(!tracker_url_ok("udp://t.example:53/announce"));
         assert!(!tracker_url_ok("udp://t.example/announce"));

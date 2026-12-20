@@ -1,12 +1,3 @@
-<!--
-	The Cast control of the player bar (docs/design.md §6, §6.3; U4-05): a
-	`.control` icon button like its neighbours. Idle, a click casts (the
-	device picker needs this very click: `onCast` runs in it). While
-	connecting the icon pulses (not with reduced motion) and the button opens
-	the cast menu with "Cancel"; while casting the menu says "Playing on
-	<device>" and offers "Stop casting". Hidden otherwise (castView): it never
-	shows as a dead button.
--->
 <script lang="ts">
 	import { tick } from "svelte";
 	import CastIcon from "@lucide/svelte/icons/cast";
@@ -22,25 +13,18 @@
 		onFocusLost,
 	}: {
 		view: CastView;
-		/** The player frame: the menu is portaled and kept inside it (full screen). */
 		frame: HTMLElement | undefined;
-		/** Inside the click: the machine's `connect` opens the device picker. */
 		onCast: () => void;
-		/** "Cancel" or "Stop casting". */
 		onStop: () => void;
 		onOpenChange?: (open: boolean) => void;
-		/** The focused button went away (the cast stopped or failed): the host puts focus back in the bar. */
 		onFocusLost?: () => void;
 	} = $props();
 
 	let open = $state(false);
 	let wrapper: HTMLSpanElement | undefined = $state();
-	/** The menu's action was just chosen (focus is in the menu, outside this element). */
 	let chosen = false;
 	let shown: CastView["button"] = "hidden";
 
-	// The trigger unmounts when a cast ends (Stop, Cancel, a failure): if it had focus (or its menu
-	// did), focus would fall to the page. Checked before the DOM changes, restored after.
 	$effect.pre(() => {
 		const now = view.button;
 		const was = shown;
@@ -55,7 +39,6 @@
 		});
 	});
 
-	// A cast that ends while its menu is open: nothing left to stop.
 	$effect(() => {
 		if (!view.menu && open) {
 			open = false;
@@ -66,7 +49,6 @@
 	async function cast(e: MouseEvent) {
 		const hadFocus = e.currentTarget === document.activeElement;
 		onCast();
-		// The idle button gives way to the menu's: focus follows it.
 		if (hadFocus) {
 			await tick();
 			wrapper?.querySelector<HTMLElement>("button")?.focus();

@@ -1,19 +1,3 @@
-// Hermetic end-to-end test of scout-guided dialling (docs/architecture.md
-// §Session start steps 2–4, §Connection management; OQ-21, OQ-23): a
-// `/peers` stub streams 30 dead addresses (silent peers: the gateway waits
-// for a handshake that never comes, holding the slot), then 2 live seeds
-// with the scout's facts, then the info dict. The engine must connect the
-// live peers within 3 s of their lines, take the file list from the stream
-// (checked against the info-hash), and download the torrent through
-// `wrangler dev`. One live seed also names, by peer exchange, a third live
-// seed and 10 dead addresses that discovery never listed: they are dialled
-// as untried, only on sockets that carry no data. The report prints the dials by class and outcome and the upstream
-// messages.
-//
-//   npm run e2e:scout -w tools/e2e
-//   E2E_GATEWAY_URL=http://127.0.0.1:8787 npm run e2e:scout -w tools/e2e   (a running wrangler dev with ALLOW_PRIVATE_PEERS=1)
-//   E2E_GATEWAY=vps npm run e2e:scout -w tools/e2e   (through the VPS gateway, services/seeders, instead of wrangler dev)
-
 import { ConnectionManager, MetadataFetcher, parseMagnet, readPeerStream } from "@magnet-stream/engine";
 import { makeTorrent, startFakePeer, type FakePeer } from "@magnet-stream/fake-peer";
 import { gatewayKind, startGateway, startPeersStub, type PeersStub, type StubLine, type WranglerDev } from "@magnet-stream/harness";
@@ -31,17 +15,14 @@ let failed = false;
 async function main(): Promise<void> {
 	const torrent = makeTorrent({ seed: 43, name: "scout.mkv", size: 16 * MiB, pieceLength: 256 * 1024 });
 	const dead = await Promise.all(Array.from({ length: DEAD }, () => startFakePeer({ torrent, silent: true })));
-	// Only reachable by peer exchange, never in the /peers stream.
 	const pexLive = await startFakePeer({ torrent, blockGapMs: 20 });
 	const pexDead = await Promise.all(Array.from({ length: 10 }, () => startFakePeer({ torrent, silent: true })));
-	// Slow enough (~10 s) for the peers learned by pex to be tried during the download.
 	const live = await Promise.all([
 		startFakePeer({ torrent, blockGapMs: 20, pex: [pexLive.addr, ...pexDead.map((p) => p.addr)] }),
 		startFakePeer({ torrent, blockGapMs: 20 }),
 	]);
 	peers.push(...dead, ...live, pexLive, ...pexDead);
 	const lines: StubLine[] = [
-		// Unknown to the scout (half without facts, as a plain list would be).
 		...dead.map((p, i): StubLine => (i % 2 === 0 ? { peer: p.addr, score: 0.2 } : p.addr)),
 		{ pauseMs: 1_500 },
 		...live.map((p): StubLine => ({ peer: p.addr, score: 0.93, alive: true, seed: true, have: 1, md: true, unchoked: true, rtt: 3 })),

@@ -1,6 +1,3 @@
-// Inbound peers through a (fake) VPS gateway: the connection manager
-// announces on request and runs an accepted connection as a peer.
-
 import { describe, expect, it } from "vitest";
 import { AnnounceStatus, CloseReason, SUBPROTOCOL, decodeMessage, encodeFrames, type Frame } from "@magnet-stream/tunnel-protocol";
 import { ConnectionManager, type WebSocketLike } from "../src/index.ts";
@@ -65,23 +62,20 @@ describe("accepted peers", () => {
 
 		ws.deliver(
 			{ type: "accept", conn: 0x8000, infoHash, reserved, peerId: new Uint8Array(20).fill(9), address: addr(40000) },
-			{ type: "data", conn: 0x8000, payload: Uint8Array.of(0, 0, 0, 1, 0x0e) }, // have-all
+			{ type: "data", conn: 0x8000, payload: Uint8Array.of(0, 0, 0, 1, 0x0e) },
 		);
 		expect(mgr.liveCount).toBe(1);
 		const d = mgr.diagnostics();
 		expect(d.accepted).toBe(1);
-		// We said interested to it, as to any peer.
 		await new Promise((r) => setTimeout(r, 450));
 		expect(ws.sent.some((f) => f.type === "data" && f.conn === 0x8000)).toBe(true);
 
-		// For another info-hash: closed, not a peer.
 		ws.sent = [];
 		ws.deliver({ type: "accept", conn: 0x8001, infoHash: new Uint8Array(20).fill(6), reserved, peerId: new Uint8Array(20), address: addr(40001) });
 		await tick();
 		expect(ws.sent).toContainEqual({ type: "close", conn: 0x8001, reason: CloseReason.NORMAL });
 		expect(mgr.liveCount).toBe(1);
 
-		// The gateway's close ends the peer.
 		ws.deliver({ type: "close", conn: 0x8000, reason: CloseReason.REMOTE_CLOSED });
 		expect(mgr.liveCount).toBe(0);
 

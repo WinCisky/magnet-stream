@@ -20,7 +20,6 @@
 	}: Props = $props();
 </script>
 
-<!-- 44 px tall on touch (`pointer: coarse`), 36 px otherwise (docs/design.md §4.1, §7). -->
 {#if type === "file"}
 	<input
 		bind:this={ref}

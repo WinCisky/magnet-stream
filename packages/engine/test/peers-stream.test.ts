@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PeerBook } from "../src/peer-book.ts";
-import { MAX_STREAM_INFO_BYTES, consumePeerBody, parsePeerLine, parseStreamLine, readPeerBody, type ScoutFacts } from "../src/peers-stream.ts";
+import { MAX_STREAM_INFO_BYTES, parseStreamLine, readPeerBody, type ScoutFacts } from "../src/peers-stream.ts";
 
 function body(...chunks: string[]): ReadableStream<Uint8Array> {
 	return new ReadableStream({
@@ -16,15 +16,15 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 describe("peers stream", () => {
 	it("reads each address once and ignores the done line and garbage", async () => {
 		const got: string[] = [];
-		const n = await consumePeerBody(
+		const { peers: n } = await readPeerBody(
 			body('{"peer":"1.2.3.4:6881"}\n{"peer":"1.2.3.4:6881"}\nnot json\n{"done":true,"count":1}\n{"peer":"[2606:4700:4700::1111]:51413"}\n'),
-			(a) => got.push(a),
+			{ onPeer: (a) => got.push(a) },
 		);
 		expect(n).toBe(3);
 		expect(got).toEqual(["1.2.3.4:6881", "1.2.3.4:6881", "[2606:4700:4700::1111]:51413"]);
-		expect(parsePeerLine('{"peer":"10.0.0.1:80"}')).toBe("10.0.0.1:80");
-		expect(parsePeerLine('{"peer":"example.com:6881"}')).toBeNull();
-		expect(parsePeerLine('{"peer":"1.2.3.4:0"}')).toBeNull();
+		expect(parseStreamLine('{"peer":"10.0.0.1:80"}')).toMatchObject({ kind: "peer", peer: "10.0.0.1:80" });
+		expect(parseStreamLine('{"peer":"example.com:6881"}')).toBeNull();
+		expect(parseStreamLine('{"peer":"1.2.3.4:0"}')).toBeNull();
 	});
 
 	it("reads the scout's facts and ignores unknown fields", () => {
@@ -54,11 +54,9 @@ describe("peers stream", () => {
 			'{"peer":"1.2.3.4:6881","score":0.5,"alive":true,"seed":1}',
 			'{"peer":"1.2.3.4:6881","score":0.5,"rtt":-3}',
 			'{"peer":"1.2.3.4:6881","score":0.5,"rtt":1e12}',
-			// Facts that only a live probe can give, on an address not seen alive.
 			'{"peer":"1.2.3.4:6881","score":0.9,"seed":true}',
 			'{"peer":"1.2.3.4:6881","score":0.9,"alive":false,"md":true}',
 			'{"peer":"1.2.3.4:6881","score":0.9,"alive":true,"seed":true,"have":0.5}',
-			// Facts without a score.
 			'{"peer":"1.2.3.4:6881","alive":true}',
 			'{"peer":"1.2.3.4:6881","score":null}',
 			'{"peer":["1.2.3.4:6881"],"score":0.5}',
@@ -76,21 +74,18 @@ describe("peers stream", () => {
 		const info = new Uint8Array(1000).map((_, i) => i * 7);
 		expect(parseStreamLine(JSON.stringify({ info: b64(info), size: 1000 }))).toEqual({ kind: "info", info });
 		expect(parseStreamLine(JSON.stringify({ info: b64(info) }))).toEqual({ kind: "info", info });
-		// Wrong size, bad base64, empty, unpadded, not a string.
 		expect(parseStreamLine(JSON.stringify({ info: b64(info), size: 999 }))).toBeNull();
 		expect(parseStreamLine(JSON.stringify({ info: "ZDY6bGVuZ3Ro*A==" }))).toBeNull();
 		expect(parseStreamLine(JSON.stringify({ info: "" }))).toBeNull();
 		expect(parseStreamLine(JSON.stringify({ info: "ZDY" }))).toBeNull();
 		expect(parseStreamLine(JSON.stringify({ info: 12 }))).toBeNull();
 		expect(parseStreamLine(JSON.stringify({ info: "ZA=a" }))).toBeNull();
-		// Over 16 MiB decoded.
 		const huge = "A".repeat((Math.ceil(MAX_STREAM_INFO_BYTES / 3) + 1) * 4);
 		expect(parseStreamLine(JSON.stringify({ info: huge }))).toBeNull();
 
 		const infos: Uint8Array[] = [];
 		const other = Uint8Array.of(1, 2, 3);
 		const json = JSON.stringify({ info: b64(info), size: info.length });
-		// Split across chunks anywhere; a second info line is ignored.
 		const r = await readPeerBody(body(json.slice(0, 17), json.slice(17, 900), `${json.slice(900)}\n{"info":"${b64(other)}"}\n`), {
 			onPeer: () => {},
 			onInfo: (i) => infos.push(i),
@@ -122,8 +117,7 @@ describe("peers stream", () => {
 			'{"peer":"8.8.8.9:80","score":0.9,"alive":true}',
 			"garbage",
 		];
-		await consumePeerBody(body(lines.join("\n")), (address: string, scout: ScoutFacts | undefined) => book.add(address, "discovery", 0, scout));
-		// Private address and port < 1024 are refused by the book itself.
+		await readPeerBody(body(lines.join("\n")), { onPeer: (address: string, scout: ScoutFacts | undefined) => book.add(address, "discovery", 0, scout) });
 		expect([...book.entries()].map((p) => p.key).sort()).toEqual(["8.8.8.8:6881", "9.9.9.9:6881"]);
 		expect(book.get("8.8.8.8:6881")!.scout).toEqual({ score: 0.9, alive: true, seed: true });
 		expect(book.counts()).toMatchObject({ scoutAlive: 1, scoutSeeds: 1, scoutDead: 1, scoutUnknown: 0 });

@@ -1,10 +1,3 @@
-//! Minimal bencode decoder (plus a tiny encoder), just enough to read HTTP
-//! tracker responses (BEP 3 / BEP 23), extension-protocol messages (BEP 10)
-//! and torrent info dicts (BEP 9). We don't need the full generality of a
-//! serde-based bencode crate — trackers and peers occasionally send
-//! slightly-off data, so a small hand-rolled reader that's easy to reason
-//! about beats fighting a derive macro.
-
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -19,8 +12,6 @@ pub enum BencodeError {
     TooDeep,
 }
 
-/// Peers are untrusted: without a cap, a message of nothing but `l`s would
-/// recurse once per byte and overflow the stack.
 const MAX_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +63,6 @@ impl Value {
     }
 }
 
-/// Parse a single top-level bencode value, rejecting trailing garbage.
 pub fn parse(data: &[u8]) -> Result<Value, BencodeError> {
     let (value, consumed) = parse_prefix(data)?;
     if consumed != data.len() {
@@ -81,17 +71,12 @@ pub fn parse(data: &[u8]) -> Result<Value, BencodeError> {
     Ok(value)
 }
 
-/// Parse the bencode value at the start of `data` and return it together
-/// with the number of bytes it took. Used for ut_metadata data messages
-/// (BEP 9), where a raw metadata block follows the bencoded dict.
 pub fn parse_prefix(data: &[u8]) -> Result<(Value, usize), BencodeError> {
     let mut pos = 0;
     let value = parse_value(data, &mut pos, 0)?;
     Ok((value, pos))
 }
 
-/// Encode `value`. Dict entries are written in the order given, so callers
-/// must list keys sorted, as the spec requires.
 pub fn encode(value: &Value) -> Vec<u8> {
     let mut out = Vec::new();
     encode_into(value, &mut out);
@@ -239,7 +224,6 @@ mod tests {
 
     #[test]
     fn parses_binary_compact_peers() {
-        // 2 compact IPv4 peers: 1.2.3.4:6881, 5.6.7.8:6882
         let mut peers = vec![1u8, 2, 3, 4, 0x1A, 0xE1];
         peers.extend_from_slice(&[5, 6, 7, 8, 0x1A, 0xE2]);
         let mut data = b"d5:peers12:".to_vec();

@@ -4,10 +4,6 @@ import { libmediaDir } from "../../../scripts/libmedia-dir.mjs";
 import manifest from "../../../scripts/codecs.json";
 import { shippedWasmUrl, wasmFile } from "./codecs";
 
-/**
- * libmedia's own decoder lookup, read from the installed bundle: the
- * `case"decoder":` branch of the function that names its wasm files.
- */
 function libmediaDecoders(): {
 	cases: Map<number, string>;
 	ranges: { from: number; to: number; name: string }[];
@@ -56,7 +52,6 @@ describe("libmedia wasm files", () => {
 			expect(wasmFile("decoder", r.from - 1)).not.toBe(`decode/${r.name}-simd.wasm`);
 			expect(wasmFile("decoder", r.to + 1)).not.toBe(`decode/${r.name}-simd.wasm`);
 		}
-		// Codecs libmedia has no wasm for (subtitles, TrueHD): none.
 		for (const id of [94214, 94216, 86060]) expect(wasmFile("decoder", id)).toBeNull();
 	});
 
@@ -83,7 +78,6 @@ describe("libmedia wasm files", () => {
 		expect(shippedWasmUrl("resampler", undefined, base, true)).toBe("https://site.example/libmedia/resample/resample-simd.wasm");
 		expect(shippedWasmUrl("decoder", 94214, base, true)).toBeNull();
 		expect(shippedWasmUrl("decoder", undefined, base, true)).toBeNull();
-		// No SIMD: the -atomic and plain builds are not shipped.
 		expect(shippedWasmUrl("decoder", 173, base, false)).toBeNull();
 	});
 });

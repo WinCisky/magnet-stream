@@ -10,11 +10,6 @@
 			},
 			size: {
 				default: "h-9 min-w-9 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
-				// At least 44 px tall on touch through a `::after` hit area
-				// (docs/design.md §7; 7 px from the padding box, inside the outline
-				// variant's border); the look stays 32 px. Only vertical: toggles sit
-				// side by side in a ToggleGroup, where a wider hit area would cover
-				// the neighbour.
 				sm: "h-8 min-w-8 px-2.5 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 relative pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1.75",
 				lg: "h-10 min-w-10 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
 			},

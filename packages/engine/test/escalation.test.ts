@@ -1,9 +1,3 @@
-// Swarms with few seeders (M4-06): the escalation state machine on a
-// simulated clock, and the connection manager against a scripted gateway
-// (no network): a healthy swarm never opens the VPS tunnel, few peers or a
-// rate under the bitrate do, a choked seed is waited for, and without a
-// VPS gateway nothing escalates.
-
 import { afterEach, describe, expect, it } from "vitest";
 import { AnnounceStatus, SUBPROTOCOL, decodeMessage, encodeFrames, formatAddress, type Frame } from "@magnet-stream/tunnel-protocol";
 import { makeTorrent, type FakeTorrent } from "@magnet-stream/fake-peer";
@@ -25,7 +19,6 @@ import {
 
 describe("escalation state machine (simulated clock)", () => {
 	const base: EscalationInput = { now: 0, active: true, delivering: 3, scoutExhausted: true, rate: 2_000_000, bitrate: 1_000_000 };
-	/** Feed one input per second from `from` to `to` (inclusive), returning the first escalation and when the warning first showed. */
 	function run(e: Escalation, from: number, to: number, input: Partial<EscalationInput>) {
 		let escalated: { at: number; reason: string } | undefined;
 		let warnedAt: number | undefined;
@@ -55,7 +48,6 @@ describe("escalation state machine (simulated clock)", () => {
 		const r = run(e, 0, 300_000, { delivering: 1 });
 		expect(r.escalated).toEqual({ at: 90_000, reason: "few_peers" });
 		expect(e.reason).toBe("few_peers");
-		// Never again.
 		expect(run(e, 301_000, 600_000, { delivering: 0 }).escalated).toBeUndefined();
 	});
 
@@ -109,7 +101,6 @@ describe("escalation state machine (simulated clock)", () => {
 		});
 	});
 
-	/** Feed one input per second, returning the times of the withdraws and escalations. */
 	function events(e: Escalation, from: number, to: number, input: Partial<EscalationInput>) {
 		const withdrawn: number[] = [];
 		const escalated: number[] = [];
@@ -125,9 +116,7 @@ describe("escalation state machine (simulated clock)", () => {
 		const e = new Escalation();
 		run(e, 0, 90_000, { delivering: 1, ownDelivering: 1 });
 		expect(e.escalated).toBe(true);
-		// The escalation's peers make the swarm look healthy: not a reason to withdraw.
 		expect(events(e, 91_000, 2_000_000, { delivering: 4, ownDelivering: 1 }).withdrawn).toEqual([]);
-		// The session's own peers suffice: 10 min in a row, a streak broken once.
 		expect(events(e, 2_001_000, 2_300_000, { delivering: 4, ownDelivering: 2 }).withdrawn).toEqual([]);
 		events(e, 2_301_000, 2_301_000, { delivering: 4, ownDelivering: 1 });
 		const w = events(e, 2_302_000, 3_000_000, { delivering: 4, ownDelivering: 2 });
@@ -135,7 +124,6 @@ describe("escalation state machine (simulated clock)", () => {
 		expect(e.escalated).toBe(false);
 		expect(e.reason).toBe("few_peers");
 		expect(e.withdrawals).toBe(1);
-		// Thin again: 90 s later it escalates again.
 		const again = events(e, 3_001_000, 3_200_000, { delivering: 1, ownDelivering: 1 });
 		expect(again.escalated).toEqual([3_091_000]);
 		expect(again.withdrawn).toEqual([]);
@@ -159,13 +147,8 @@ describe("escalation state machine (simulated clock)", () => {
 	});
 });
 
-// ---------------------------------------------------------------------------
-// A scripted gateway: tunnels to "peers" that live in the test.
-
 interface PeerScript {
-	/** Unchoke this long after connecting (default 0); Infinity: never. */
 	unchokeAfterMs?: number;
-	/** Each requested block is answered this long after the previous one (default 5 ms). */
 	gapMs?: number;
 }
 
@@ -215,13 +198,7 @@ const msg = (id: number, payload: Uint8Array = new Uint8Array(0)) => {
 class FakeGateways {
 	readonly sockets: FakeSocket[] = [];
 	readonly peers = new Map<string, PeerScript>();
-	/** Gateways (by host:port) that answer `announce` with this status (others: UNSUPPORTED). */
 	readonly announceStatus = new Map<string, number>();
-	/**
-	 * Gateways (by host:port) that misbehave (M4-10): `refuse` the upgrade
-	 * (error, close 1006, never open), stay `silent` on `announce`, or close
-	 * the WebSocket with a code on `announce`.
-	 */
 	readonly broken = new Map<string, "refuse" | "silent" | { closeOnAnnounce: number }>();
 	readonly timers = new Set<ReturnType<typeof setTimeout>>();
 	readonly torrent: FakeTorrent;
@@ -229,10 +206,8 @@ class FakeGateways {
 		this.torrent = torrent;
 	}
 
-	/** Sessions (`?session=`) past their length cap: upgrades to them are refused (the gateways' 410). */
 	readonly expired = new Set<string>();
 
-	/** End `session` at its length cap on `host`: every WebSocket of it closes with 4001. */
 	expire(host: string, session: string): void {
 		this.expired.add(session);
 		for (const ws of this.on(host)) if (new URL(ws.url).searchParams.get("session") === session) ws.close(4001);
@@ -295,7 +270,6 @@ class FakeGateways {
 
 	private readonly conns = new Map<string, { buf: Uint8Array; script: PeerScript; unchoked: boolean; queue: number[][]; busy: boolean }>();
 
-	/** A peer "connected" through `ws` as `conn` (outbound open, or inbound accept). */
 	connect(ws: FakeSocket, conn: number, script: PeerScript, accept?: Frame): void {
 		const key = `${this.sockets.indexOf(ws)}:${conn}`;
 		const state = { buf: new Uint8Array(0), script, unchoked: false, queue: [] as number[][], busy: false };
@@ -417,7 +391,6 @@ describe("connection manager escalation (scripted gateway)", () => {
 		await until(() => mgr!.diagnostics().paths.cloudflare.downloaded > 256 * 1024);
 		const first = mgr!.sessionId;
 		world!.expire("primary.test:8787", first);
-		// The download completes on WebSockets of a new session; the old one is never asked again.
 		expect(await rec.done).toBe(true);
 		expect(mgr!.sessionId).not.toBe(first);
 		expect(mgr!.sessionRenewals).toBe(1);
@@ -435,7 +408,6 @@ describe("connection manager escalation (scripted gateway)", () => {
 		await until(() => mgr!.swarmHealth().escalation === "joined");
 		const ended = new URL(world!.on("vps.test:8080")[0].url).searchParams.get("session")!;
 		world!.expire("vps.test:8080", ended);
-		// At once (no 5 s retry delay), in another session.
 		await until(() => world!.on("vps.test:8080").length === 2, 2_000);
 		await until(() => mgr!.swarmHealth().escalation === "joined");
 		expect(new URL(world!.on("vps.test:8080")[1].url).searchParams.get("session")).not.toBe(ended);
@@ -476,21 +448,18 @@ describe("connection manager escalation (scripted gateway)", () => {
 		expect(new URL(vps[0].url).pathname).toBe("/v1/tunnel");
 		const announce = vps[0].sent.find((f) => f.type === "announce");
 		expect(announce).toMatchObject({ type: "announce", conn: 0, infoHash: torrent.infoHash, trackers });
-		// Nothing else went to the VPS: no dial, no data.
 		expect(vps[0].sent.every((f) => f.type === "announce" || f.type === "ping")).toBe(true);
 		expect(mgr!.swarmHealth()).toMatchObject({ escalation: "joined", reason: "few_peers" });
 		expect(mgr!.diagnostics().escalation).toMatchObject({ state: "joined", reason: "few_peers", upgrades: 1 });
 
-		// An inbound peer: a connection like the others (picker, choker and upload).
 		const accept: Frame = { type: "accept", conn: 0x8000, infoHash: torrent.infoHash, reserved: new Uint8Array(8), peerId: new Uint8Array(20).fill(3), address: { family: 4, ip: Uint8Array.of(127, 0, 0, 1), port: 40_000 } };
 		world!.connect(vps[0], 0x8000, { gapMs: 2 }, accept);
 		await until(() => mgr!.swarmHealth().inbound === 1);
 		expect(await rec.done).toBe(true);
 		const toInbound = vps[0].sent.filter((f) => f.type === "data" && f.conn === 0x8000);
 		const ids = toInbound.flatMap((f) => (f.type === "data" ? [...splitIds(f.payload)] : []));
-		expect(ids).toContain(5); // our bitfield: it is offered pieces like any peer
-		expect(ids).toContain(6); // and asked for blocks
-		// Bytes by path (M4-08): the dialled seed through Cloudflare, the inbound peer through the VPS.
+		expect(ids).toContain(5);
+		expect(ids).toContain(6);
 		const paths = mgr!.diagnostics().paths;
 		expect(paths.cloudflare.connections).toBe(1);
 		expect(paths.vps.connections).toBe(1);
@@ -531,7 +500,6 @@ describe("connection manager escalation (scripted gateway)", () => {
 		await until(() => mgr!.swarmHealth().reason !== null);
 		expect(mgr!.swarmHealth().reason).toBe("slow");
 		await until(() => world!.on("vps.test:8080").length === 1);
-		// UNSUPPORTED: the tunnel is closed again, and the session says so.
 		await until(() => mgr!.swarmHealth().escalation === "unavailable");
 		expect(world!.on("vps.test:8080")[0].readyState).toBe(3);
 	});
@@ -544,7 +512,6 @@ describe("connection manager escalation (scripted gateway)", () => {
 		expect(classifyVpsFailure(new TunnelSessionError(1006, "x"))).toEqual({ outcome: "closed", key: "1006" });
 		expect(classifyVpsFailure(new TunnelSessionError(99_999, "x"))).toEqual({ outcome: "closed", key: "other" });
 		expect(classifyVpsFailure(new TunnelAnnounceTimeoutError())).toEqual({ outcome: "closed", key: "no_answer" });
-		// Before any WebSocket (a URL the runtime refused): not opened.
 		expect(classifyVpsFailure(new SyntaxError("bad url"))).toEqual({ outcome: "notOpened", key: "error" });
 		expect(announceStatusName(AnnounceStatus.UNSUPPORTED)).toBe("unsupported");
 		expect(announceStatusName(AnnounceStatus.LIMIT_REACHED)).toBe("limit_reached");
@@ -574,7 +541,6 @@ describe("connection manager escalation (scripted gateway)", () => {
 			const e = mgr!.diagnostics().escalation;
 			expect(e.attempts).toEqual(c.expected);
 			expect(e.upgrades).toBe(1);
-			// Names and codes only: no address, URL or info-hash.
 			expect(JSON.stringify(e.attempts)).not.toMatch(/vps\.test|127\.0\.0\.1|[0-9a-f]{40}/);
 			mgr!.stop();
 			world!.stop();
@@ -582,15 +548,12 @@ describe("connection manager escalation (scripted gateway)", () => {
 	});
 
 	it("counts a VPS WebSocket that closes after joining, with its close code (M4-10)", async () => {
-		// Slow enough to still be downloading when the VPS comes back (5 s later).
 		const { meta } = await setup({ peers: [{ gapMs: 80 }], size: 2 * 1024 * 1024, escalation: { gatewayUrl: VPS, escalateAfterMs: 200 } });
 		world!.announceStatus.set("vps.test:8080", AnnounceStatus.ACTIVE);
 		mgr!.recover({ offset: 0, size: meta.totalLength });
 		await until(() => mgr!.swarmHealth().escalation === "joined");
-		// The gateway shuts down (code 4002): counted once, as closed after opening.
 		world!.on("vps.test:8080")[0].close(4002);
 		expect(mgr!.diagnostics().escalation.attempts).toEqual({ notOpened: {}, closed: { "4002": 1 }, refused: {} });
-		// It comes back after the retry delay: a second upgrade, joined again.
 		await until(() => world!.on("vps.test:8080").length === 2, 8_000);
 		await until(() => mgr!.swarmHealth().escalation === "joined");
 		expect(mgr!.diagnostics().escalation).toMatchObject({ upgrades: 2, attempts: { notOpened: {}, closed: { "4002": 1 }, refused: {} } });
@@ -603,7 +566,6 @@ describe("connection manager escalation (scripted gateway)", () => {
 		await until(() => world!.on("vps.test:8080").length === 1);
 		await until(() => Object.keys(mgr!.diagnostics().escalation.attempts.closed).length > 0);
 		const failedAt = Date.now();
-		// First retry after VPS_RETRY_MS (5 s); counted twice it would wait 10 s.
 		await until(() => world!.on("vps.test:8080").length === 2, 8_000);
 		expect(Date.now() - failedAt).toBeLessThan(8_000);
 		expect(mgr!.swarmHealth().escalation).toBe("joining");
@@ -614,7 +576,6 @@ describe("connection manager escalation (scripted gateway)", () => {
 		world!.broken.set("vps.test:8080", "silent");
 		const rec = mgr!.recover({ offset: 0, size: meta.totalLength });
 		await until(() => world!.on("vps.test:8080")[0]?.sent.some((f) => f.type === "announce") === true);
-		// The file completes before the gateway answers, and the page suspends the session: it retires the VPS WebSocket.
 		expect(await rec.done).toBe(true);
 		mgr!.suspend();
 		await until(() => world!.on("vps.test:8080")[0].readyState === 3);
@@ -643,21 +604,17 @@ describe("connection manager escalation (scripted gateway)", () => {
 			escalation: { gatewayUrl: VPS, escalateAfterMs: 300, withdrawAfterMs: 400 },
 		});
 		world!.announceStatus.set("vps.test:8080", AnnounceStatus.ACTIVE);
-		// Under the bitrate: escalates ("slow")...
 		mgr!.setBitrate(500_000_000);
 		const rec = mgr!.recover({ offset: 0, size: meta.totalLength });
 		await until(() => mgr!.swarmHealth().escalation === "joined");
 		const vps = world!.on("vps.test:8080")[0];
 		expect(vps.sent.some((f) => f.type === "withdraw")).toBe(false);
-		// ...then the session's own peers are fast enough (a lower bitrate): withdraws after 400 ms.
 		const healthyAt = Date.now();
 		mgr!.setBitrate(10_000);
 		await until(() => mgr!.swarmHealth().escalation === "left");
 		expect(Date.now() - healthyAt).toBeGreaterThanOrEqual(350);
-		// No peer on it: the VPS WebSocket is closed, which ends the announce on the gateway.
 		await until(() => vps.readyState === 3);
 		expect(mgr!.diagnostics().escalation).toMatchObject({ state: "left", reason: "slow", withdrawals: 1 });
-		// Slow again: a new escalation, a new VPS WebSocket.
 		mgr!.setBitrate(500_000_000);
 		await until(() => mgr!.swarmHealth().escalation === "joined");
 		expect(world!.on("vps.test:8080")).toHaveLength(2);
@@ -678,7 +635,6 @@ describe("connection manager escalation (scripted gateway)", () => {
 		const accept: Frame = { type: "accept", conn: 0x8000, infoHash: torrent.infoHash, reserved: new Uint8Array(8), peerId: new Uint8Array(20).fill(3), address: { family: 4, ip: Uint8Array.of(127, 0, 0, 1), port: 40_000 } };
 		world!.connect(vps, 0x8000, { gapMs: 30 }, accept);
 		await until(() => mgr!.swarmHealth().inbound === 1);
-		// The inbound peer's bytes do not count: the three dialled seeds are enough on their own.
 		mgr!.setBitrate(10_000);
 		await until(() => mgr!.swarmHealth().escalation === "left");
 		await until(() => vps.sent.some((f) => f.type === "withdraw"));
@@ -698,7 +654,6 @@ describe("connection manager escalation (scripted gateway)", () => {
 	});
 
 	it("waits for a choked seed past the choke grace instead of replacing it", async () => {
-		// One socket, full: 5 seeds that never unchoke and one that unchokes late; a candidate waits.
 		const late = 450;
 		const { meta, addresses } = await setup({
 			peers: [{ unchokeAfterMs: late, gapMs: 2 }, ...Array.from({ length: 5 }, () => ({ unchokeAfterMs: Infinity })), { gapMs: 2 }],
@@ -706,7 +661,6 @@ describe("connection manager escalation (scripted gateway)", () => {
 		});
 		const rec = mgr!.recover({ offset: 0, size: meta.totalLength });
 		expect(await rec.done).toBe(true);
-		// The late seed stayed connected (never redialled) and delivered.
 		const opens = world!.sockets.flatMap((s) => s.sent.filter((f) => f.type === "open" && formatAddress(f.address) === addresses[0]));
 		expect(opens).toHaveLength(1);
 		expect(mgr!.book.get(addresses[0])?.delivered ?? 0).toBeGreaterThan(0);

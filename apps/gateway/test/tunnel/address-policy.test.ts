@@ -38,7 +38,7 @@ describe("address policy", () => {
 		expect(verdict("::ffff:8.8.8.8")).toBe("ok");
 		expect(verdict("64:ff9b::192.168.0.1")).toBe("forbidden_address");
 		expect(verdict("64:ff9b::8.8.8.8")).toBe("ok");
-		expect(verdict("2002:c0a8:0101::1")).toBe("forbidden_address"); // 6to4 of 192.168.1.1
+		expect(verdict("2002:c0a8:0101::1")).toBe("forbidden_address");
 		expect(verdict("2002:0808:0808::1")).toBe("ok");
 	});
 

@@ -1,8 +1,3 @@
-// checkLayout (checks.ts) over synthetic metrics: each rule fires on what it
-// is about, and stays quiet on its negative control (the exclusions of
-// design.md included). The measuring side (metrics.ts, in a browser) is
-// proven by selftest.ts at the start of every e2e:layout run.
-
 import { describe, expect, it } from "vitest";
 import { checkLayout, type StateExpectations, type Violation } from "./checks.ts";
 import type { PageMetrics, Target, TextIssue } from "./metrics.ts";
@@ -87,7 +82,6 @@ describe("checkLayout", () => {
 
 	it("target-size: a disabled control that can't take focus is exempt; an aria-disabled one is measured like any other", () => {
 		expect(checkLayout(metrics({ targets: [target({ disabled: true, hit: { width: 32, height: 32 } })] }), "mobile")).toEqual([]);
-		// aria-disabled is not `disabled` in metrics.ts: it keeps its size requirement.
 		expect(rules(checkLayout(metrics({ targets: [target({ name: "Download", hit: { width: 32, height: 32 } })] }), "mobile"))).toEqual(["target-size"]);
 	});
 
@@ -123,7 +117,6 @@ describe("checkLayout", () => {
 			expect(checkLayout(metrics({ targets: [seek] }), "mobile", want)).toEqual([]);
 			expect(rules(checkLayout(metrics({ targets: [] }), "mobile", want))).toEqual(["missing"]);
 			expect(rules(checkLayout(metrics({ targets: [{ ...seek, disabled: true }] }), "mobile", want))).toEqual(["missing"]);
-			// Behind an open menu: not measured.
 			const behind = checkLayout(metrics({ overlayOpen: true, targets: [{ ...seek, hit: null, underOverlay: true }] }), "mobile", { ...want, modal: true });
 			expect(rules(behind)).toEqual(["missing"]);
 		});

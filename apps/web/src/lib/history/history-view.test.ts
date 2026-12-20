@@ -1,6 +1,3 @@
-// The History tab's row helpers (U2-04): time since opened, the name shown,
-// and the magnet re-validated before a row is opened.
-
 import { describe, expect, it } from "vitest";
 import { entryName, openedAgo, reopenTarget } from "./history-view";
 

@@ -1,8 +1,3 @@
-// Reciprocation (M3-12): the choker on a simulated clock (regular slots,
-// optimistic slot, seeds never), request validation before any read, the
-// token bucket, the uploader's rate cap and its stop when the download is
-// not active, the upload-off behaviour, and the lazy flush policy.
-
 import { describe, expect, it } from "vitest";
 import type { Frame } from "@magnet-stream/tunnel-protocol";
 import { BufferedTransport } from "../src/transport.ts";
@@ -23,7 +18,6 @@ describe("choker", () => {
 		expect([...c.regular].sort()).toEqual(["a", "b", "c", "d"]);
 		expect(first.size).toBe(5);
 		expect(["e", "f"]).toContain(c.optimistic);
-		// e overtakes a, but regular slots only move at the next 10 s mark.
 		peers[4] = peer("e", 1000);
 		c.tick(peers, 105_000);
 		expect(c.regular.has("e")).toBe(false);
@@ -42,7 +36,6 @@ describe("choker", () => {
 
 	it("rotates the optimistic slot every 30 s, and favours new connections", () => {
 		const peers = [peer("old", 0, { connectedAt: 0 }), peer("fresh", 0, { connectedAt: 200_000 })];
-		// Weights: old 1, fresh 3. 0.2 of 4 falls in old's share, 0.5 in fresh's.
 		const draws = [0.5, 0.2];
 		const c = new Choker({ random: () => draws.shift() ?? 0 });
 		c.tick(peers, 210_000);
@@ -50,9 +43,7 @@ describe("choker", () => {
 		c.tick(peers, 239_999);
 		expect(c.optimistic).toBe("fresh");
 		c.tick(peers, 240_000);
-		// Rotation excludes the current holder.
 		expect(c.optimistic).toBe("old");
-		// Its peer leaves: redrawn at once.
 		c.tick([peers[1]], 241_000);
 		expect(c.optimistic).toBe("fresh");
 	});
@@ -93,7 +84,6 @@ describe("request validation", () => {
 		expect(checkRequest({ piece: 0, begin: 0, length: BLOCK + 1 }, ctx())).toBe("too_large");
 		expect(checkRequest({ piece: 0, begin: 0, length: 0 }, ctx())).toBe("too_large");
 		expect(checkRequest({ piece: 0, begin: 24 * 1024, length: BLOCK }, ctx())).toBe("bad_range");
-		// The last piece is 4 KiB.
 		expect(checkRequest({ piece: 3, begin: 0, length: 8 * 1024 }, ctx())).toBe("bad_range");
 		expect(checkRequest({ piece: 1, begin: 0, length: BLOCK }, ctx())).toBe("missing");
 		expect(checkRequest({ piece: 0, begin: 0, length: BLOCK }, ctx({ queued: 250 }))).toBe("queue_full");
@@ -112,7 +102,6 @@ describe("token bucket", () => {
 	});
 });
 
-/** A connection as the uploader sees it, recording what it sends. */
 class FakePeer implements UploadPeer {
 	fast = true;
 	closed = false;
@@ -191,7 +180,6 @@ describe("uploader", () => {
 		await flush();
 		expect(t.peer.sent.slice(1)).toEqual(["piece 0:0", `piece 1:${BLOCK}`]);
 		expect(t.up.stats.bytes).toBe(2 * BLOCK);
-		// A new verified piece is announced to the peers that lack it.
 		t.peer.pieces.add(9);
 		t.source.has = (p) => p <= 3 || p === 8 || p === 9;
 		expect(t.up.offer(8)).toBe(true);
@@ -203,18 +191,16 @@ describe("uploader", () => {
 
 	it("rejects bad requests without ever reading the store", async () => {
 		const t = setup();
-		// Choked: rejected (fast), not read.
 		t.up.onRequest("p", 0, 0, BLOCK);
 		t.up.tick(true, () => 0);
-		t.up.onRequest("p", 7, 0, BLOCK); // missing
-		t.up.onRequest("p", 0, 60 * 1024, BLOCK); // past the piece
-		t.up.onRequest("p", 0, 0, 32 * 1024); // too large
-		t.up.onRequest("p", 99, 0, BLOCK); // no such piece
+		t.up.onRequest("p", 7, 0, BLOCK);
+		t.up.onRequest("p", 0, 60 * 1024, BLOCK);
+		t.up.onRequest("p", 0, 0, 32 * 1024);
+		t.up.onRequest("p", 99, 0, BLOCK);
 		await flush();
 		expect(t.source.reads).toBe(0);
 		expect(t.peer.sent.filter((m) => m.startsWith("reject"))).toHaveLength(5);
 		expect(t.up.stats.refused).toEqual({ choked: 1, missing: 1, bad_range: 1, too_large: 1, bad_piece: 1 });
-		// Without the fast extension: ignored, no reject.
 		t.peer.fast = false;
 		t.up.onRequest("p", 7, 0, BLOCK);
 		expect(t.peer.sent.filter((m) => m.startsWith("reject"))).toHaveLength(5);
@@ -225,7 +211,6 @@ describe("uploader", () => {
 		const t = setup({ rate: BLOCK, maxReads: 1 });
 		t.up.tick(true, () => 0);
 		for (let i = 0; i < 300; i++) t.up.onRequest("p", i % 4, (i % 4) * BLOCK, BLOCK);
-		// Duplicates are dropped; distinct blocks: 16 of them here.
 		expect(t.up.queuedFor("p")).toBeLessThanOrEqual(16);
 		const u = setup({ rate: BLOCK, maxReads: 1, maxQueuedRequests: 10 }, Array.from({ length: 64 }, (_, i) => i));
 		u.up.tick(true, () => 0);
@@ -245,7 +230,6 @@ describe("uploader", () => {
 		let sentAt0 = 0;
 		for (let second = 0; second < 10; second++) {
 			for (let step = 0; step < 4; step++) {
-				// Keep the queue full.
 				for (let p = 0; p < 64; p++) for (let b = 0; b < 4; b++) t.up.onRequest("p", p, b * BLOCK, BLOCK);
 				t.advance(250);
 				t.up.tick(true, () => 0);
@@ -257,7 +241,6 @@ describe("uploader", () => {
 		expect(t.peer.bytes).toBeLessThanOrEqual(rate * 10 + burst);
 		expect(t.peer.bytes).toBeGreaterThan(rate * 8);
 		expect(sentAt0).toBeLessThanOrEqual(rate + burst);
-		// The download completes (or the session idles): everyone is choked and nothing more is sent.
 		t.up.tick(false, () => 0);
 		expect(t.peer.amChoking).toBe(true);
 		const before = t.peer.bytes;
@@ -281,7 +264,6 @@ describe("uploader", () => {
 		await flush();
 		expect(t.peer.sent).toEqual(["metadata-reject 0"]);
 		expect(t.source.reads).toBe(0);
-		// Turned on: the pieces are announced; turned off again: choked.
 		t.up.setEnabled(true);
 		expect(t.peer.sent.filter((m) => m.startsWith("have")).length).toBe(5);
 		t.up.tick(true, () => 0);
@@ -445,7 +427,6 @@ describe("lazy flush policy", () => {
 		const c = clock();
 		const sent: Frame[][] = [];
 		const b = new UpstreamBatcher({ intervalMs: 400, lazyMs: 2_000, now: c.now, setTimer: c.setTimer, clearTimer: c.clearTimer, send: (f) => sent.push(f) });
-		// Upload only, for 10 s, a frame every 100 ms: at most 5 messages.
 		for (let i = 0; i < 100; i++) {
 			b.enqueue([data(1, 10)], "lazy");
 			c.advance(100);
@@ -453,7 +434,6 @@ describe("lazy flush policy", () => {
 		expect(sent.length).toBeLessThanOrEqual(5);
 		expect(sent.length).toBeGreaterThanOrEqual(4);
 		expect(b.lazyMessages).toBe(sent.length);
-		// A normal frame takes the waiting lazy ones along, within 400 ms.
 		const before = sent.length;
 		b.enqueue([data(2, 5)], "lazy");
 		b.enqueue([{ type: "ping", conn: 0, payload: new Uint8Array(0) }]);

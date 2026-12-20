@@ -1,11 +1,3 @@
-// Peers that corrupt, through wrangler dev (M3-02): in a swarm with honest
-// peers and one that serves corrupted blocks, every piece handed over is
-// verified, the corrupting peer is excluded after two failed pieces and
-// never dialled again, the honest peers that shared mixed pieces with it
-// keep their standing, and the download completes. v1 isolates the
-// culprit of a mixed piece by fetching it from one peer; v2 names it from
-// the piece's leaf hashes.
-
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeTorrent, startFakePeer, type FakePeer, type FakeTorrent } from "@magnet-stream/fake-peer";
 import { freePort, startWranglerDev, type WranglerDev } from "@magnet-stream/harness";
@@ -27,7 +19,6 @@ afterAll(async () => {
 });
 
 async function swarm(torrent: FakeTorrent) {
-	// A shallow queue spreads each piece's 16 blocks over several peers: mixed pieces.
 	const [honestA, honestB, corrupt] = await Promise.all([
 		startFakePeer({ torrent, reqq: 8 }),
 		startFakePeer({ torrent, reqq: 8 }),
@@ -62,7 +53,6 @@ describe("a peer that corrupts", () => {
 		expect(result.verified).toHaveLength(meta.pieceCount);
 		expect(result.corrupt).toEqual([]);
 		expect(result.missing).toEqual([]);
-		// Nothing unverified reached onPiece: every piece is the source's bytes.
 		expect(delivered.size).toBe(meta.pieceCount);
 		expectSource(torrent, meta.pieceLength, delivered);
 		expect(result.hashFailures).toBeGreaterThanOrEqual(1);
@@ -72,7 +62,6 @@ describe("a peer that corrupts", () => {
 		expect(mgr.book.isBanned(corrupt.addr)).toBe(true);
 		expect(mgr.strikesOf(honestA.addr) + mgr.strikesOf(honestB.addr)).toBe(0);
 		expect(mgr.book.isBanned(honestA.addr) || mgr.book.isBanned(honestB.addr)).toBe(false);
-		// The pieces it spoiled were shared with honest peers (mixed), and resolved without striking them.
 		expect(mgr.attributionCounts.mixed).toBeGreaterThan(0);
 		expect(corrupt.stats.connections).toBe(1);
 	}, 90_000);

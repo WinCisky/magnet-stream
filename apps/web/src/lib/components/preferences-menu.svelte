@@ -6,8 +6,6 @@
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
 	import { onPreferenceChange, readPreference, writePreference, type Preference } from "$lib/settings/preferences";
 
-	// The three preferences (docs/design.md §5.1), all off by default. Changes
-	// are kept at once; the menu stays open while switches are toggled.
 	const ROWS: { name: Preference; label: string; description: string }[] = [
 		{ name: "shareWithPeers", label: "Share with peers", description: "Upload pieces you have to peers that send you pieces." },
 		{
@@ -20,7 +18,6 @@
 
 	let values: Record<Preference, boolean> = $state({ shareWithPeers: false, savePieces: false, incognito: false });
 
-	// localStorage is the browser's: read once mounted, then follow changes.
 	onMount(() => {
 		for (const { name } of ROWS) values[name] = readPreference(name);
 		const stops = ROWS.map(({ name }) => onPreferenceChange(name, (on) => (values[name] = on)));

@@ -1,6 +1,3 @@
-// Property tests: the decoder never throws, never loops, and agrees with
-// the encoder on every well-formed message.
-
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { FrameDecoder, decodeMessage, encodeFrames, frameToJson, type Frame } from "../src/index.ts";

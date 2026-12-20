@@ -1,6 +1,3 @@
-// Integration: PeerConnection + downloadAll over a direct TCP transport to
-// the fake peer.
-
 import { afterEach, describe, expect, it } from "vitest";
 import { makeTorrent, startFakePeer, type FakePeer, type PeerBehaviour } from "@magnet-stream/fake-peer";
 import { MSG, PeerConnection, WireParser, downloadAll, geometryOf, parseInfoDict, type Metainfo } from "../src/index.ts";
@@ -23,7 +20,6 @@ afterEach(async () => {
 	await Promise.all(peers.splice(0).map((p) => p.close()));
 });
 
-/** Ids of every message we sent (after the handshake). */
 function sentIds(t: TcpTransport): number[] {
 	const parser = new WireParser({ pieceCount: torrent.pieceCount, pieceLength: torrent.pieceLength, totalLength: torrent.totalLength });
 	const ids: number[] = [];
@@ -47,7 +43,6 @@ describe("download from one peer", () => {
 		for (const [p, data] of delivered) {
 			expect(Buffer.from(data).equals(Buffer.from(torrent.data.subarray(p * torrent.pieceLength, (p + 1) * torrent.pieceLength)))).toBe(true);
 		}
-		// Fast on both sides: have-none first; no uploader, so never unchoke, bitfield, have or piece (as M1-06).
 		const ids = sentIds(transport);
 		expect(ids[0]).toBe(MSG.HAVE_NONE);
 		expect(ids.filter((id) => [MSG.UNCHOKE, MSG.PIECE, MSG.BITFIELD, MSG.HAVE, MSG.HAVE_ALL].includes(id as 1))).toEqual([]);
@@ -72,7 +67,6 @@ describe("download from one peer", () => {
 		expect(delivered).not.toContain(1);
 		expect(delivered).not.toContain(4);
 		expect(delivered).toHaveLength(torrent.pieceCount - 2);
-		// Each was tried twice (one retry) before giving up.
 		expect(corrupt.sort()).toEqual([1, 1, 4, 4]);
 		conn.close();
 	});

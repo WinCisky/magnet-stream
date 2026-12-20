@@ -42,7 +42,6 @@ describe("stable formatters", () => {
 		expect(formatBytesFixed(1536 * 1024)).toBe("1.5\u00a0MB");
 		expect(formatBytesFixed(123.4 * 1024 ** 2)).toBe("123.4\u00a0MB");
 		expect(formatBytesFixed(999.94 * 1024)).toBe("999.9\u00a0KB");
-		// 999.96 KB would round to 1000.0: it steps up to MB instead.
 		expect(formatBytesFixed(999.96 * 1024)).toBe("1.0\u00a0MB");
 		expect(formatBytesFixed(1.4 * 1024 ** 3)).toBe("1.4\u00a0GB");
 		expect(formatRateFixed(2.1 * 1024 ** 2)).toBe("2.1\u00a0MB/s");

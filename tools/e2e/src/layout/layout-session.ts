@@ -1,39 +1,3 @@
-// Layout e2e (U5-05; the screenshots of the U5-01 audit, docs/design-audit.md):
-// every screen and state of docs/design.md (states.ts) at both reference
-// viewports, 375×667 (touch: `isMobile`, `hasTouch`, so `pointer: coarse`)
-// and 1920×1080, in light and dark, measured (metrics.ts) and checked
-// (checks.ts): no horizontal overflow, every interactive target reachable
-// at its centre and, at 375, with a hit area of at least 44 × 44 px, no
-// text clipped, cut where design.md doesn't cut it, or covered; and each
-// state's own targets shown (`expect`), its menu or dialog open (`modal`).
-// First a self-test (selftest.ts): a synthetic page with a known problem
-// per rule; the run fails if the checks miss one or flag a control.
-//
-//   chromium (system or CHROMIUM_PATH) + fake peers + /peers stub + wrangler dev + the site's production build (Cast test hook on)
-//
-// Each state gets its own browser context (its own OPFS, IndexedDB and
-// localStorage) per viewport, with the fake Cast adapter installed
-// (cast-fake.ts; no device until a state says so). The theme is the
-// system's (mode-watcher's default `system` mode): the context's colour
-// scheme, switched with emulateMedia, and checked on <html class="dark">.
-// Both themes are measured and checked, not only shot: the theme changes
-// only colours by design (§3 tokens, §7 motion), but a check costs well
-// under a second, so nothing is taken on trust.
-//
-// Writes tools/e2e/results/layout/ (a full run removes the last run's
-// screenshots and metrics.json first; `--only` replaces its own states'
-// screenshots and their records in metrics.json, and keeps the rest):
-// - `<state>-<width>-<light|dark>.png`: the full page, or the viewport for
-//   a state with a menu, dialog or tooltip open (`-FAILED.png`: where a
-//   state that couldn't be reached stopped);
-// - `metrics.json`: per state, viewport and theme, what was measured
-//   (metrics.ts) and what failed (checks.ts).
-//
-// `-- --only <regexp>`: only the states whose name matches. Exit 1 when a
-// state can't be reached or a check fails, after every state ran, with the
-// offending elements listed per state × viewport (fixture names only: no
-// magnet, info-hash or address is printed).
-
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -50,13 +14,7 @@ import { CAST_TIMEOUTS, STATES, VIEWPORTS, type LayoutState, type Viewport } fro
 const OUT = join(ROOT, "tools/e2e/results/layout");
 const THEMES = ["light", "dark"] as const;
 type Theme = (typeof THEMES)[number];
-/** One state at one viewport, both themes (the slowest, a cast on the complete clip, takes about 10 s). */
 const RUN_TIMEOUT_MS = 180_000;
-/**
- * The whole session, site build included (about 5 min on a laptop). CI runs
- * it last in the e2e:browser-2 job (25 min, .github/workflows/ci.yml), after
- * sessions that take about 5 min there: 12 min leaves that job room.
- */
 const TOTAL_TIMEOUT_MS = 12 * 60_000;
 
 const chromiumPath = findChromium();
@@ -70,7 +28,6 @@ interface ShotRecord {
 	area: LayoutState["area"];
 	viewport: Viewport;
 	size: string;
-	/** Reached and shot in both themes. */
 	reached: boolean;
 	error?: string;
 	ms: number;
@@ -96,7 +53,6 @@ async function main(): Promise<void> {
 		const base = `http://localhost:${port}/`;
 		dev = await startSiteGateway(`http://localhost:${port}`);
 		mkdirSync(OUT, { recursive: true });
-		// A full run starts clean; `--only` replaces its own states' files and merges metrics.json.
 		const own = (f: string) => states.some((st) => f.startsWith(`${st.name}-`) && /^-(375|1920)-[a-zA-Z]+\.png$/.test(f.slice(st.name.length)));
 		for (const f of readdirSync(OUT)) {
 			if (only ? own(f) : f.endsWith(".png") || f === "metrics.json") rmSync(join(OUT, f));
@@ -110,7 +66,6 @@ async function main(): Promise<void> {
 		const browser = await chromium.launch({ executablePath: chromiumPath, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
 		const records: ShotRecord[] = [];
 		try {
-			// The checks themselves first, on a synthetic page with a known problem per rule (selftest.ts).
 			await selfTest(browser);
 			console.log("layout: self-test ok (every rule fires on its case, none on its control)");
 			for (const state of states) {
@@ -145,7 +100,6 @@ async function main(): Promise<void> {
 	}
 }
 
-/** metrics.json: this run's records; with `--only` (`merge`), in place of the same state × viewport of the last run's, the others kept. */
 function writeMetrics(records: ShotRecord[], merge: boolean): void {
 	const file = join(OUT, "metrics.json");
 	let all = records;
@@ -154,13 +108,11 @@ function writeMetrics(records: ShotRecord[], merge: boolean): void {
 			const kept = (JSON.parse(readFileSync(file, "utf8")) as { states: ShotRecord[] }).states.filter((o) => !records.some((r) => r.state === o.state && r.viewport === o.viewport));
 			all = [...kept, ...records];
 		} catch {
-			// Unreadable: this run's records only.
 		}
 	}
 	writeFileSync(file, JSON.stringify({ generatedAt: new Date().toISOString(), states: all }, null, "\t"));
 }
 
-/** Every violation of a record, each with the themes it shows in. */
 function violations(r: ShotRecord): { themes: Theme[]; v: Violation }[] {
 	const out: { themes: Theme[]; v: Violation }[] = [];
 	for (const theme of THEMES) {
@@ -186,14 +138,12 @@ function report(r: ShotRecord): void {
 	for (const { themes, v } of all) console.log(`       [${themes.join(", ")}] ${v.rule}: ${v.detail}`);
 }
 
-/** Wait until the page is still: finite animations and transitions (a menu's zoom-in, a theme's colours) done, then two frames painted. */
 async function settle(page: Page): Promise<void> {
 	type Anim = { effect: { getTiming(): { iterations: number } } | null; finished: Promise<unknown> };
 	type G = { document: { getAnimations(): Anim[] }; requestAnimationFrame(cb: () => void): void };
 	await page.evaluate(async () => {
 		const g = globalThis as unknown as G;
 		const finite = g.document.getAnimations().filter((a) => (a.effect?.getTiming().iterations ?? Infinity) !== Infinity);
-		// Bounded: an animation paused for good mustn't hang the run (5 s is 25 times the longest transition, §7).
 		await Promise.race([Promise.all(finite.map((a) => a.finished.catch(() => {}))), new Promise((r) => setTimeout(r, 5_000))]);
 		await new Promise<void>((r) => g.requestAnimationFrame(() => g.requestAnimationFrame(r)));
 	});
@@ -209,7 +159,6 @@ async function theme(page: Page, theme: Theme): Promise<void> {
 		});
 }
 
-/** One state at one viewport: a fresh context, driven there, then per theme measured, checked and shot. */
 async function run(browser: Browser, state: LayoutState, viewport: Viewport, base: string, fx: LayoutFixtures): Promise<ShotRecord> {
 	const size = VIEWPORTS[viewport];
 	const record: ShotRecord = { state: state.name, area: state.area, viewport, size: `${size.width}x${size.height}`, reached: false, ms: 0, files: [], themes: {} };
@@ -238,8 +187,6 @@ async function run(browser: Browser, state: LayoutState, viewport: Viewport, bas
 			for (const t of THEMES) {
 				await theme(page, t);
 				await settle(page);
-				// What hides by itself (the player's controls, an armed confirm, a tooltip) back before measuring and before the shot;
-				// again right before measuring (idempotent): the bar hides 2.5 s after the last pointer move, and settling may take a while.
 				await state.refresh?.(page, env);
 				await settle(page);
 				await state.refresh?.(page, env);
@@ -253,7 +200,7 @@ async function run(browser: Browser, state: LayoutState, viewport: Viewport, bas
 			}
 		};
 		const done = steps();
-		done.catch(() => {}); // after a timeout, closing the context fails what is left of it
+		done.catch(() => {});
 		await Promise.race([
 			done,
 			new Promise<never>((_, no) => {

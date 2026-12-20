@@ -1,7 +1,3 @@
-// @magnet-stream/engine: the BitTorrent engine that runs in the browser
-// (in a worker) and in Node for tests. Platform APIs only: WebSocket,
-// WebCrypto, timers.
-
 export * from "./transport.ts";
 export * from "./peer-wire.ts";
 export * from "./peer-connection.ts";

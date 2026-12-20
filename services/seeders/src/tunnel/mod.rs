@@ -1,23 +1,3 @@
-//! The VPS tunnel gateway (M4-01): `GET /v1/tunnel`, the same protocol as
-//! the Cloudflare gateway (docs/tunnel-protocol.md) for outbound TCP, so
-//! the engine's `TunnelClient` uses either by changing only the URL. On top:
-//! announce and inbound peers (M4-02, `inbound.rs`) and uTP, outbound and
-//! inbound, on the announced port (M4-04e, `stream.rs`), whose dial is fit
-//! for hole punching (M4-05, `punch.rs`).
-//!
-//! Checks, in the Cloudflare gateway's order, all before the upgrade:
-//! `Origin` outside `ALLOWED_ORIGINS` → 403 (the WebSocket equivalent of
-//! CORS, which browsers do not apply to upgrades; requests without `Origin`
-//! are not from a page and pass), no upgrade → 426, subprotocol not offered
-//! → 400, malformed `?session=` → 400, per-IP upgrade rate (30/min) → 429,
-//! concurrent sockets per IP and in total → 429 / 503, session past its
-//! maximum length → 410, session already holding its 3 WebSockets → 429.
-//!
-//! No browser authentication (decision OQ-09): access is limited by the
-//! `Origin` check and, for non-browser clients that can forge it, by the
-//! handshake gate and the limits. The client IP is only a limiter key and is
-//! never logged.
-
 pub mod codec;
 pub mod gate;
 pub mod inbound;
@@ -45,25 +25,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::watch;
 
-/// Largest WebSocket message accepted from a client (frames are at most
-/// 1 MiB each; the engine sends data frames of 256 KiB, batched).
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct Tunnel {
     settings: TunnelSettings,
     origins: AllowedOrigins,
-    /// `ALLOW_PRIVATE_PEERS`: honoured only for direct loopback requests (see `allow_private`).
     allow_private_peers: bool,
     client_ip_header: String,
     limiter: Arc<Limiter>,
     registry: Arc<Registry>,
-    /// Announce and inbound peers; None without `TUNNEL_INBOUND_ADDR`.
     inbound: Option<Arc<Inbound>>,
     shutdown: watch::Receiver<bool>,
 }
 
 impl Tunnel {
-    /// Sessions' own trackers only (tests).
     #[cfg(test)]
     pub fn new(
         settings: TunnelSettings,
@@ -82,7 +57,6 @@ impl Tunnel {
         )
     }
 
-    /// With the announcer used by sessions that `announce` (trackers, DHT).
     pub fn with_announcer(
         settings: TunnelSettings,
         origins: AllowedOrigins,
@@ -143,11 +117,6 @@ impl Tunnel {
         }
     }
 
-    /// `ALLOW_PRIVATE_PEERS` lets tunnels reach loopback/private peers only
-    /// for a request made straight to a loopback listener on a loopback
-    /// host, without the reverse proxy's client-IP header: a test on this
-    /// machine. Through nginx (the header is set) or a public hostname, even
-    /// a misconfigured variable cannot open the private network.
     fn allow_private(&self, peer: Option<SocketAddr>, headers: &HeaderMap) -> bool {
         if !self.allow_private_peers || headers.contains_key(self.client_ip_header.as_str()) {
             return false;
@@ -161,12 +130,6 @@ impl Tunnel {
     }
 }
 
-/// The inbound port's uTP socket: inbound connections and handshakes within
-/// the `TUNNEL_INBOUND_*` limits, plus room for every WebSocket's outbound
-/// connections. The connections' own timers are uTP's defaults (10 s to
-/// complete the uTP handshake, 90 s idle): `TUNNEL_HANDSHAKE_TIMEOUT_MS`
-/// bounds the BitTorrent handshake that follows, and
-/// `TUNNEL_CONNECT_TIMEOUT_MS` an outbound connect, as for TCP.
 fn utp_config(s: &TunnelSettings) -> SocketConfig {
     let outbound = s.max_sockets as usize * s.max_connections;
     SocketConfig {
@@ -186,7 +149,6 @@ fn is_loopback_host(host: &str) -> bool {
         || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// `/v1/tunnel` with its own state, to merge into the app's router.
 pub fn router<S: Clone + Send + Sync + 'static>(tunnel: Arc<Tunnel>) -> Router<S> {
     Router::new()
         .route("/v1/tunnel", get(handler))
@@ -292,8 +254,6 @@ async fn handler(
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
         .on_upgrade(move |ws| async move {
-            // Held for the WebSocket's lifetime: the limiter's socket counts
-            // and the session's seat.
             let _permit = permit;
             let group = seat.group.clone();
             session::run(ws, limits, group, inbound, ip, shutdown).await;
@@ -308,8 +268,6 @@ fn error(status: StatusCode, code: &str) -> Response {
     r
 }
 
-/// `?session=<32 lowercase hex>` names a session shared by up to 3
-/// WebSockets; absent, the WebSocket is a session of its own.
 #[allow(clippy::result_unit_err)]
 pub fn parse_session(query: Option<&str>) -> Result<Option<String>, ()> {
     let mut found = None;
@@ -330,9 +288,6 @@ pub fn parse_session(query: Option<&str>) -> Result<Option<String>, ()> {
     }
 }
 
-/// Sessions with a name, while they have a WebSocket: the start time (for
-/// the 2 h cap) and the number of WebSockets. Bounded by the limiter's
-/// total socket count; an entry goes with its last WebSocket.
 struct Registry {
     sessions: Mutex<HashMap<String, (Arc<Group>, usize)>>,
     per_session: usize,
@@ -344,7 +299,6 @@ enum JoinError {
     Full,
 }
 
-/// One WebSocket's place in its session; dropping it frees the place.
 struct Seat {
     registry: Arc<Registry>,
     name: Option<String>,

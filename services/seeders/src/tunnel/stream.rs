@@ -1,7 +1,3 @@
-//! A peer connection of the tunnel, over TCP or uTP (M4-04e): one byte
-//! stream type for the handshake gate and the relay, whichever transport
-//! carries it.
-
 use super::codec::transport;
 use crate::utp::socket::UtpStream;
 use std::io;
@@ -16,7 +12,6 @@ pub enum PeerStream {
 }
 
 impl PeerStream {
-    /// The `transport` code of the frames (`open`, `accept`).
     pub fn transport(&self) -> u8 {
         match self {
             PeerStream::Tcp(_) => transport::TCP,
@@ -24,9 +19,6 @@ impl PeerStream {
         }
     }
 
-    /// Drop a remote that is refused before a byte of ours: TCP closes as
-    /// usual (the kernel's FIN); uTP forgets the connection without sending
-    /// anything (no `ST_FIN`, no `ST_RESET` to a stranger).
     pub fn discard(self) {
         match self {
             PeerStream::Tcp(s) => drop(s),

@@ -1,28 +1,12 @@
-// Test media for the Cast spike (U4-01, docs/decisions/cast.md), made with
-// ffmpeg from synthetic sources: one file per row of the codec matrix. Not
-// shipped; the files go to a folder outside the repository.
-//
-// The device clips are 120 s. From Chromium's source
-// (media/base/remoting_constants.h), not verified here:
-// - Chrome hides remote playback for media of 15 s or less;
-// - its switch to remoting needs more than 60 s, unless remoting was
-//   requested, which may exempt Remote Playback (docs/decisions/cast.md ›
-//   Thresholds).
-// check.ts makes 40 s clips: above 15 s, below 60 s.
-
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
 
 export interface MediaKind {
 	file: string;
-	/** What the row of the matrix is. */
 	label: string;
-	/** MIME type with codecs (MSE, canPlayType). */
 	type: string;
-	/** ffmpeg output arguments (after the two lavfi inputs). */
 	args: string[];
-	/** Encoders the row needs. */
 	encoders: string[];
 }
 
@@ -40,7 +24,6 @@ export const MEDIA: MediaKind[] = [
 
 export const MIME_BY_EXT: Record<string, string> = { ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska" };
 
-/** The media files of `dir`, with the type of the generated ones. */
 export function listMedia(dir: string): { name: string; size: number; type: string }[] {
 	if (!existsSync(dir)) return [];
 	return readdirSync(dir)
@@ -59,10 +42,6 @@ function encoders(): string {
 	return out.stdout;
 }
 
-/**
- * Writes the matrix to `dir` (existing files are kept). `seconds` long,
- * `size` frames (1280x720 by default). Returns what was made or skipped.
- */
 export function makeMedia(dir: string, options: { seconds?: number; size?: string; only?: string[] } = {}): { file: string; made: boolean; reason?: string }[] {
 	const seconds = options.seconds ?? 120;
 	const size = options.size ?? "1280x720";

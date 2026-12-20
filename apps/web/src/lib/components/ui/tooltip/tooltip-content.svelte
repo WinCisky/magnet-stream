@@ -35,7 +35,6 @@
 		{@render children?.()}
 		<TooltipPrimitive.Arrow>
 			{#snippet child({ props })}
-				<!-- Like Radix: the wrapper takes the popper transforms, only the inner square rotates. -->
 				<div {...props}>
 					<div
 						class={cn(

@@ -1,10 +1,3 @@
-// BitTorrent peer-wire messages after the handshake (BEP 3, plus BEP 6
-// fast-extension, BEP 10 extended and BEP 52 hash messages): an encoder and
-// an incremental, validating parser. Messages may be split anywhere across
-// chunks. Before the metadata is known (magnet start) the parser has no
-// geometry: piece indices and bitfields are then checked later, by the
-// connection, once it is set.
-
 export const MSG = {
 	CHOKE: 0,
 	UNCHOKE: 1,
@@ -27,15 +20,11 @@ export const MSG = {
 	HASH_REJECT: 23,
 } as const;
 
-/** Handshake reserved bits. */
 export const RESERVED_FAST = { byte: 7, mask: 0x04 } as const;
 export const RESERVED_EXTENSION = { byte: 5, mask: 0x10 } as const;
-/** BEP 52: the peer supports v2 hash messages. */
 export const RESERVED_V2 = { byte: 7, mask: 0x10 } as const;
 
-/** Largest block we ever request, and so the largest `piece` payload we accept. */
 export const MAX_BLOCK = 16 * 1024;
-/** Upper bound for any message (guards the buffer against hostile lengths). */
 export const MAX_MESSAGE = 1 << 20;
 
 export class WireProtocolError extends Error {
@@ -54,28 +43,21 @@ export type WireMessage =
 	| { type: "have"; piece: number }
 	| { type: "bitfield"; bits: Uint8Array }
 	| { type: "request"; piece: number; begin: number; length: number }
-	/** `data` is a view into the parser's buffer, valid until the next push: copy it. */
 	| { type: "piece"; piece: number; begin: number; data: Uint8Array }
 	| { type: "cancel"; piece: number; begin: number; length: number }
 	| { type: "have_all" }
 	| { type: "have_none" }
 	| { type: "reject"; piece: number; begin: number; length: number }
 	| { type: "extended"; id: number; payload: Uint8Array }
-	/** BEP 52 `hash request` / `hash reject`: the 48-byte request. */
 	| { type: "hash_request" | "hash_reject"; request: HashRequest }
-	/** BEP 52 `hashes`: the request it answers and 32-byte hashes (requested ones, then proof). */
 	| { type: "hashes"; request: HashRequest; hashes: Uint8Array }
 	| { type: "other"; id: number };
 
 export interface HashRequest {
 	piecesRoot: Uint8Array;
-	/** Tree layer of the requested hashes (0 = 16 KiB blocks). */
 	baseLayer: number;
-	/** First hash, in that layer. */
 	index: number;
-	/** Number of hashes (a power of two). */
 	length: number;
-	/** Uncle hashes asked for above the requested subtree. */
 	proofLayers: number;
 }
 
@@ -83,7 +65,6 @@ export interface Geometry {
 	pieceCount: number;
 	pieceLength: number;
 	totalLength: number;
-	/** Wire size of a piece when it is not uniform (v2: shorter last piece of each file). */
 	pieceSize?: (piece: number) => number;
 }
 
@@ -102,8 +83,6 @@ export function encodeHashRequest(id: typeof MSG.HASH_REQUEST | typeof MSG.HASH_
 	view.setUint32(44, r.proofLayers);
 	return encodeMessage(id, payload);
 }
-
-// ---------------------------------------------------------------- encoding
 
 export function encodeMessage(id: number, payload: Uint8Array = new Uint8Array(0)): Uint8Array {
 	const out = new Uint8Array(5 + payload.length);
@@ -128,20 +107,12 @@ export function encodeRequest(id: typeof MSG.REQUEST | typeof MSG.CANCEL | typeo
 	return out;
 }
 
-/** A bitfield must have exactly ceil(n/8) bytes and no spare bits set. */
 export function checkBitfield(bits: Uint8Array, pieceCount: number): void {
 	if (bits.length !== Math.ceil(pieceCount / 8)) throw new WireProtocolError(`bitfield with a ${bits.length}-byte payload`);
 	const spare = bits.length * 8 - pieceCount;
 	if (spare > 0 && (bits[bits.length - 1] & ((1 << spare) - 1)) !== 0) throw new WireProtocolError("bitfield has spare bits set");
 }
 
-// ---------------------------------------------------------------- parsing
-
-/**
- * Incremental parser. `push` returns the complete messages in the chunk and
- * keeps the rest; it throws WireProtocolError on anything malformed (the
- * caller then drops the peer).
- */
 export class WireParser {
 	private buf = new Uint8Array(64 * 1024);
 	private start = 0;
@@ -152,7 +123,6 @@ export class WireParser {
 		this.geometry = geometry;
 	}
 
-	/** The metadata arrived: check piece indices from now on. */
 	setGeometry(geometry: Geometry): void {
 		this.geometry = geometry;
 	}
@@ -237,7 +207,6 @@ export class WireParser {
 				return { type: "hashes", request: this.hashRequest(at), hashes: this.buf.slice(at + 48, at + len) };
 			}
 			default:
-				// port, suggest, allowed-fast and unknown ids: nothing we act on.
 				return { type: "other", id };
 		}
 	}

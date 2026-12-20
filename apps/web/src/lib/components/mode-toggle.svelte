@@ -25,7 +25,6 @@
 	</DropdownMenu.Trigger>
 	<DropdownMenu.Content align="end">
 		<DropdownMenu.Label>Theme</DropdownMenu.Label>
-		<!-- The choice the user made (not the theme it resolves to), checked. -->
 		<DropdownMenu.RadioGroup bind:value={() => userPrefersMode.current, (v: string) => isMode(v) && setMode(v)}>
 			<DropdownMenu.RadioItem value="light">Light</DropdownMenu.RadioItem>
 			<DropdownMenu.RadioItem value="dark">Dark</DropdownMenu.RadioItem>

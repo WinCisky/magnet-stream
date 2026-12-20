@@ -1,18 +1,8 @@
-// Piece-state colors, one set per theme. Normal states are told apart by
-// lightness (pending close to the background, recovered far from it), so
-// they survive any color-vision deficiency; the problem states use the
-// reserved status hues. The dark set was checked with the dataviz validator
-// against #000: every pair clears the colorblind and normal-vision floors,
-// and pending (2.1:1) is relieved by the legend and per-piece tooltips. The
-// light set mirrors it against #fff.
-
-import { PieceState } from "./scheduler";
+import { PieceState } from "./piece-state";
 
 export type Palette = {
 	pieces: Record<number, string>;
-	/** The recovery front. */
 	cursor: string;
-	/** Outline of the hovered piece. */
 	hover: string;
 };
 

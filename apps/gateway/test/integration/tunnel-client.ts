@@ -1,5 +1,3 @@
-// Bare tunnel client for gateway tests: frames in, frames out.
-
 import { SUBPROTOCOL, decodeMessage, encodeFrames, type Frame } from "@magnet-stream/tunnel-protocol";
 
 export interface RawTunnel {

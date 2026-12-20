@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { recoveredRanges } from "./ranges";
-import { PieceState } from "./scheduler";
+import { PieceState } from "./piece-state";
 
 const V = PieceState.Verified;
 const P = PieceState.Pending;
 
 describe("recoveredRanges", () => {
 	it("maps runs of recovered pieces to fractions of the file, clipped to it", () => {
-		// The file starts 50 bytes into piece 10 (100-byte pieces) and is 400 bytes long.
 		const states = Uint8Array.from([V, V, P, P, V]);
 		expect(recoveredRanges({ states, firstPiece: 10, pieceLength: 100, fileOffset: 1_050, fileSize: 400 })).toEqual([
 			[0, 0.375],

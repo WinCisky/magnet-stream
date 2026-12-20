@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-// Phase 0 spike CLI (docs/spike-report.md).
-//
-// Against a fake peer (same --seed/--size/--piece-length as the peer):
-//   npm run spike -- --gateway ws://127.0.0.1:8787 --peer 127.0.0.1:6881 --bytes 64MiB
-// Against a real torrent and candidate peers:
-//   npm run spike -- --gateway wss://<gw> --torrent file.torrent --peers-file peers.txt --bytes 1GiB --connections 6
-//
-// Gateway and peer can also come from SPIKE_GATEWAY / SPIKE_PEER. Prints a
-// JSON report (no peer addresses, no info-hash).
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";

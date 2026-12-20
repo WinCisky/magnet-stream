@@ -1,46 +1,21 @@
-// The page's half of the WebRTC peers (M5-03, docs/architecture.md §Chunk
-// recovery › Peer sources). A dedicated worker has no RTCPeerConnection in
-// Chromium, but an RTCDataChannel can be transferred to one (Chromium 130+):
-// the page makes each RTCPeerConnection the engine asks for (an offer of
-// ours, or the answer to a peer's offer relayed by a WebSocket tracker),
-// transfers its data channel to the session worker in the same task that
-// created or received it (the only moment a channel may be transferred),
-// and does the SDP and ICE work; the bytes then flow in the worker, never
-// through the page. The tracker traffic and the peer-wire protocol stay in
-// the engine (packages/engine/src/ws-tracker.ts, webrtc.ts).
-//
-// Bounds: at most MAX_RTC_CONNECTIONS connections; ICE gathering waits at
-// most GATHER_TIMEOUT_MS (then sends what it has); a connection whose
-// channel has not come up within SETUP_TIMEOUT_MS is closed. SDPs from the
-// worker are checked again (validSdp) before they reach the browser's
-// WebRTC stack. ICE servers: STUN only (webrtc-config.ts). Nothing is
-// logged.
-
 import { validSdp } from "@magnet-stream/engine/ws-tracker";
 import type { PageMessage, WorkerMessage } from "./session-protocol.ts";
 
-/** RTCPeerConnections open at once, at most (the engine asks for 8 at most). */
 export const MAX_RTC_CONNECTIONS = 16;
-/** ICE candidates are gathered for at most this long. */
 export const GATHER_TIMEOUT_MS = 5_000;
-/** From creation to an open data channel, at most. */
 export const SETUP_TIMEOUT_MS = 90_000;
 
 type RtcRequest = Extract<WorkerMessage, { type: "rtc-create" | "rtc-remote" | "rtc-close" }>;
 type RtcReply = Extract<PageMessage, { type: "rtc-channel" | "rtc-local" | "rtc-failed" }>;
 
 export interface RtcHostOptions {
-	/** STUN URLs (possibly none). */
 	iceServers: readonly string[];
-	/** To the session worker (the data channel is transferred). */
 	post(message: RtcReply, transfer?: Transferable[]): void;
-	/** Tests: where connections come from (default: `new RTCPeerConnection`). */
 	create?: (config: RTCConfiguration) => RTCPeerConnection;
 }
 
 interface Conn {
 	pc: RTCPeerConnection;
-	/** Our offer, waiting for the remote's answer. */
 	offerer: boolean;
 	answered: boolean;
 	timer: ReturnType<typeof setTimeout>;
@@ -48,10 +23,6 @@ interface Conn {
 
 let transferable: boolean | undefined;
 
-/**
- * Whether this browser can hand an RTCDataChannel to a worker (Chromium
- * 130+, Safari): without it the session has no WebRTC peers.
- */
 export function canTransferDataChannels(): boolean {
 	if (transferable !== undefined) return transferable;
 	transferable = false;
@@ -82,7 +53,6 @@ export class RtcHost {
 		this.opts = opts;
 	}
 
-	/** Connections open now. */
 	get size(): number {
 		return this.conns.size;
 	}
@@ -99,7 +69,6 @@ export class RtcHost {
 		void this.make(msg.rtc, msg.offer);
 	}
 
-	/** Close every connection (the session ends). */
 	close(): void {
 		this.closed = true;
 		for (const id of [...this.conns.keys()]) this.drop(id);
@@ -122,12 +91,10 @@ export class RtcHost {
 		this.conns.set(id, conn);
 		pc.addEventListener("connectionstatechange", () => {
 			const state = pc.connectionState;
-			// Up: the channel opens in the worker, and the set-up timer is done.
 			if (state === "connected") clearTimeout(conn.timer);
 			else if (state === "failed" || state === "closed") this.fail(id, conn);
 		});
 		let handed = false;
-		/** The channel goes to the worker in the task that made or received it (later it is no longer transferable). */
 		const hand = (channel: RTCDataChannel): boolean => {
 			if (handed) return false;
 			handed = true;
@@ -160,7 +127,6 @@ export class RtcHost {
 		}
 	}
 
-	/** The remote's answer to our offer (once). */
 	private async remote(id: number, sdp: string): Promise<void> {
 		const conn = this.conns.get(id);
 		if (!conn || !conn.offerer || conn.answered || !validSdp(sdp)) return;
@@ -186,12 +152,10 @@ export class RtcHost {
 		try {
 			conn.pc.close();
 		} catch {
-			// Already closed.
 		}
 	}
 }
 
-/** ICE gathering complete, or GATHER_TIMEOUT_MS (what is gathered by then is sent). */
 function gathered(pc: RTCPeerConnection): Promise<void> {
 	if (pc.iceGatheringState === "complete") return Promise.resolve();
 	return new Promise((resolve) => {

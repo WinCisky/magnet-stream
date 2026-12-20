@@ -1,11 +1,3 @@
-// The libmedia wrapper (`VideoPlayer`) against a fake AVPlayer that keeps
-// libmedia 1.3.1's status rules: `play()` throws "player status is not
-// loaded, please call load method first" unless the player is loaded (never
-// played) or paused, so never while it seeks or while a play is under way;
-// `pause()` and `seek()` take any status. Casting hands playback over with
-// `pause()`, then back with `seek(at)` and `play()` at once (video-player.svelte
-// `resumeLocal`): the wrapper must keep libmedia's calls in an order it takes.
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => {
@@ -16,7 +8,6 @@ const fake = vi.hoisted(() => {
 	const PAUSED = 8;
 	const SEEKING = 9;
 	const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-	/** Every call the wrapper made, with the status libmedia was in. */
 	const calls: string[] = [];
 	const players: FakeAVPlayer[] = [];
 
@@ -27,7 +18,6 @@ const fake = vi.hoisted(() => {
 		static IOLoader = { CustomIOLoader };
 		status = 0;
 		lastStatus = 0;
-		/** ms of video at the clock. */
 		clock = 0;
 		seekMs = 30;
 		playMs = 20;
@@ -57,7 +47,6 @@ const fake = vi.hoisted(() => {
 				this.status = PLAYED;
 				return;
 			}
-			// libmedia 1.3.1 AVPlayer.play: a fatal log, which throws.
 			if (this.status !== LOADED && this.status !== PAUSED) throw new Error("[AVPlayer.ts][line 2637] [fatal]: player status is not loaded, please call load method first");
 			if (this.status === PAUSED) {
 				await wait(1);
@@ -76,15 +65,13 @@ const fake = vi.hoisted(() => {
 		}
 		async seek(at: bigint): Promise<void> {
 			calls.push(`seek@${this.status}`);
-			if (this.status === SEEKING) return; // "player is seeking now"
+			if (this.status === SEEKING) return;
 			this.lastStatus = this.status;
 			this.status = SEEKING;
 			await wait(this.seekMs);
 			this.clock = Number(at);
-			// From the end libmedia replays from the target.
 			this.status = this.lastStatus === ENDED ? PLAYED : this.lastStatus;
 		}
-		/** The video ran out: libmedia's `ended`. */
 		end(): void {
 			this.status = ENDED;
 			this.clock = 40_000;
@@ -122,7 +109,6 @@ type Player = InstanceType<typeof VideoPlayer>;
 type State = Player["current"];
 
 const SIZE = 1 << 20;
-/** A local file: every byte readable at once (no start hold). */
 const source = {
 	size: async () => SIZE,
 	read: async (offset: number, into: Uint8Array) => Math.max(0, Math.min(into.length, SIZE - offset)),
@@ -156,7 +142,6 @@ async function until(test: () => boolean, ms = 2_000): Promise<void> {
 
 const lib = () => fake.players.at(-1)!;
 
-/** Loaded, played and playing (libmedia played). */
 async function playing(): Promise<Player> {
 	const { player } = makePlayer();
 	await until(() => player.current.status === "ready");
@@ -166,7 +151,6 @@ async function playing(): Promise<Player> {
 	return player;
 }
 
-/** What `resumeLocal { at, play }` does once the player has played: a seek, and at once a play. */
 async function handBack(player: Player, at: number, play: boolean): Promise<void> {
 	const seek = player.seek(at);
 	const played = play ? player.play() : Promise.resolve();
@@ -267,7 +251,6 @@ describe("VideoPlayer: libmedia's calls in an order it takes", () => {
 		lib().playMs = 80;
 		const first = player.play();
 		await until(() => fake.calls.includes("play@4"));
-		// The cast starts (pauseLocal) and fails at once (resumeLocal, playing).
 		await player.pause();
 		await Promise.all([first, handBack(player, 3_000, true)]);
 		expect(errors).toEqual([]);

@@ -1,10 +1,4 @@
 <script lang="ts">
-	// The speed tag (design §5.4, UX-03): a `Badge` `status` pill on the
-	// "% recovered" line, coloured from red (slower than the video) through
-	// yellow to green (well above it) by `health.ts`. The detail (the rate,
-	// the rate needed at the current speed, the relay server) is in its
-	// tooltip, which a tap toggles on touch screens (design §4.1). It is
-	// always rendered and has a minimum width: it never moves its neighbours.
 	import { mergeProps } from "bits-ui";
 	import { badgeVariants } from "$lib/components/ui/badge/index.js";
 	import * as Tooltip from "$lib/components/ui/tooltip/index.js";
@@ -19,18 +13,14 @@
 		swarm,
 		playbackRate,
 	}: {
-		/** From `streamHealth`, refreshed about once a second (null: nothing yet, measuring). The text shows its smoothed `ratio`, the colour comes from its `level`. */
 		health: StreamHealth | null;
-		/** The session's swarm health while recovering (the relay server); null otherwise. */
 		swarm: SwarmHealth | null;
-		/** The playback speed (the rate needed is the video's bitrate times it). */
 		playbackRate: number;
 	} = $props();
 
 	let open = $state(false);
 
 	const tagState = $derived(health?.state ?? "measuring");
-	/** One decimal, at most 99.9 (the tag's width is fixed). */
 	const ratioText = $derived(health?.ratio != null ? `${Math.min(99.9, health.ratio).toFixed(1)}×` : null);
 	const rateText = $derived(health?.rate != null ? formatRateFixed(health.rate) : null);
 	const escalation = $derived(swarm && ["joining", "joined", "unavailable"].includes(swarm.escalation) ? swarm.escalation : null);
@@ -57,7 +47,6 @@
 				],
 	);
 
-	/** What a screen reader hears when it changes: the band, not every new number. */
 	const summary = $derived.by(() => {
 		if (tagState === "complete") return "Video fully recovered";
 		if (tagState === "measuring" || !health) return "Measuring the download speed";
@@ -74,11 +63,6 @@
 	);
 </script>
 
-<!--
-	The live region is the band alone (announced when it changes), never the
-	button and its changing name. The pill is the tooltip's trigger: a
-	button, so it is focusable and a tap or Enter toggles the detail.
--->
 <span
 	class="inline-flex"
 	data-testid="speed-tag"

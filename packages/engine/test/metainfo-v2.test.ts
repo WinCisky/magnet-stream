@@ -1,6 +1,3 @@
-// v1 multi-file, v2-only and hybrid info dicts (from the fake peer's
-// deterministic torrents), listings, hash checks and path sanitising.
-
 import { describe, expect, it } from "vitest";
 import { bencode, makeTorrent } from "@magnet-stream/fake-peer";
 import { MetainfoError, fileRange, listing, parseInfoDict, pieceSize, sanitizeComponent } from "../src/metainfo.ts";
@@ -52,9 +49,7 @@ describe("info dicts of every version", () => {
 		expect(meta.files.map((f) => [f.path, f.offset, f.length, hex(f.piecesRoot)])).toEqual(t.files.map((f) => [f.path, f.offset, f.length, hex(f.piecesRoot)]));
 		expect(meta.pieceCount).toBe(t.pieceCount);
 		for (let p = 0; p < t.pieceCount; p++) expect(pieceSize(meta, p), `piece ${p}`).toBe(t.pieceSize(p));
-		// The truncated hash on its own works too (a v2 magnet's wire hash).
 		expect((await parseInfoDict(t.info, t.infoHashHex)).version).toBe("v2");
-		// SHA-1 of a v2 dict is not its info-hash.
 		await expect(parseInfoDict(t.info, { v1: toHex(await sha1(t.info)) })).rejects.toThrow(MetainfoError);
 		await expect(parseInfoDict(t.info, { v2: "0".repeat(64) })).rejects.toThrow(MetainfoError);
 		const ep2 = meta.files.find((f) => f.path === "Season 1/ep2.mkv")!;

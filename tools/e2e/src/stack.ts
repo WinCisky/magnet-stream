@@ -1,17 +1,3 @@
-// Local stack for a manual session: fake peer, /peers stub, wrangler dev.
-// Prints the magnet and the URLs the page needs. Ctrl-C stops everything.
-//
-//   npm run stack
-//   PUBLIC_SEEDERS_URL=... PUBLIC_WORKER_URL=... npm run dev -w apps/web
-//
-// `npm run stack -w tools/e2e -- --nat`: the "only NATed peers" scenario (M4-06). The
-// only seed of a real MP4 sits behind "NAT" (it dials out to the peers a
-// fake tracker names, slower than the video); the /peers stub gives only
-// the info dict; the VPS gateway (services/seeders) accepts inbound peers.
-// Open the magnet in the dev server started with the printed variables:
-// after a few seconds the page asks the VPS to join the swarm, the seed
-// connects in, and the speed tag goes red (slower than the video).
-
 import { readFileSync } from "node:fs";
 import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { freePort, startFakeTracker, startPeersStub, startVpsGateway, startWranglerDev } from "@magnet-stream/harness";

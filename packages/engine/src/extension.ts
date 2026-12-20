@@ -1,35 +1,22 @@
-// BEP 10 extension protocol: the extended handshake, ut_metadata (BEP 9)
-// and ut_pex (BEP 11) messages (ut_holepunch, BEP 55: holepunch.ts).
-// Everything a peer sends is untrusted and bounded here.
-
 import { BencodeError, decodeBencode, decodeBencodePrefix, encodeBencode, getBytes, getDict, getInt, type BencodeDict } from "./bencode.ts";
 
-/** Extension message ids we assign (what peers must use when sending to us). */
 export const LOCAL_EXTENSIONS = { ut_metadata: 1, ut_pex: 2, ut_holepunch: 3 } as const;
 export type ExtensionName = keyof typeof LOCAL_EXTENSIONS;
 
-/** BEP 9: the info dict travels in 16 KiB pieces. */
 export const METADATA_PIECE_SIZE = 16 * 1024;
-/** Largest extension message we parse (a metadata piece plus its dict). */
 export const MAX_EXTENSION_MESSAGE = METADATA_PIECE_SIZE + 1024;
 const CLIENT = "magnet-stream/0.1";
 
 export interface ExtensionHandshake {
-	/** Extension name → the id the peer wants us to use (0 / absent: unsupported). */
 	m: Map<string, number>;
-	/** BEP 9: size of the info dict, if the peer has it. */
 	metadataSize?: number;
-	/** Request queue depth the peer accepts. */
 	reqq?: number;
-	/** Client name and version (display only). */
 	client?: string;
-	/** The peer's listen port. */
 	port?: number;
 }
 
 export class ExtensionError extends Error {}
 
-/** Our extended handshake: what we accept, and the size of the verified info dict we serve (if any). */
 export function encodeOurHandshake(options: { reqq?: number; metadataSize?: number } = {}): Uint8Array {
 	const size = options.metadataSize;
 	const withSize = size !== undefined && Number.isInteger(size) && size > 0 ? { metadata_size: size } : {};
@@ -58,8 +45,6 @@ export function decodeHandshake(payload: Uint8Array): ExtensionHandshake {
 	return out;
 }
 
-// ------------------------------------------------------------ ut_metadata
-
 export type MetadataMessage =
 	| { type: "request"; piece: number }
 	| { type: "data"; piece: number; totalSize: number; data: Uint8Array }
@@ -69,7 +54,6 @@ export function encodeMetadataRequest(piece: number): Uint8Array {
 	return encodeBencode({ msg_type: 0, piece });
 }
 
-/** BEP 9 data message: the dict, then the piece's bytes. */
 export function encodeMetadataData(piece: number, totalSize: number, data: Uint8Array): Uint8Array {
 	const head = encodeBencode({ msg_type: 1, piece, total_size: totalSize });
 	const out = new Uint8Array(head.length + data.length);
@@ -107,17 +91,13 @@ export function decodeMetadataMessage(payload: Uint8Array): MetadataMessage {
 	throw new ExtensionError("unknown ut_metadata msg_type");
 }
 
-// ------------------------------------------------------------ ut_pex
-
 export interface PexAddress {
 	family: 4 | 6;
 	ip: Uint8Array;
 	port: number;
-	/** `added.f` flags (0x01 encryption, 0x02 seed, 0x04 utp, 0x08 holepunch, 0x10 reachable). */
 	flags: number;
 }
 
-/** Per message, at most this many addresses are read (BEP 11 says peers send at most 50). */
 export const MAX_PEX_PER_MESSAGE = 200;
 
 export interface PexMessage {

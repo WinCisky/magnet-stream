@@ -25,7 +25,6 @@ describe("piece file", () => {
 		expect(file.has(8)).toBe(false);
 		expect(file.readPiece(7)).toEqual(piece(7));
 		expect(file.readBlock(9, 512, 488)).toEqual(piece(9, 1000).subarray(512));
-		// A 16 KiB block of a verified piece, for the upload path.
 		expect(file.readBlock(7, 16384, 16384)).toEqual(piece(7).subarray(16384, 32768));
 		expect(() => file.readBlock(8, 0, 16384)).toThrow(StoreError);
 		expect(() => file.readBlock(7, 0, 16385)).toThrow(/block outside/);
@@ -52,7 +51,6 @@ describe("piece file", () => {
 		first.file.close();
 		const again = await open(fs);
 		expect(again.file.pieces()).toEqual([1]);
-		// Room for piece 2 but not piece 9 (the file would grow to 10 pieces).
 		fs.quota = fs.usage() + 2 * PL;
 		again.file.write(2, piece(2));
 		expect(() => again.file.write(9, piece(9))).toThrow(expect.objectContaining({ code: "quota" }));

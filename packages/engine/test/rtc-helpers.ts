@@ -1,14 +1,8 @@
-// WebRTC doubles for the engine tests (M5-03): an in-memory data channel
-// pair, and a provider whose "connections" are such pairs, matched through
-// a token carried in the SDP (`a=ice-ufrag:`), so a remote test peer that
-// gets our offer through a real tracker can take the far end.
-
 import net from "node:net";
 import type { DataChannelLike, RtcAnswer, RtcOffer, RtcProvider } from "../src/index.ts";
 
 type Listener = (e: { data?: unknown }) => void;
 
-/** One end of an in-memory data channel. */
 export class FakeChannel implements DataChannelLike {
 	binaryType = "blob";
 	readyState = "connecting";
@@ -25,7 +19,6 @@ export class FakeChannel implements DataChannelLike {
 	}
 	send(data: Uint8Array): void {
 		if (this.readyState !== "open") throw new Error("not open");
-		// A copy (a Buffer's slice() would share its pool).
 		const copy = new Uint8Array(data);
 		this.sent.push(copy);
 		const other = this.other;
@@ -51,7 +44,6 @@ export function channelPair(): [FakeChannel, FakeChannel] {
 	return [a, b];
 }
 
-/** A data-channel-only SDP (it passes validSdp) carrying `token` as its ICE ufrag. */
 export function sdpWith(token: string): string {
 	return [
 		"v=0",
@@ -75,11 +67,6 @@ export function tokenOf(sdp: string): string | undefined {
 	return /a=ice-ufrag:(\S+)/.exec(sdp)?.[1];
 }
 
-/**
- * Our side's RTCPeerConnections: each offer is a channel pair whose far end
- * waits in `farEnds` under the offer's token until a remote takes it; the
- * channels open once the remote's answer is accepted.
- */
 export class SwitchboardProvider implements RtcProvider {
 	readonly farEnds = new Map<string, FakeChannel>();
 	offers = 0;
@@ -111,7 +98,6 @@ export class SwitchboardProvider implements RtcProvider {
 	}
 }
 
-/** Pipe a data channel's far end to a TCP peer (a fake peer), bytes both ways. */
 export function bridgeToTcp(channel: FakeChannel, addr: string): net.Socket {
 	const at = addr.lastIndexOf(":");
 	const tcp = net.connect(Number(addr.slice(at + 1)), addr.slice(0, at));

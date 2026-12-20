@@ -1,9 +1,6 @@
-// Session start without the legacy endpoints: one discovery read, then the
-// file list from the peer (BEP 9) for v1, hybrid and v2 magnets.
-
 import { afterEach, describe, expect, it } from "vitest";
 import { makeTorrent, startFakePeer, type FakePeer } from "@magnet-stream/fake-peer";
-import { MetadataFetcher, PeerConnection, consumePeerBody, listing, parseMagnet } from "../src/index.ts";
+import { MetadataFetcher, PeerConnection, listing, parseMagnet, readPeerBody } from "../src/index.ts";
 import { TcpTransport } from "../examples/tcp-transport.ts";
 
 const EXT = Uint8Array.of(0, 0, 0, 0, 0, 0x10, 0, 0x04);
@@ -31,7 +28,7 @@ describe("session start", () => {
 			let reads = 0;
 			const found: string[] = [];
 			reads++;
-			await consumePeerBody(stream(`{"peer":"${peer.addr}"}\n{"peer":"${peer.addr}"}\n{"done":true}\n`), (a) => found.push(a));
+			await readPeerBody(stream(`{"peer":"${peer.addr}"}\n{"peer":"${peer.addr}"}\n{"done":true}\n`), { onPeer: (a) => found.push(a) });
 			expect(reads).toBe(1);
 			expect(found).toEqual([peer.addr, peer.addr]);
 

@@ -1,19 +1,3 @@
-// Spike B, receiver side (U4-01, docs/decisions/cast.md). Throw-away, not shipped.
-//
-// The custom Web Receiver the Cast device loads (its URL is registered with
-// the App ID). It answers the sender's WebRTC offer on the spike's custom
-// namespace, then plays the file whose bytes it reads over the data channel:
-// - `sw`: a service worker serves /spike-stream/r/… with ranges, so a plain
-//   <video> plays any MP4/WebM and seeks by itself (the site's native path);
-// - `mse`: sequential appends to MediaSource (WebM or fragmented MP4), a
-//   seek outside what is appended jumps to the nearest Cluster / moof after
-//   an estimate from the average bitrate.
-// It reports startup, seeks, rebuffers, throughput, errors and disconnects
-// back to the sender, and shows them on screen.
-//
-// `?loopback=1`: no Cast SDK; signalling over a BroadcastChannel with
-// sender.html?loopback=1 in another tab of the same browser.
-
 import {
 	codecMatrix,
 	connectAsReceiver,
@@ -59,8 +43,6 @@ function report(name, data = {}) {
 	else signal?.send(message);
 }
 
-// ---------------------------------------------------------------- start: Cast receiver context or loopback
-
 function loadScript(src) {
 	return new Promise((ok, fail) => {
 		const script = document.createElement("script");
@@ -91,7 +73,6 @@ async function startCast() {
 	ctx.addEventListener(events.SHUTDOWN, () => log.line("shutdown"));
 	const options = new framework.CastReceiverOptions();
 	options.customNamespaces = { [NAMESPACE]: framework.system.MessageType.JSON };
-	// No CAF media session here: keep the app open while idle, and skip the MPL/Shaka downloads.
 	options.disableIdleTimeout = true;
 	options.skipPlayersLoad = true;
 	options.statusText = "magnet-stream Cast spike";
@@ -129,7 +110,6 @@ function hello() {
 	try {
 		deviceCapabilities = context?.getDeviceCapabilities?.() ?? null;
 	} catch {
-		// Not ready yet.
 	}
 	results.hello = { codecs: codecMatrix(canDisplay), deviceCapabilities };
 	signal?.send({ t: "hello", environment: results.environment, codecs: results.hello.codecs, deviceCapabilities });
@@ -160,8 +140,6 @@ main().catch((e) => {
 	status(`Receiver failed to start: ${errorText(e)}`);
 	log.line("start failed", { error: errorText(e) });
 });
-
-// ---------------------------------------------------------------- WebRTC
 
 function teardown() {
 	mse?.stop();
@@ -195,8 +173,6 @@ async function connect(offer) {
 	}
 }
 
-// ---------------------------------------------------------------- control messages (data channel)
-
 function onControl(m) {
 	if (m.t === "file") void startPlayback(m);
 	else if (m.t === "cmd") command(m);
@@ -204,7 +180,6 @@ function onControl(m) {
 }
 
 async function startPlayback(m) {
-	// An empty file has nothing to play, and the throughput test would loop on it.
 	if (!isCount(m.size) || m.size < 1 || typeof m.type !== "string" || (m.mode !== "sw" && m.mode !== "mse")) {
 		report("bad file message", { size: isCount(m.size) ? m.size : null });
 		return;
@@ -244,8 +219,6 @@ async function startPlayback(m) {
 		status(`Playback failed: ${errorText(e)}`);
 	}
 }
-
-// ---------------------------------------------------------------- media element: errors, rebuffers, seeks
 
 video.addEventListener("error", () => {
 	report("media error", { code: video.error?.code ?? null, message: video.error?.message ?? "", mode: file?.mode ?? null });
@@ -306,8 +279,6 @@ function command(m) {
 	}
 }
 
-// ---------------------------------------------------------------- throughput
-
 async function throughput(total) {
 	const reader = session?.reader;
 	if (!reader || !file || file.size < 1) {
@@ -343,9 +314,6 @@ async function throughput(total) {
 	}
 }
 
-// ---------------------------------------------------------------- MSE
-
-/** First Cluster (WebM) or moof (fragmented MP4) at or after `from`, within 16 MiB. */
 async function findBoundary(reader, from, size, webm) {
 	const sig = webm ? [0x1f, 0x43, 0xb6, 0x75] : [0x6d, 0x6f, 0x6f, 0x66];
 	for (let start = from; start < size && start < from + (16 << 20); start += 1 << 20) {
@@ -383,7 +351,6 @@ function startMse(reader, f) {
 			sb.addEventListener("error", done);
 			sb.appendBuffer(bytes);
 		});
-	// After a jump the first cluster may start a little after the target: play from there.
 	const snap = () => {
 		const t = video.currentTime;
 		if (buffered(t)) return;
@@ -427,7 +394,6 @@ function startMse(reader, f) {
 				try {
 					ms.duration = f.duration;
 				} catch {
-					// Not now.
 				}
 			}
 		}
@@ -451,7 +417,6 @@ function startMse(reader, f) {
 		try {
 			sb.abort();
 		} catch {
-			// MediaSource ended or closed.
 		}
 		const estimate = Math.max(0, Math.floor((f.size * Math.max(0, t - 3)) / total));
 		const boundary = await findBoundary(reader, estimate, f.size, webm).catch(() => null);
@@ -480,8 +445,6 @@ function startMse(reader, f) {
 		},
 	};
 }
-
-// ---------------------------------------------------------------- stats, once a second
 
 let lastBytes = 0;
 let lastAt = performance.now();

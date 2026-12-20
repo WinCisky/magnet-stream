@@ -1,22 +1,3 @@
-// A Matroska file from the MP4 test clip (tools/e2e/fixtures), for the
-// libmedia playback e2e: the same VP9 frames, one cluster per keyframe,
-// each opening with a Void of `gap` bytes per frame it holds, so the 40 s
-// span megabytes (as mp4-spread.ts does for the MP4) and bytes keep pace
-// with time cluster by cluster (2 s). The Void sits in the cluster's
-// header, before its first block: libmedia skips it there, while one
-// between blocks would make it resynchronise on the next cluster. Cues come last, like ffmpeg writes
-// them by default, so the index is in the file's tail. No ffmpeg needed:
-// the fixture's sample table says where each frame is and when it plays.
-//
-// Handles what the fixture is: one VP9 video track, `stts`, `stss`, no
-// composition offsets. Anything else throws.
-//
-// `subtitles: "zlib"` adds an SRT track (S_TEXT/UTF8, track 2) as mkvmerge
-// writes it by default: its frames compressed with zlib (ContentEncodings,
-// ContentCompAlgo 0), one line per cluster in a BlockGroup with a
-// BlockDuration. libmedia 1.3.1 stopped at the first such block ("demux
-// error, code: -2"); the site patches it (apps/web/scripts/matroska-zlib.mjs).
-
 import { deflateSync } from "node:zlib";
 import { concat, find, sampleTable, u32 } from "./mp4-spread.ts";
 
@@ -72,7 +53,6 @@ const ID = {
 	CueClusterPosition: [0xf1],
 } as const;
 
-/** An 8-byte EBML size. */
 function size8(n: number): Uint8Array {
 	const out = new Uint8Array(8);
 	out[0] = 0x01;
@@ -88,7 +68,6 @@ const el = (id: readonly number[], ...body: Uint8Array[]) => {
 	const payload = concat(body);
 	return concat([Uint8Array.from(id), size8(payload.length), payload]);
 };
-/** An unsigned integer in `bytes` bytes (fixed width keeps sizes known ahead). */
 const uint = (id: readonly number[], n: number, bytes = 8) => {
 	const b = new Uint8Array(bytes);
 	let v = n;
@@ -104,14 +83,11 @@ const float = (id: readonly number[], n: number) => {
 	new DataView(b.buffer).setFloat64(0, n);
 	return el(id, b);
 };
-/** A Void element of exactly `total` bytes (header included). */
 const voidOf = (total: number) => el(ID.Void, new Uint8Array(total - 1 - 8));
 
-/** The subtitle line shown during cluster `n` (from its start, 1.5 s). */
 export const subtitleLine = (n: number) => `Line ${n + 1}`;
 const SUBTITLE_MS = 1_500;
 
-/** `docType: "webm"`: the same file as WebM (VP9 is a WebM codec; WebM has no SRT, so no `subtitles` with it). */
 export function mp4ToMkv(mp4: Uint8Array, gap: number, { subtitles, docType = "matroska" }: { subtitles?: "zlib"; docType?: "matroska" | "webm" } = {}): Uint8Array {
 	if (docType === "webm" && subtitles) throw new Error("mkv: WebM has no SRT track");
 	if (gap < 9) throw new Error("mkv: gap too small for a Void element");
@@ -128,7 +104,6 @@ export function mp4ToMkv(mp4: Uint8Array, gap: number, { subtitles, docType = "m
 	if (codec !== "vp09") throw new Error(`mkv: ${codec} unsupported`);
 	if (table.some((b) => b.type === "ctts")) throw new Error("mkv: composition offsets unsupported");
 
-	// Decode times (ms) from stts, keyframes from stss.
 	const stts = find(table, ["stts"]);
 	const times: number[] = [];
 	let t = 0;
@@ -142,13 +117,11 @@ export function mp4ToMkv(mp4: Uint8Array, gap: number, { subtitles, docType = "m
 	const stss = find(table, ["stss"]);
 	const keys = new Set(Array.from({ length: u32(mp4, stss.start + 12) }, (_, i) => u32(mp4, stss.start + 16 + 4 * i) - 1));
 
-	// Clusters: one per keyframe, padding first.
 	const clusters: { ms: number; bytes: Uint8Array }[] = [];
 	let frames: Uint8Array[] = [];
 	let clusterMs = 0;
 	const close = () => {
 		if (frames.length > 0) {
-			// The cluster's line, after its keyframe (same time).
 			const line = subtitles
 				? [
 						el(
@@ -211,8 +184,6 @@ export function mp4ToMkv(mp4: Uint8Array, gap: number, { subtitles, docType = "m
 				]
 			: []),
 	);
-	// Positions are from the start of the Segment's payload; fixed-width
-	// integers keep every size known before the positions are.
 	const seek = (id: readonly number[], position: number) => el(ID.Seek, el(ID.SeekID, Uint8Array.from(id)), uint(ID.SeekPosition, position));
 	const seekHeadSize = ID.SeekHead.length + 8 + 3 * seek(ID.Info, 0).length;
 	const infoAt = seekHeadSize;

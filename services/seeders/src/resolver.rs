@@ -1,7 +1,3 @@
-//! Custom DNS resolver plugged into the shared `reqwest::Client`, so every
-//! HTTP(S) tracker request is subject to the same SSRF guard as UDP
-//! trackers: only public, routable addresses are ever connected to.
-
 use crate::netguard;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 

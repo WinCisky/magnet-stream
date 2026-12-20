@@ -1,8 +1,3 @@
-// Session memory (M3-04): schema and its migration, the bounded cache of
-// magnets only looked up, cascade deletion with the video, rows read back
-// as untrusted, and ephemeral torrents (OQ-13 revised: opened with "Save
-// partial video chunks" off) left to the cache.
-
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it } from "vitest";
@@ -117,7 +112,6 @@ describe("session memory records", () => {
 	it("keeps metadata, peer notes and positions of a saved torrent", async () => {
 		const { memory } = await fresh();
 		await memory.rememberMetadata(A, info(7));
-		// Positions only for saved torrents; notes once the torrent is known.
 		expect(await memory.rememberPosition(A, 1, 1000, 5000)).toBe(false);
 		expect(await memory.rememberPeers(B, [{ addr: "1.1.1.1:6881" }])).toBe(false);
 		expect(await memory.peerNotes(B)).toEqual([]);
@@ -128,7 +122,6 @@ describe("session memory records", () => {
 		expect(await memory.metadata(A)).toEqual(info(7));
 		expect(await memory.peerNotes(A)).toEqual([{ addr: "1.1.1.1:6881" }]);
 		expect(await memory.position(A, 1)).toEqual({ ms: 1234, durationMs: 5000 });
-		// A later lookup keeps the saved flag.
 		await memory.rememberMetadata(A, info(7));
 		expect(await memory.isSaved(A)).toBe(true);
 	});
@@ -161,11 +154,9 @@ describe("session memory records", () => {
 		expect(await memory.peerNotes(A)).toEqual([]);
 		expect(await memory.position(A, 3)).toBeNull();
 		expect(await memory.isSaved(A)).toBe(false);
-		// The other torrent is untouched.
 		expect(await memory.position(B, 3)).toEqual({ ms: 20, durationMs: 100 });
 		expect(await memory.peerNotes(B)).toHaveLength(1);
 
-		// "Delete all" with B's delete refused (in use): B keeps its records.
 		await memory.rememberMetadata(A, info(4));
 		await memory.forgetAll(new Set([B]));
 		expect(await memory.metadata(A)).toBeNull();
@@ -198,7 +189,6 @@ describe("cache of magnets only looked up", () => {
 		}
 		for (let i = 0; i < SEARCH_CACHE_ENTRIES; i++) await memory.rememberMetadata(hash(i + 1), info(i));
 		await memory.rememberPeers(hash(1), [{ addr: "1.1.1.1:6881" }]);
-		// Torrent 1 is used again: torrent 2 is now the least recently used.
 		expect(await memory.metadata(hash(1))).not.toBeNull();
 		await memory.rememberMetadata(hash(999), info(1));
 		expect(await memory.counts()).toEqual({ saved: 2, cached: SEARCH_CACHE_ENTRIES, cachedBytes: SEARCH_CACHE_ENTRIES * 64 });
@@ -219,7 +209,6 @@ describe("cache of magnets only looked up", () => {
 		expect(counts.cachedBytes).toBeLessThanOrEqual(SEARCH_CACHE_BYTES);
 		expect(counts.cached).toBe(2);
 		expect(await memory.metadata(hash(1))).toBeNull();
-		// Its notes went with it.
 		expect(await memory.peerNotes(hash(1))).toEqual([]);
 		expect(await memory.metadata(hash(3))).not.toBeNull();
 	});
@@ -244,7 +233,6 @@ describe("ephemeral torrents (opened with 'Save partial video chunks' off)", () 
 		const memory = await clocked();
 		const fs = new FakeFs();
 		const E = hash(0xe000e);
-		// Looked up (the info dict kept), then a video opened with the option off.
 		await memory.rememberMetadata(E, info(1));
 		expect(await rememberOpened(fs.root, E, torrent(0xe000e), file, { ephemeral: true, memory })).toEqual({ ephemeral: true });
 		expect(await memory.isSaved(E)).toBe(false);
@@ -252,12 +240,10 @@ describe("ephemeral torrents (opened with 'Save partial video chunks' off)", () 
 		expect(await memory.rememberPeers(E, [{ addr: "1.1.1.1:6881" }])).toBe(true);
 		expect(await memory.rememberPosition(E, 0, 5_000, 60_000)).toBe(false);
 		expect(await memory.position(E, 0)).toBeNull();
-		// A saved torrent opened at the same time, for comparison.
 		const S = hash(0x50005);
 		await memory.rememberMetadata(S, info(2));
 		expect(await rememberOpened(fs.root, S, torrent(0x50005), file, { ephemeral: false, memory })).toEqual({ ephemeral: false });
 		expect(await memory.isSaved(S)).toBe(true);
-		// Later lookups push it out of the cache, least recently used first, notes included; the saved one stays.
 		for (let i = 0; i < SEARCH_CACHE_ENTRIES; i++) await memory.rememberMetadata(hash(i + 1), info(i));
 		expect(await memory.metadata(E)).toBeNull();
 		expect(await memory.peerNotes(E)).toEqual([]);

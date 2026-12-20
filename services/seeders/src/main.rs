@@ -43,12 +43,9 @@ use tower_http::trace::TraceLayer;
 struct AppState {
     config: Arc<Config>,
     lookup: Arc<Lookup>,
-    /// Finished streamed lookups (`/peers?ih=`), 5 minutes.
     stream_cache: Arc<PeerCache>,
     limiter: Arc<discovery::Limiter>,
-    /// Probes, scores and remembers the addresses `/peers` streams.
     scout: Arc<scout::Scout>,
-    /// Verified info dicts: single-flight fetches and a byte-weighted cache.
     info: Arc<info::InfoService>,
 }
 
@@ -63,7 +60,6 @@ async fn main() {
         DhtClient::with_bootstrap(cfg.dht_port, cfg.dht_bootstrap.as_deref())
             .expect("failed to start DHT node"),
     );
-    // No bootstrap nodes (DHT_BOOTSTRAP=none): nothing to warm up.
     if cfg
         .dht_bootstrap
         .as_ref()
@@ -88,7 +84,6 @@ async fn main() {
         max_trackers: cfg.max_trackers,
     });
     let lookup = Arc::new(Lookup::new(http_client, dht));
-    // The scout's pool of probes (PROBE_CONCURRENCY).
     let probe_permits = Arc::new(tokio::sync::Semaphore::new(cfg.probe_concurrency));
     let info = info::InfoService::new(cfg.info_settings());
 
@@ -110,7 +105,6 @@ async fn main() {
             "ALLOW_PRIVATE_PEERS is set: for local tests only (the tunnel honours it only for direct loopback requests)"
         );
     }
-    // Tunnels end with a close frame (4002) when the process is asked to stop.
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let tunnel = tunnel::Tunnel::with_announcer(
         cfg.tunnel.clone(),
@@ -133,7 +127,6 @@ async fn main() {
     .with_graceful_shutdown(async move {
         shutdown_signal().await;
         let _ = shutdown_tx.send(true);
-        // Time for the tunnels' close frames to go out.
         tokio::time::sleep(Duration::from_millis(300)).await;
     })
     .await
@@ -142,10 +135,6 @@ async fn main() {
 
 fn router(state: AppState) -> Router {
     let cfg = state.config.clone();
-    // Each route gets a timeout just above its own worst case: the time to
-    // the response head for the streamed /peers (the body ends at the
-    // stream deadline), the stream deadline for /metadata. Anything else
-    // (the PoC's /swarm and /files, removed in M5-01) is 404.
     let slack = Duration::from_secs(2);
     let mut app = Router::new()
         .route("/health", get(health_handler))
@@ -157,8 +146,6 @@ fn router(state: AppState) -> Router {
             "/metadata",
             get(metadata_handler).layer(timeout_layer(cfg.peers_stream_deadline + slack)),
         )
-        // Spans carry method and path only: query strings hold info-hashes
-        // and magnets, which never go to the logs.
         .layer(
             TraceLayer::new_for_http().make_span_with(|req: &Request<Body>| {
                 tracing::debug_span!("http", method = %req.method(), path = %req.uri().path())
@@ -250,7 +237,6 @@ async fn health_handler() -> &'static str {
 struct PeersQuery {
     magnet: Option<String>,
     hash: Option<String>,
-    /// Streamed `/peers`: 40 hex, 32 base32, or 64 hex (v2, truncated).
     ih: Option<String>,
 }
 
@@ -259,7 +245,6 @@ struct ErrorBody {
     error: String,
 }
 
-/// 404 with a JSON body: a removed form of a route.
 fn not_found(msg: impl Into<String>) -> Response {
     (StatusCode::NOT_FOUND, Json(ErrorBody { error: msg.into() })).into_response()
 }
@@ -272,9 +257,6 @@ fn bad_request(msg: impl Into<String>) -> Response {
         .into_response()
 }
 
-/// `GET /peers`: with `ih=` and/or `magnet=`, the streamed NDJSON
-/// discovery (docs/discovery-api.md). The PoC's JSON answer to `hash=`
-/// alone is gone (M5-01): 404.
 async fn peers_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -300,7 +282,6 @@ async fn peers_handler(
                 HeaderValue::from_static("application/x-ndjson"),
             ),
             (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
-            // Ask proxies (nginx) not to buffer: lines must reach the page as found.
             (
                 header::HeaderName::from_static("x-accel-buffering"),
                 HeaderValue::from_static("no"),
@@ -311,7 +292,6 @@ async fn peers_handler(
         .into_response()
 }
 
-/// The per-IP and total limits of `/peers` (OQ-14), also applied to `/metadata`.
 fn admit(
     state: &AppState,
     headers: &HeaderMap,
@@ -326,7 +306,6 @@ fn admit(
     state.limiter.try_acquire(ip, Instant::now())
 }
 
-/// 429 with the limit's code and `Retry-After: 30`.
 fn refused(refusal: discovery::Refusal) -> Response {
     tracing::info!(why = refusal.code(), "request refused");
     let mut response = (
@@ -342,7 +321,6 @@ fn refused(refusal: discovery::Refusal) -> Response {
     response
 }
 
-/// A discovery stream: replayed from the 5-minute cache, or a new lookup.
 async fn discovery_stream(
     state: &AppState,
     info_hash: [u8; 20],
@@ -368,8 +346,6 @@ async fn discovery_stream(
     )
 }
 
-/// `ih` names the info-hash; `magnet` adds its `tr=` trackers (and names the
-/// info-hash when `ih` is absent). Both given: they must agree.
 fn resolve_stream_query(query: &PeersQuery) -> Result<([u8; 20], Vec<String>), String> {
     let ih = match query.ih.as_deref() {
         Some(raw) => Some(magnet::decode_info_hash(raw).map_err(|e| e.to_string())?),
@@ -388,11 +364,6 @@ fn resolve_stream_query(query: &PeersQuery) -> Result<([u8; 20], Vec<String>), S
     }
 }
 
-/// `GET /metadata?ih=` (also `hash=` or `magnet=`): the raw verified info
-/// dict. From the cache without contacting any peer; otherwise a discovery
-/// runs (as for `/peers`, under the same per-IP limits, its lines unread)
-/// and the first live peers offering `ut_metadata` are asked. 404 when no
-/// peer offers a verified one, 504 at the deadline.
 async fn metadata_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -416,7 +387,6 @@ async fn metadata_handler(
         return info_response(&info);
     }
     let deadline = tokio::time::Instant::now() + state.config.peers_stream_deadline;
-    // The discovery feeds the metadata fetcher; nobody reads its lines.
     let mut lines = Box::pin(discovery_stream(&state, info_hash, trackers, permit).await);
     let (done_tx, done_rx) = tokio::sync::watch::channel(false);
     let drain = tokio::spawn(async move {
@@ -435,10 +405,8 @@ async fn metadata_handler(
             match waited {
                 Err(_) => return metadata_error(&metadata::MetadataError::Timeout),
                 Ok(Ok(outcome)) => match outcome.clone() {
-                    // Larger than the cache takes: served from the flight.
                     Some(Ok(info)) => return info_response(&info),
                     Some(Err(e)) if !discovering => return metadata_error(&e),
-                    // Failed, but the discovery may still find another peer.
                     _ => {}
                 },
                 Ok(Err(_)) => {}
@@ -453,7 +421,6 @@ async fn metadata_handler(
     }
 }
 
-/// Aborts a task when dropped (the request went away).
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -469,7 +436,6 @@ fn info_response(info: &metadata::InfoDict) -> Response {
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/octet-stream"),
             ),
-            // Content-addressed by the info-hash: it can never change.
             (
                 header::CACHE_CONTROL,
                 HeaderValue::from_static("public, max-age=31536000, immutable"),
@@ -480,8 +446,6 @@ fn info_response(info: &metadata::InfoDict) -> Response {
         .into_response()
 }
 
-/// 504 at the deadline, 503 with every fetch slot busy, else 404: no peer
-/// offered an info dict that hashes to the info-hash.
 fn metadata_error(e: &metadata::MetadataError) -> Response {
     let status = match e {
         metadata::MetadataError::Timeout => StatusCode::GATEWAY_TIMEOUT,
@@ -501,7 +465,6 @@ fn metadata_error(e: &metadata::MetadataError) -> Response {
     response
 }
 
-/// `/metadata?hash=` (without `ih` or `magnet`): the info-hash alone.
 fn resolve_hash_query(query: &PeersQuery) -> Result<([u8; 20], Vec<String>), String> {
     match query.hash.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(hash) => Ok((

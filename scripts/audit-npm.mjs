@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// `npm audit` that fails on high/critical advisories, except those listed in
-// audit-allowlist.json with a reason and a still-valid expiry date.
-//
-//   node scripts/audit-npm.mjs        (CI: dependency audit job)
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -15,7 +11,7 @@ let raw;
 try {
 	raw = execFileSync("npm", ["audit", "--json"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 } catch (e) {
-	raw = e.stdout; // npm audit exits non-zero when it finds anything
+	raw = e.stdout;
 }
 const report = JSON.parse(raw);
 if (report.error) {
@@ -23,7 +19,6 @@ if (report.error) {
 	process.exit(2);
 }
 
-// Root advisories (objects in `via`), deduplicated by GHSA id.
 const advisories = new Map();
 for (const v of Object.values(report.vulnerabilities ?? {})) {
 	for (const via of v.via) {

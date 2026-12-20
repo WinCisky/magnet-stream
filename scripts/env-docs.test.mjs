@@ -1,4 +1,3 @@
-// node --test scripts/env-docs.test.mjs (root `npm test`, hence `npm run verify`).
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,7 +62,6 @@ test("the extraction finds the variables of every component", () => {
 	for (const [component, names] of Object.entries(expect)) {
 		for (const name of names) assert.ok(vars[component].has(name), `${component}: ${name} not found`);
 	}
-	// Bindings and Vite built-ins are not variables.
 	assert.ok(!vars.gateway.has("TUNNEL") && !vars.gateway.has("UPGRADE_LIMITER"));
 	assert.ok(!vars.site.has("BASE_URL"));
 	assert.ok(vars.vps.size >= 50, `only ${vars.vps.size} VPS variables found`);
@@ -100,7 +98,6 @@ mod tests {
 	assert.deepEqual([...vars.keys()].sort(), ["A_SECS", "B_PORT", "C_FLAG", "D_RAW", "RUST_LOG"]);
 	assert.deepEqual([...helpers].sort(), ["env_parse", "env_secs"]);
 	assert.deepEqual(problems, []);
-	// A read whose name is computed cannot be checked: it is reported.
 	const dynamic = rustEnvVars([{ file: "y.rs", src: `fn f(prefix: String) { let _ = std::env::var(format!("{prefix}_X")); }` }]);
 	assert.equal(dynamic.problems.length, 1);
 	assert.match(dynamic.problems[0], /y\.rs:1: environment read whose name is not a literal/);

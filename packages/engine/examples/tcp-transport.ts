@@ -1,7 +1,3 @@
-// Node-only Transport over a direct TCP socket (tests and examples). It does the 68-byte
-// handshake itself (the gateway's job in production) and then hands the
-// stream to PeerConnection.
-
 import net from "node:net";
 import { BufferedTransport, type HandshakeInfo } from "../src/index.ts";
 
@@ -10,7 +6,6 @@ const PROTOCOL = Buffer.from("\x13BitTorrent protocol", "latin1");
 export class TcpTransport extends BufferedTransport {
 	readonly remote: HandshakeInfo;
 	readonly local: { reserved: Uint8Array };
-	/** Every byte we sent after the handshake (to check what we upload). */
 	readonly sent: Uint8Array[] = [];
 	private readonly socket: net.Socket;
 

@@ -1,15 +1,9 @@
-// An in-memory stand-in for the origin private file system, for tests:
-// files with exclusive sync access handles, getFile() snapshots that work
-// while a handle is open (as in Chromium), removeEntry refused while one is,
-// and an optional quota on the total size (sparse files count their size).
-
 import type { DirHandleLike, FileHandleLike } from "./library-core.ts";
 import type { SyncFile } from "./piece-file.ts";
 
 const fail = (name: string, message = name) => new DOMException(message, name);
 
 export class FakeFs {
-	/** Total bytes allowed (Infinity: no limit). */
 	quota = Infinity;
 	readonly root: FakeDir = new FakeDir(this);
 

@@ -1,10 +1,3 @@
-// Scout-guided dialling through wrangler dev (docs/architecture.md
-// §Session start steps 3–4, §Connection management; OQ-21, OQ-23): a
-// simulated `/peers` stream with 30 dead addresses (silent peers: the
-// gateway waits for a handshake that never comes) and 2 live ones; the
-// info dict from the stream; early width; one socket while a peer
-// delivers; a connection with none of the wanted pieces replaced first.
-
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeTorrent, startFakePeer, type FakePeer } from "@magnet-stream/fake-peer";
 import { freePort, startWranglerDev, type WranglerDev } from "@magnet-stream/harness";
@@ -21,7 +14,6 @@ async function until(pred: () => boolean, ms = 15_000): Promise<void> {
 	}
 }
 
-/** An NDJSON body whose parts are written with pauses between them. */
 function stream(parts: (string | number)[]): ReadableStream<Uint8Array> {
 	return new ReadableStream({
 		async start(controller) {
@@ -99,7 +91,6 @@ describe("scout-guided dialling through the gateway", () => {
 		}
 		const delays = [...liveAddrs].map((a) => connectedAt.get(a)! - arrived.get(a)!);
 		for (const ms of delays) expect(ms).toBeLessThan(3_000);
-		// Early width: nothing delivered and 30 candidates for 6 slots.
 		expect(mgr.socketsOpen).toBe(3);
 		expect(mgr.untestedHighWater).toBeLessThanOrEqual(3);
 		const d = mgr.diagnostics();
@@ -111,7 +102,6 @@ describe("scout-guided dialling through the gateway", () => {
 				`upstream messages ${mgr.messagesSent} over ${mgr.upgrades} sockets in ${Date.now() - started} ms`,
 		);
 
-		// The session goes on: the file through the two live peers.
 		const recovery = mgr.recover({ offset: 0, size: meta.totalLength });
 		expect(await recovery.done).toBe(true);
 		expect(live.some((p) => p.stats.served > 0)).toBe(true);
@@ -195,7 +185,6 @@ describe("scout-guided dialling through the gateway", () => {
 		expect(good.stats.served).toBeGreaterThan(0);
 		expect(useless.stats.closed).toBeGreaterThan(0);
 		expect(mgr.book.get(useless.addr)?.lastFailure).toBe("useless");
-		// The choked peers with wanted pieces stayed until the download ended.
 		for (const p of choked) expect(mgr.book.get(p.addr)?.lastFailure ?? null).toBeNull();
 		expect(mgr.deliveringDropped).toBe(0);
 	}, 60_000);

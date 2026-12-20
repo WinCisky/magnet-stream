@@ -1,10 +1,7 @@
-// Helpers shared by the torrent engine's tests.
-
 import type { Metainfo } from "@magnet-stream/engine/metainfo";
 
 type Value = number | string | Uint8Array | Value[] | { [key: string]: Value };
 
-/** Bencode encoder (keys sorted, as the spec requires). */
 export function encode(value: Value): Uint8Array {
 	const parts: Uint8Array[] = [];
 	const text = new TextEncoder();
@@ -45,7 +42,6 @@ export function toHex(bytes: Uint8Array): string {
 	return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Deterministic content plus its Metainfo (single file). */
 export async function fakeTorrent(pieceLength: number, totalLength: number): Promise<{ meta: Metainfo; data: Uint8Array }> {
 	const data = new Uint8Array(totalLength);
 	let x = 7;

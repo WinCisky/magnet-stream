@@ -27,7 +27,6 @@ import {
 } from "./library-core";
 import { PieceFile } from "./piece-file";
 
-/** Just enough of Cache Storage for the library. */
 class FakeCache {
 	readonly entries = new Map<string, Response>();
 
@@ -74,13 +73,11 @@ const HASH = "a".repeat(40);
 const OTHER = "b".repeat(40);
 const PL = 100;
 const TORRENT = { name: "Show", magnet: `magnet:?xt=urn:btih:${HASH}`, pieceLength: PL, totalLength: 1000 };
-// Two episodes sharing piece 2 (bytes 200–299).
-const E1 = { index: 4, path: "Show/E1.mkv", offset: 50, size: 200 }; // pieces 0–2
-const E2 = { index: 7, path: "Show/E2.mkv", offset: 250, size: 300 }; // pieces 2–5
+const E1 = { index: 4, path: "Show/E1.mkv", offset: 50, size: 200 };
+const E2 = { index: 7, path: "Show/E2.mkv", offset: 250, size: 300 };
 
 const bytesOf = (p: number) => new Uint8Array(PL).fill(p + 1);
 
-/** Store pieces the way the engine worker does. */
 async function store(fs: FakeFs, infoHash: string, pieces: number[], pieceCount = 10) {
 	const dir = await fs.root.getDirectoryHandle("pieces", { create: true });
 	const data = await (await dir.getFileHandle(`${infoHash}.data`, { create: true })).createSyncAccessHandle();
@@ -177,13 +174,11 @@ describe("saved library", () => {
 		await rememberFile(fs.root, HASH, TORRENT, E2);
 		(await store(fs, HASH, [0, 1, 2, 3, 4, 5])).close();
 
-		// Not the last one: the torrent stays (and so does its session memory).
 		expect(await deleteSavedFile(fs.root, HASH, 4)).toBe(false);
 		expect(await pieces(fs, HASH)).toEqual([2, 3, 4, 5]);
 		expect((await listSaved(fs.root)).files.map((f) => [f.index, f.complete])).toEqual([[7, true]]);
 		expect(await readSaved(fs.root, HASH, 200, 600, PL)).toHaveLength(400);
 
-		// The last one: the whole torrent goes (its session memory with it).
 		expect(await deleteSavedFile(fs.root, HASH, 7)).toBe(true);
 		expect(await files(fs)).toEqual([]);
 	});
@@ -230,13 +225,11 @@ describe("saved library", () => {
 		await rememberFile(fs.root, HASH, TORRENT, E1);
 		(await store(fs, HASH, [0, 1, 2])).close();
 		const dir = await fs.root.getDirectoryHandle("pieces");
-		// Something holds the data file only (the map is never held without it by the engine worker).
 		const data = await (await dir.getFileHandle(`${HASH}.data`)).createSyncAccessHandle();
 		await expect(deleteSavedTorrent(fs.root, HASH)).rejects.toMatchObject({ code: "busy" });
 		expect(await files(fs)).toEqual([`${HASH}.data`, `${HASH}.json`]);
 		expect(await pieces(fs, HASH)).toEqual([]);
 		data.close();
-		// The store opened again (an empty map): nothing reads as verified, a piece is written for real.
 		const reopened = await store(fs, HASH, []);
 		expect(reopened.size).toBe(0);
 		reopened.write(1, bytesOf(1));
@@ -273,9 +266,7 @@ describe("saved library", () => {
 	});
 });
 
-/** Web Locks as the library sees them: a torrent is held while a tab has one of its videos open. */
 class FakeLocks implements TorrentLocks {
-	/** Info-hashes some tab holds (shared). */
 	readonly open = new Set<string>();
 	private readonly exclusive = new Set<string>();
 
@@ -308,10 +299,8 @@ describe("ephemeral torrents (OQ-13 revised)", () => {
 		expect((await recordOf(fs, HASH))?.ephemeral).toBe(true);
 		expect(await listSaved(fs.root)).toEqual({ files: [], unnamed: [] });
 		expect((await savedProgress(fs.root, HASH)).size).toBe(0);
-		// What the engine lists at open (another file of the torrent reuses them).
 		expect(await pieces(fs, HASH)).toEqual([0, 1, 2]);
 		expect(await readSaved(fs.root, HASH, 0, 100, PL)).toEqual(bytesOf(0));
-		// Another file of it opened with the option off: still ephemeral.
 		expect(await rememberFile(fs.root, HASH, TORRENT, E2, { ephemeral: true })).toEqual({ ephemeral: true });
 		expect((await recordOf(fs, HASH))?.files.map((f) => f.index)).toEqual([4, 7]);
 		open.close();
@@ -319,21 +308,17 @@ describe("ephemeral torrents (OQ-13 revised)", () => {
 
 	it("the option decides at open time: a saved torrent stays saved, an ephemeral one opened with it on becomes saved", async () => {
 		const fs = new FakeFs();
-		// Saved, then opened with the option off.
 		await rememberFile(fs.root, HASH, TORRENT, E1, { now: 1 });
 		(await store(fs, HASH, [0, 1, 2])).close();
 		expect(await rememberFile(fs.root, HASH, TORRENT, E2, { ephemeral: true, now: 2 })).toEqual({ ephemeral: false });
 		expect((await listSaved(fs.root)).files.map((f) => f.index)).toEqual([7, 4]);
-		// Pieces saved before files were recorded (an unnamed torrent): saved.
 		(await store(fs, OTHER, [5])).close();
 		expect(await rememberFile(fs.root, OTHER, T(OTHER), E2, { ephemeral: true })).toEqual({ ephemeral: false });
 		expect((await recordOf(fs, OTHER))?.ephemeral).toBeUndefined();
-		// Ephemeral, then opened with the option on: saved from then on.
 		await rememberFile(fs.root, THIRD, T(THIRD), E1, { ephemeral: true });
 		(await store(fs, THIRD, [1])).close();
 		expect(await rememberFile(fs.root, THIRD, T(THIRD), E1)).toEqual({ ephemeral: false });
 		expect((await listSaved(fs.root)).files.some((f) => f.infoHash === THIRD)).toBe(true);
-		// ...and a later open with the option off doesn't make it ephemeral again.
 		expect(await rememberFile(fs.root, THIRD, T(THIRD), E2, { ephemeral: true })).toEqual({ ephemeral: false });
 	});
 
@@ -365,13 +350,11 @@ describe("ephemeral torrents (OQ-13 revised)", () => {
 		expect(await discardEphemeral(fs.root, HASH, { locks })).toBe("saved");
 		(await store(fs, OTHER, [3])).close();
 		expect(await discardEphemeral(fs.root, OTHER, { locks })).toBe("saved");
-		// The memory calls it saved (two tabs opened it at once, one with the option on): kept, and the record corrected.
 		await rememberFile(fs.root, THIRD, T(THIRD), E1, { ephemeral: true });
 		(await store(fs, THIRD, [1])).close();
 		expect(await discardEphemeral(fs.root, THIRD, { locks, isSaved: async (ih) => ih === THIRD })).toBe("saved");
 		expect((await recordOf(fs, THIRD))?.ephemeral).toBeUndefined();
 		expect((await listSaved(fs.root)).files.some((f) => f.infoHash === THIRD)).toBe(true);
-		// Without Web Locks a video open in another tab can't be told from a leftover.
 		await rememberFile(fs.root, FOURTH, T(FOURTH), E1, { ephemeral: true });
 		(await store(fs, FOURTH, [1])).close();
 		expect(await discardEphemeral(fs.root, FOURTH, { retries: [1, 1] })).toBe("held");
@@ -386,13 +369,11 @@ describe("ephemeral torrents (OQ-13 revised)", () => {
 		await rememberFile(fs.root, HASH, TORRENT, E1, { ephemeral: true });
 		const open = await store(fs, HASH, [0, 1, 2]);
 		const waits: number[] = [];
-		// Still in use after every wait: busy, and nothing is gone.
 		expect(await discardEphemeral(fs.root, HASH, { locks, retries: [10, 20], sleep: async (ms) => void waits.push(ms) })).toBe("busy");
 		expect(waits).toEqual([10, 20]);
 		expect(await files(fs)).toHaveLength(3);
 		expect(await pieces(fs, HASH)).toEqual([0, 1, 2]);
 		expect((await recordOf(fs, HASH))?.ephemeral).toBe(true);
-		// The worker lets go of them during the first wait: deleted on the next try.
 		expect(await discardEphemeral(fs.root, HASH, { locks, retries: [10, 20], sleep: async () => open.close() })).toBe("deleted");
 		expect(await files(fs)).toEqual([]);
 	});
@@ -417,14 +398,11 @@ describe("ephemeral torrents (OQ-13 revised)", () => {
 	it("the start sweep removes what no tab holds, and spares a torrent open in another tab and saved ones", async () => {
 		const fs = new FakeFs();
 		const locks = new FakeLocks();
-		// Open in another tab.
 		await rememberFile(fs.root, HASH, TORRENT, E1, { ephemeral: true });
 		(await store(fs, HASH, [0, 1])).close();
 		locks.open.add(HASH);
-		// Left by a killed tab.
 		await rememberFile(fs.root, OTHER, T(OTHER), E2, { ephemeral: true });
 		(await store(fs, OTHER, [3, 4])).close();
-		// Saved, and saved before records.
 		await rememberFile(fs.root, THIRD, T(THIRD), E1);
 		(await store(fs, THIRD, [0])).close();
 		(await store(fs, FOURTH, [9])).close();
@@ -434,7 +412,6 @@ describe("ephemeral torrents (OQ-13 revised)", () => {
 		expect(left.filter((n) => n.startsWith(HASH))).toHaveLength(3);
 		expect(left.filter((n) => n.startsWith(THIRD))).toHaveLength(3);
 		expect(left.filter((n) => n.startsWith(FOURTH))).toHaveLength(2);
-		// The other tab closed its video and its own delete didn't happen: the next start takes it.
 		locks.open.delete(HASH);
 		expect(await sweepEphemeral(fs.root, { locks })).toEqual({ deleted: 1, kept: 0 });
 		expect((await files(fs)).filter((n) => n.startsWith(HASH))).toEqual([]);
@@ -461,10 +438,8 @@ describe("ephemeral torrents (OQ-13 revised)", () => {
 		expect(await discardEphemeral(fs.root, HASH, { locks, isSaved: unreadable, retries: [1] })).toBe("saved");
 		expect(await sweepEphemeral(fs.root, { locks, isSaved: unreadable })).toEqual({ deleted: 0, kept: 1 });
 		expect(await files(fs)).toHaveLength(3);
-		// Not corrected either (nothing says saved): a later start, with the memory readable, deletes it.
 		expect((await recordOf(fs, HASH))?.ephemeral).toBe(true);
 		expect(await sweepEphemeral(fs.root, { locks, isSaved: async () => false })).toEqual({ deleted: 1, kept: 0 });
-		// Opened with the option off while the memory can't be read: kept as saved, listed.
 		const memory = { isSaved: unreadable, markSaved: async () => {} };
 		expect(await rememberOpened(fs.root, OTHER, T(OTHER), E1, { ephemeral: true, memory })).toEqual({ ephemeral: false });
 		expect((await recordOf(fs, OTHER))?.ephemeral).toBeUndefined();
@@ -482,7 +457,6 @@ describe("ephemeral torrents (OQ-13 revised)", () => {
 			tail = run.catch(() => {});
 			return run;
 		};
-		// Tab A with the option off, tab B with it on, the same moment.
 		const [a, b] = await Promise.all([
 			rememberOpened(fs.root, HASH, TORRENT, E1, { ephemeral: true, memory, recordLock }),
 			rememberOpened(fs.root, HASH, TORRENT, E2, { ephemeral: false, memory, recordLock }),
@@ -493,7 +467,6 @@ describe("ephemeral torrents (OQ-13 revised)", () => {
 		expect(record?.ephemeral).toBeUndefined();
 		expect(record?.files.map((f) => f.index).sort()).toEqual([4, 7]);
 		expect(held).toEqual([HASH, HASH]);
-		// The other order: the saved one first, the one with the option off then stays saved.
 		const fs2 = new FakeFs();
 		saved = false;
 		await Promise.all([
@@ -571,7 +544,6 @@ describe("migration from Cache Storage", () => {
 		expect(await pieces(fs, HASH)).toEqual([0, 2]);
 		expect(await readSaved(fs.root, HASH, 200, 300, PL)).toEqual(bytesOf(2));
 		expect((await listSaved(fs.root)).files.map((f) => [f.index, f.savedBytes])).toEqual([[4, 100]]);
-		// Nothing left: a second start does nothing.
 		expect(await migrateLegacy(fs.root, legacy as unknown as CacheStorage)).toBe(0);
 	});
 

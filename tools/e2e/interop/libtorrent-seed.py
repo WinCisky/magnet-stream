@@ -23,8 +23,6 @@ import time
 import libtorrent as lt
 
 
-# peer_info flags (libtorrent/peer_info.hpp): the 2.0 bindings name
-# local_connection (we dialled) but not utp_socket (17_bit).
 UTP_SOCKET = int(getattr(lt.peer_info, "utp_socket", 1 << 17))
 OUTGOING = int(lt.peer_info.local_connection)
 
@@ -48,10 +46,8 @@ def main():
         "enable_lsd": False,
         "enable_upnp": False,
         "enable_natpmp": False,
-        # Loopback peers: no per-IP dedup, no local-network rate class surprises.
         "allow_multiple_connections_per_ip": True,
         "download_rate_limit": download_limit,
-        # Seeds re-announce quickly so a late tracker entry is picked up.
         "min_announce_interval": 1,
         "alert_mask": lt.alert.category_t.status_notification
         | lt.alert.category_t.error_notification
@@ -71,8 +67,6 @@ def main():
     if not leech:
         handle.force_recheck()
     if download_limit:
-        # The session-wide limit spares local-network peers (libtorrent's
-        # local peer class); the torrent's own limit does not.
         handle.set_download_limit(download_limit)
     ready = False
     listening = False

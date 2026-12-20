@@ -1,11 +1,3 @@
-//! UDP tracker protocol (BEP 15): a connect handshake followed by an
-//! announce, both request/response pairs over a single UDP "connection".
-//!
-//! We deliberately simplify BEP 15's exponential-backoff retry schedule
-//! (15s, 30s, 60s, ...) since our whole lookup has a budget of a few seconds
-//! total: each round trip gets a couple of quick, growing-timeout attempts,
-//! and the caller wraps the whole call in its own hard deadline anyway.
-
 use super::{AnnounceEvent, AnnounceParams, TrackerError};
 use crate::netguard;
 use rand::random;
@@ -45,7 +37,6 @@ pub async fn announce(
         .await
         .map_err(|e| TrackerError::Io(e.to_string()))?;
 
-    // Split the budget: connect handshake, then announce.
     let per_attempt = (deadline / 4).max(Duration::from_millis(200));
 
     let connection_id = do_connect(&socket, per_attempt).await?;
@@ -57,7 +48,6 @@ async fn resolve_public(
     port: u16,
     allow_private: bool,
 ) -> Result<SocketAddr, TrackerError> {
-    // `Url::host_str` keeps IPv6 literals bracketed; lookup_host wants them bare.
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let mut addrs = tokio::net::lookup_host((host, port))
         .await
@@ -121,8 +111,6 @@ async fn do_announce(
     req[12..16].copy_from_slice(&transaction_id.to_be_bytes());
     req[16..36].copy_from_slice(&params.info_hash);
     req[36..56].copy_from_slice(&params.peer_id);
-    // downloaded(56..64)=0, uploaded(72..80)=0 and ip(84..88)=0 (let the
-    // tracker use the packet's source address) are left zeroed.
     req[64..72].copy_from_slice(&params.left.to_be_bytes());
     let event: u32 = match params.event {
         AnnounceEvent::None => 0,
@@ -134,8 +122,6 @@ async fn do_announce(
     req[92..96].copy_from_slice(&params.numwant.to_be_bytes());
     req[96..98].copy_from_slice(&params.port.to_be_bytes());
 
-    // Enough room for a couple hundred compact peers; UDP truncates silently
-    // beyond this, which is an acceptable trade-off for a "peer list" API.
     let mut buf = vec![0u8; 4096];
     for attempt in 0u32..2 {
         socket

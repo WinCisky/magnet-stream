@@ -40,11 +40,8 @@ describe("phase metrics", () => {
 			tunnel: { upgrades: 1, messages: 300, known: 20, delivered: 3 },
 		});
 		const m = phaseMetrics([a, b]);
-		// a: 2.0 s, b: 5.0 s.
 		expect(m.firstPieceSeconds).toEqual({ median: 2, p90: 5, n: 2 });
-		// 3e9 bytes in 600 s.
 		expect(m.sustainedMBps).toBe(5);
-		// (3 upgrades + 900 / 20) = 48 requests for 3 GB.
 		expect(m.billed).toEqual({ requests: 48, upgrades: 3, messages: 900, bytes: 3e9 });
 		expect(m.billedRequestsPerGB).toBe(16);
 		expect(m.budgetPerGB).toBe(REQUESTS_PER_GB_BUDGET);
@@ -57,7 +54,6 @@ describe("phase metrics", () => {
 		const m = phaseMetrics([resumed]);
 		expect(m.firstPieceSeconds.n).toBe(0);
 		expect(m.firstPieceSeconds.median).toBeNull();
-		// 3 + 5 = 8 requests for 0.1 GB.
 		expect(m.billedRequestsPerGB).toBe(80);
 		expect(m.withinBudget).toBe(false);
 	});

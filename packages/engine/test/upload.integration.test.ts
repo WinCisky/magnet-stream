@@ -1,8 +1,3 @@
-// Reciprocation through wrangler dev (M3-12): a tit-for-tat leecher that
-// holds pieces we lack unchokes us only once we upload to it, and we then
-// download from it; with upload off it never does and sees no bitfield,
-// unchoke or piece. Upload stays within the upstream message budget.
-
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeTorrent, startFakePeer, type FakePeer, type FakeTorrent } from "@magnet-stream/fake-peer";
 import { freePort, startWranglerDev, type WranglerDev } from "@magnet-stream/harness";
@@ -20,7 +15,6 @@ afterAll(async () => {
 	await dev?.stop();
 });
 
-/** Pieces held in memory (what the page's OPFS store does), with a read counter. */
 function memorySource(torrent: FakeTorrent, pieces: Iterable<number>): PieceSource & { held: Set<number>; reads: number } {
 	const held = new Set(pieces);
 	const src = {
@@ -82,15 +76,11 @@ describe("upload through the gateway", () => {
 		expect(leecher.stats.received.bytes).toBeGreaterThanOrEqual(16 * 1024);
 		expect(leecher.stats.received.badBlocks).toBe(0);
 		expect(leecher.stats.served).toBeGreaterThan(0);
-		// Counted when queued: blocks still waiting for the lazy flush die with stop().
 		expect(stats.bytes).toBeGreaterThanOrEqual(leecher.stats.received.bytes);
 		expect(d.upload.bytes).toBe(stats.bytes);
-		// One gateway (a Cloudflare one): every byte, both ways, went through it.
 		expect(d.paths.cloudflare).toEqual({ downloaded: s.mgr.downloadedBytes, uploaded: stats.bytes, connections: 1 });
 		expect(d.paths.vps).toEqual({ downloaded: 0, uploaded: 0, connections: 0 });
-		// Every read was for a verified piece, through a request that passed the checks.
 		expect(s.source.reads).toBe(stats.reads);
-		// Upstream: one batch per 400 ms per socket at most, plus the upload flushes (one per 2 s per socket).
 		const sockets = Math.max(1, d.sockets);
 		expect(d.messagesSent).toBeLessThanOrEqual(sockets * (Math.ceil(elapsed / 400) + 4));
 		expect(d.upload.messages).toBeLessThanOrEqual(sockets * (Math.ceil(elapsed / 2_000) + 1));
@@ -125,11 +115,9 @@ describe("upload through the gateway", () => {
 		const s = await session(torrent, true, [seed.addr, leecher.addr], range(0, half / 2));
 		const complete = await Promise.race([s.recovery.done, new Promise<false>((r) => setTimeout(() => r(false), 40_000))]);
 		expect(complete).toBe(true);
-		// The next sweep (250 ms) sees no recovery: everyone is choked.
 		await new Promise((r) => setTimeout(r, 600));
 		const d = s.mgr.diagnostics();
 		const up = s.mgr.uploadStats.bytes;
-		// The choke is lazy: it leaves with the next flush (at most 2 s).
 		await new Promise((r) => setTimeout(r, 2_500));
 		const later = s.mgr.uploadStats.bytes;
 		s.mgr.stop();

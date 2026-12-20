@@ -1,26 +1,3 @@
-// The OPFS piece store in Chromium (M3-03): the engine worker's code
-// (apps/web/src/lib/torrent/opfs-store.ts, piece-file.ts), bundled as is,
-// runs in a dedicated worker of a real page and
-//   - writes and reads pieces at random places of a sparse file over 1 GiB,
-//   - reads a 16 KiB block of a verified piece, and fails on an unverified one,
-//   - reports the missing pieces of a range instead of returning bytes,
-//   - keeps its map across a reopen (a reload), and
-//   - the library (library-core.ts, in the page's library worker) lists,
-//     reads and deletes it, refusing while the engine worker holds it open,
-//   - and, with the real Web Locks API (OQ-13 revised), the start sweep
-//     deletes an ephemeral torrent no one holds and spares one whose lock is
-//     held (a tab with its video open); a discard refused while the store is
-//     open changes nothing, and goes through once it is closed; a read-only
-//     open afterwards fails and creates nothing.
-// Nothing leaves the browser: the page has no network access besides itself.
-//
-// Quota: Chromium sizes an origin's quota from the machine (RAM for an
-// off-the-record context, disk for a profile), and a small CI runner gets
-// less than the 1.25 GiB the sparse file counts for (QuotaExceededError).
-// The test origin's quota is set explicitly over CDP instead, so the result
-// doesn't depend on the host. The file is sparse: it takes neither that
-// memory nor that disk. The profile is a temporary one on disk, as a user's.
-
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -29,7 +6,6 @@ import { build } from "esbuild";
 import { chromium } from "playwright-core";
 import { freePort } from "@magnet-stream/harness";
 
-/** The test origin's storage quota (OPFS_E2E_QUOTA_MIB overrides it, to check the quota failure). */
 const QUOTA = Number(process.env.OPFS_E2E_QUOTA_MIB ?? 2048) * 2 ** 20;
 
 const ROOT = new URL("../../../", import.meta.url).pathname;
@@ -50,7 +26,6 @@ if (!chromiumPath) {
 	process.exit(process.env.REQUIRE_BROWSER_E2E ? 1 : 0);
 }
 
-/** The worker: the store's own code plus a scripted scenario. */
 const WORKER = `
 import { openOpfsStore } from "${ROOT}apps/web/src/lib/torrent/opfs-store.ts";
 import * as lib from "${ROOT}apps/web/src/lib/torrent/library-core.ts";

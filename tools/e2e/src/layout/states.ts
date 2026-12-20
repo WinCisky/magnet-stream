@@ -1,18 +1,3 @@
-// The table of screens and states the layout e2e checks (U5-01, U5-05;
-// docs/design.md §5, §6, §6.3): each one a name and a function that drives
-// a fresh page (its own browser context, so its own OPFS, IndexedDB and
-// localStorage) there. The session runs each state at both reference
-// viewports (375×667 touch, 1920×1080 mouse) and measures, checks and
-// shoots it light and dark; `refresh` brings back, before measuring and
-// before each shot, what hides by itself (the player's controls, an armed
-// ConfirmDelete, a tooltip). Every wait is for a condition, none a fixed
-// sleep.
-//
-// Reached hermetically: fake peers (fixtures.ts), the site's production
-// build with the Cast test hook (the fake adapter of cast-fake.ts drives the
-// Cast states), OPFS planted for a partial saved video (opfs-probe.ts), and
-// the Preferences' localStorage keys. Nothing is faked in the DOM.
-
 import type { Locator, Page } from "playwright-core";
 import { fakeCast } from "../cast-fake.ts";
 import { plantSaved } from "../opfs-probe.ts";
@@ -21,14 +6,12 @@ import type { LayoutFixtures } from "./fixtures.ts";
 
 export type Viewport = "mobile" | "desktop";
 
-/** docs/design.md §2: iPhone SE (touch) and a 1920×1080 desktop (mouse). */
 export const VIEWPORTS: Record<Viewport, { width: number; height: number; touch: boolean }> = {
 	mobile: { width: 375, height: 667, touch: true },
 	desktop: { width: 1920, height: 1080, touch: false },
 };
 
 export interface StateEnv {
-	/** The site's root URL. */
 	base: string;
 	fixtures: LayoutFixtures;
 	viewport: Viewport;
@@ -36,46 +19,29 @@ export interface StateEnv {
 
 export interface LayoutState {
 	name: string;
-	/** Which fix task's screens (docs/design-audit.md groups). */
 	area: "home" | "library" | "select" | "player" | "cast" | "menus";
-	/** localStorage set before the site's scripts run (the Preferences: `mw-save-pieces`, `mw-incognito`, …). */
 	storage?: Record<string, string>;
-	/** Only at this viewport (default: both). */
 	only?: Viewport;
-	/** A menu, dialog or tooltip is open: the viewport is shot, not the full page (a full-page shot may move popovers). */
 	overlay?: boolean;
-	/** A menu or dialog is open (not a tooltip): checks.ts asks the page to say so (`overlayOpen`), and no state passes without it. */
 	modal?: boolean;
-	/**
-	 * The targets this state is about, which must be measured and reachable
-	 * at that viewport (checks.ts `missing`): a hidden control bar or a menu
-	 * that didn't open fails instead of passing with nothing to check.
-	 */
 	expect(viewport: Viewport): Expected[];
 	enter(page: Page, env: StateEnv): Promise<void>;
-	/** Before measuring and before each shot: bring back what hides by itself (idempotent: nothing to do when it shows). */
 	refresh?(page: Page, env: StateEnv): Promise<void>;
 }
 
-/** The Cast machine's timeouts in this session: long, so a state holds while it is shot (the error line too). */
 export const CAST_TIMEOUTS = { pickMs: 120_000, connectMs: 120_000, loadMs: 120_000, statusMs: 300_000, rejoinMs: 8_000, disconnectMs: 5_000, errorMs: 120_000 };
 const DEVICE = "Living Room TV";
-/** The longest name the Cast machine keeps (64 characters, `deviceLabel`). */
 const LONG_DEVICE = "Living Room TV - Samsung QN90B Neo QLED 65 inch upstairs on left";
 const SAVE = { "mw-save-pieces": "on" };
 
-// --- Navigation ---
-
 type Win = { navigator: { serviceWorker: { controller: unknown } } };
 
-/** Home, with the streaming worker in control (the native player needs it). */
 async function home(page: Page, env: StateEnv): Promise<void> {
 	await page.goto(env.base, { waitUntil: "domcontentloaded" });
 	await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 30_000 });
 	await until(() => page.evaluate(() => (globalThis as unknown as Win).navigator.serviceWorker.controller !== null), 10_000).catch(() => {});
 }
 
-/** The page at `?<params>` (after home, so the worker controls it). */
 async function open(page: Page, env: StateEnv, params: Record<string, string>): Promise<void> {
 	await home(page, env);
 	await page.goto(`${env.base}?${new URLSearchParams(params)}`, { waitUntil: "domcontentloaded" });
@@ -85,26 +51,22 @@ const region = (page: Page) => page.locator('[aria-label="Video player"]');
 const speedTag = (page: Page, state?: string) => page.locator(`[data-testid="speed-tag"]${state ? `[data-state="${state}"]` : ""}`);
 const currentMs = async (page: Page) => Number((await region(page).getAttribute("data-current-ms")) ?? -1);
 
-/** The player page of a magnet (`file` for a directory torrent). */
 async function video(page: Page, env: StateEnv, magnet: string, file?: number): Promise<void> {
 	await open(page, env, file === undefined ? { magnet } : { magnet, file: String(file) });
 	await page.getByTestId("progress-block").waitFor({ timeout: 60_000 });
 	await region(page).waitFor({ timeout: 60_000 });
 }
 
-/** Wait for the whole file (the speed tag says Complete). */
 async function complete(page: Page): Promise<void> {
 	await speedTag(page, "complete").waitFor({ timeout: 120_000 });
 	await page.getByText("· complete", { exact: false }).first().waitFor({ timeout: 10_000 });
 }
 
-/** Press the big play button and wait for the clock to move. */
 async function play(page: Page): Promise<void> {
 	await page.locator('button.size-16[aria-label="Play"]').click({ timeout: 90_000 });
 	await until(async () => (await currentMs(page)) > 1_000, 90_000);
 }
 
-/** The player's control bar shown (it hides while playing): a pointer move over the picture, then the bar opaque and clickable. */
 async function showControls(page: Page): Promise<void> {
 	const box = await region(page).boundingBox();
 	if (!box) return;
@@ -116,13 +78,12 @@ async function showControls(page: Page): Promise<void> {
 type Shown = { querySelector(s: string): { parentElement: unknown } | null };
 type Styles = { getComputedStyle(el: unknown): { opacity: string; pointerEvents: string } };
 
-/** The control bar (the seek bar's parent) fully shown: its 200 ms fade over, taking clicks. */
 async function controlsShown(page: Page): Promise<void> {
 	await page.waitForFunction(
 		() => {
 			const g = globalThis as unknown as Styles & { document: Shown };
 			const bar = g.document.querySelector('[aria-label="Video player"] [role="slider"][aria-label="Seek"]')?.parentElement;
-			if (!bar) return true; // no bar (the can't-play overlay): nothing to show
+			if (!bar) return true;
 			const style = g.getComputedStyle(bar);
 			return style.opacity === "1" && style.pointerEvents !== "none";
 		},
@@ -131,13 +92,11 @@ async function controlsShown(page: Page): Promise<void> {
 	);
 }
 
-/** A control of the player (shown first), clicked (`force`: an `aria-disabled` one, which Playwright won't click otherwise). */
 async function control(page: Page, control: Locator, force = false): Promise<void> {
 	await showControls(page);
 	await control.click({ timeout: 10_000, force });
 }
 
-/** Saved: the clip complete and a partial video planted; History: the clip and the show. Needs SAVE. */
 async function library(page: Page, env: StateEnv, tab: "saved" | "history"): Promise<void> {
 	await video(page, env, env.fixtures.magnets.fast);
 	await complete(page);
@@ -153,7 +112,6 @@ async function library(page: Page, env: StateEnv, tab: "saved" | "history"): Pro
 	await page.getByRole("listitem").first().waitFor({ timeout: 15_000 });
 }
 
-/** A Cast session up to `to` on a complete clip (default the fast one) to `device`, through the fake adapter. */
 async function cast(page: Page, env: StateEnv, to: "available" | "connecting" | "playing" | "failed", magnet = env.fixtures.magnets.fast, device = DEVICE): Promise<void> {
 	const fake = fakeCast(page);
 	await video(page, env, magnet);
@@ -181,11 +139,6 @@ async function cast(page: Page, env: StateEnv, to: "available" | "connecting" | 
 	await page.getByTestId("cast-title").waitFor({ timeout: 10_000 });
 }
 
-/**
- * The MKV with an SRT track, playing in libmedia, its subtitle track known:
- * on desktop the bar's Subtitles button shows; below `sm` there is none
- * (design §6: subtitles are a row of the ⚙ menu), so the player is enough.
- */
 async function subtitled(page: Page, env: StateEnv): Promise<void> {
 	await video(page, env, env.fixtures.magnets.subtitled);
 	await page.locator('[aria-label="Video player"][data-player="libmedia"]').waitFor({ state: "attached", timeout: 60_000 });
@@ -193,19 +146,16 @@ async function subtitled(page: Page, env: StateEnv): Promise<void> {
 	if (env.viewport === "desktop") await region(page).locator('button[aria-label^="Subtitles ("]').waitFor({ state: "attached", timeout: 30_000 });
 }
 
-/** The player's ⚙ menu, opened (over the page below `sm`, in the frame from `sm` up: design §6.1). */
 async function settings(page: Page): Promise<void> {
 	await showControls(page);
 	await menu(page, region(page).locator('button.control[aria-label="Settings"]'));
 }
 
-/** Open a menu from its trigger and wait for it. */
 async function menu(page: Page, trigger: Locator): Promise<void> {
 	await trigger.click({ timeout: 15_000 });
 	await page.getByRole("menu").first().waitFor({ timeout: 5_000 });
 }
 
-/** The clip `magnet` complete and saved (needs SAVE), then the Library's Saved tab. */
 async function saved(page: Page, env: StateEnv, magnet: string): Promise<void> {
 	await video(page, env, magnet);
 	await complete(page);
@@ -216,12 +166,10 @@ async function saved(page: Page, env: StateEnv, magnet: string): Promise<void> {
 	await page.getByRole("listitem").first().waitFor({ timeout: 15_000 });
 }
 
-/** Arm a ConfirmDelete (again, when its 4 s ran out): `trash` the first button, `armed` the confirm. */
 async function arm(page: Page, trash: Locator, armed: Locator): Promise<void> {
 	if (await armed.isVisible()) return;
 	await trash.click();
 	await armed.waitFor({ timeout: 3_000 });
-	// The confirm ignores clicks for 400 ms; nothing to wait for in a picture.
 }
 
 async function until(test: () => Promise<boolean>, timeoutMs: number): Promise<void> {
@@ -233,18 +181,14 @@ async function until(test: () => Promise<boolean>, timeoutMs: number): Promise<v
 	throw new Error(`a wait of ${timeoutMs} ms ran out`);
 }
 
-// --- The states ---
-
 const savedTrash = (page: Page) => page.locator('li button[data-confirm-delete][aria-label^="Delete "]').first();
 const clearTrash = (page: Page) => page.locator('button[data-confirm-delete]', { hasText: "Clear history" });
 const diagnosticsDelete = (page: Page) => page.getByRole("menuitem", { name: "Delete diagnostics" });
 
-// What each state must show (checks.ts `missing`; kinds are roles, or tags without one).
 const t = (kind: string, name: string | RegExp, variant?: string): Expected => (variant ? { kind, name, variant } : { kind, name });
 const HOME_TOP = [t("button", "Library"), t("button", "Diagnostics"), t("button", "Toggle theme")];
 const LIBRARY_TOP = [t("button", "Back"), t("button", "Toggle theme"), t("tab", "Saved"), t("tab", "History")];
 const PLAYER_TOP = [t("button", "Home"), t("button", "Toggle theme")];
-/** The control bar, shown (design §6: Back/Forward 10 s and the volume from `sm` up only). `download`: `a` once complete, `link` before. */
 const bar = (v: Viewport, download: "a" | "link") => [
 	t("button", /^(Play|Pause)$/),
 	t("slider", "Seek"),
@@ -257,7 +201,6 @@ const SPEED_TAG = t("button", /^Download (speed|complete)/);
 const MENU_HOME = (name: string) => [t("menuitem", name)];
 
 export const STATES: LayoutState[] = [
-	// Home (U5-02).
 	{ name: "home-idle", area: "home", expect: () => [...HOME_TOP, t("textarea", "Magnet link"), t("button", "Open a .torrent file"), t("button", "Preferences")], enter: home },
 	{
 		name: "home-looking-up",
@@ -290,7 +233,6 @@ export const STATES: LayoutState[] = [
 		},
 	},
 
-	// Library (U5-02).
 	{
 		name: "library-saved-empty",
 		area: "library",
@@ -411,7 +353,6 @@ export const STATES: LayoutState[] = [
 		refresh: (page) => arm(page, clearTrash(page), page.locator("button:not([data-confirm-delete])", { hasText: "Clear history" })),
 	},
 
-	// File select (U5-04).
 	{
 		name: "file-select",
 		area: "select",
@@ -432,7 +373,6 @@ export const STATES: LayoutState[] = [
 		},
 	},
 
-	// Player page (U5-03).
 	{
 		name: "player-loading",
 		area: "player",
@@ -440,7 +380,6 @@ export const STATES: LayoutState[] = [
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.stalled);
 			await speedTag(page, "measuring").waitFor({ timeout: 10_000 });
-			// The peer connected (it never unchokes): the details line counts it.
 			await page.getByText("(1 connections)", { exact: false }).waitFor({ timeout: 15_000 });
 		},
 	},
@@ -490,7 +429,6 @@ export const STATES: LayoutState[] = [
 			if (await page.getByTestId("speed-tag-detail").isVisible()) return;
 			const tag = speedTag(page).locator("button");
 			await tag.scrollIntoViewIfNeeded();
-			// A tap on touch (design §4.1: a tap opens the tooltip there); a click would also hover it, then toggle it shut.
 			if (env.viewport === "mobile") await tag.tap();
 			else await tag.click();
 			await page.getByTestId("speed-tag-detail").waitFor({ timeout: 3_000 });
@@ -548,7 +486,6 @@ export const STATES: LayoutState[] = [
 		refresh: showControls,
 	},
 	{
-		// Desktop: the bar's Subtitles menu. Mobile: ⚙ › Subtitles, the panel in place of the list (design §6.1).
 		name: "subtitles-menu",
 		area: "player",
 		overlay: true,
@@ -568,7 +505,6 @@ export const STATES: LayoutState[] = [
 		},
 	},
 	{
-		// Mobile: the ⚙ list with its "Subtitles · …" row (design §6.1); desktop: Speed only.
 		name: "settings-menu-subtitled",
 		area: "player",
 		overlay: true,
@@ -582,7 +518,6 @@ export const STATES: LayoutState[] = [
 		},
 	},
 
-	// Cast (U5-03; the button and overlay are shared files, see the audit).
 	{
 		name: "cast-available",
 		area: "cast",
@@ -623,7 +558,6 @@ export const STATES: LayoutState[] = [
 		refresh: showControls,
 	},
 
-	// Long names (U5-05): file and torrent names are never cut, they wrap at separators (design §7); the cast still's title takes two lines at most (§6.3).
 	{
 		name: "long-names-file-select",
 		area: "select",
@@ -634,7 +568,6 @@ export const STATES: LayoutState[] = [
 		},
 	},
 	{
-		// The title block: the folders line and the file name (noise: the can't-play overlay under it).
 		name: "long-names-player",
 		area: "player",
 		expect: () => [...PLAYER_TOP, t("button", /^Other videos/), t("a", /^Download The\.Extraordinarily\.Long/)],
@@ -659,7 +592,6 @@ export const STATES: LayoutState[] = [
 		refresh: showControls,
 	},
 
-	// Dialogs and menus (U5-04).
 	{
 		name: "other-videos-dialog",
 		area: "menus",
@@ -685,7 +617,6 @@ export const STATES: LayoutState[] = [
 		},
 	},
 	{
-		// A visit recorded (the clip played to the end of its recovery), then "Delete diagnostics" armed: its confirm item (design §4.2 ConfirmDelete in menu form).
 		name: "diagnostics-menu-delete-armed",
 		area: "menus",
 		overlay: true,

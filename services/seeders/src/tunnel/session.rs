@@ -1,50 +1,3 @@
-//! One tunnel WebSocket and the TCP connections its frames drive: the VPS
-//! twin of `apps/gateway/src/tunnel/session.ts`, with the same rules
-//! (docs/tunnel-protocol.md › Rules, › Session lifetime):
-//!
-//! - handshake gate: the gateway writes the 68-byte handshake itself and
-//!   relays nothing, either way, until the remote's handshake is valid for
-//!   the same info-hash (`gate.rs`); `data` from the client before `opened`
-//!   closes that connection with PROTOCOL_ERROR;
-//! - at most `max_connections` (default 6) per WebSocket, counted until the
-//!   TCP socket is really gone;
-//! - only public addresses on ports >= 1024 (`netguard`);
-//! - a malformed frame, a text message or a gateway-only frame closes the
-//!   whole WebSocket (1002 / 1003);
-//! - bytes held for a peer and not yet written are bounded (4 MiB): a peer
-//!   that does not read is closed (WRITE_OVERFLOW), the others go on;
-//! - a connection with no byte either way for the idle timeout (90 s) is
-//!   closed (IDLE), and so is a WebSocket on which the client sent nothing;
-//! - the session (all WebSockets with the same `?session=`) ends at its
-//!   maximum length (2 h): `close` SESSION_TIMEOUT, then close code 4001.
-//!
-//! Unlike the Durable Object, a connect that timed out does not keep its
-//! slot: the 20 s hold is a Cloudflare platform quirk (OQ-03), not a rule.
-//!
-//! Inbound (M4-02, `inbound.rs`): `announce` joins the swarm of an
-//! info-hash for this WebSocket; inbound peers that handshook for it arrive
-//! already answered and are sent as `accept` (ids 0x8000..=0xffff), then
-//! relayed like outbound ones. They do not take the outbound slots; their
-//! own limits are per session and in total. The announce ends with
-//! `withdraw` or with the WebSocket.
-//!
-//! uTP (M4-04e): an `open` with transport uTP dials from the inbound port's
-//! UDP socket (`crate::utp::socket`), only while this session announces the
-//! `open`'s info-hash (that socket exists only then), else `failed`
-//! UNSUPPORTED_TRANSPORT; the address rules and the handshake gate are the
-//! same as for TCP. Inbound uTP peers arrive like TCP ones, with transport
-//! uTP in their `accept`. The uTP dial holds the multiplexer's acceptor for
-//! the remote's address while it connects, so a hole punch (M4-05, BEP 55)
-//! comes up whichever side's SYN gets through first (`punch.rs`).
-//!
-//! Tasks: this loop owns all state; each connection is one task (connect,
-//! gate, then relay) reporting through an event channel; one writer task
-//! owns the WebSocket sink. Peer → client bytes take permits from a
-//! per-WebSocket budget until the writer has sent them, so a client that
-//! does not read stops the reads from its peers (TCP backpressure) instead
-//! of growing memory. Nothing is stored; logs carry counters and reason
-//! codes only (no client IP, peer address or info-hash).
-
 use super::codec::{
     announce_status, close_code, close_reason, decode_message, encode_frames, fail_reason,
     format_session_end, transport, DecodeLimits, Frame, PeerFields, GATEWAY_CONN_MIN,
@@ -68,18 +21,12 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::AbortHandle;
 
-/// How often idle connections and the session length are checked.
 const SWEEP: Duration = Duration::from_secs(1);
-/// Largest read from a peer (one `data` frame at most).
 const READ_CHUNK: usize = 64 * 1024;
-/// Peer → client bytes read but not yet sent on the WebSocket.
 const DOWNSTREAM_BUDGET: usize = 8 * 1024 * 1024;
-/// Frames ready together go out as one message, up to about this size.
 const MAX_BATCH_BYTES: usize = 512 * 1024;
-/// How long the writer may take to flush the last frames and the close.
 const WRITER_GRACE: Duration = Duration::from_secs(2);
 
-/// The limits of one WebSocket (config: `TUNNEL_*`).
 #[derive(Debug, Clone)]
 pub struct Limits {
     pub connect_timeout: Duration,
@@ -88,16 +35,13 @@ pub struct Limits {
     pub idle_timeout: Duration,
     pub session_timeout: Duration,
     pub max_pending_write: usize,
-    /// Loopback/private peers allowed (local tests only); ports < 1024 never.
     pub allow_private: bool,
 }
 
-/// The WebSockets of one session share its start (for the 2 h cap).
 #[derive(Debug)]
 pub struct Group {
     pub started: Instant,
     pub expired: AtomicBool,
-    /// Inbound connections of the session (all its WebSockets).
     pub inbound: AtomicUsize,
 }
 
@@ -141,7 +85,6 @@ enum Event {
         generation: u64,
         reason: u8,
     },
-    /// A connection task is gone and its socket closed: its slot is free.
     Released,
 }
 
@@ -154,7 +97,6 @@ struct Conn {
     generation: u64,
     open: bool,
     write_tx: mpsc::UnboundedSender<Bytes>,
-    /// Bytes queued for the peer and not yet written.
     pending: Arc<AtomicUsize>,
     task: AbortHandle,
     last_activity: Instant,
@@ -178,14 +120,11 @@ struct Stats {
     utp_accepted: u64,
 }
 
-/// This WebSocket's announces; leaving them when it goes, however it goes.
 struct Announces {
     inbound: Arc<Inbound>,
     socket: u64,
     tx: mpsc::UnboundedSender<InboundPeer>,
-    /// The client's IP: the key of the per-IP announce limits (never logged).
     client: IpAddr,
-    /// Info-hashes it announces now.
     active: Vec<[u8; 20]>,
 }
 
@@ -199,7 +138,6 @@ struct Socket {
     limits: Arc<Limits>,
     group: Arc<Group>,
     conns: HashMap<u16, Conn>,
-    /// Connection tasks still alive (sockets not yet closed).
     slots: usize,
     generation: u64,
     events_tx: mpsc::UnboundedSender<Event>,
@@ -213,14 +151,10 @@ struct Socket {
     ended: bool,
     end_reason: Option<&'static str>,
     stats: Stats,
-    /// None: this gateway takes no inbound peers (`announced` UNSUPPORTED).
     announces: Option<Announces>,
-    /// Next id to try for an `accept`.
     next_accept: u16,
 }
 
-/// Serve one WebSocket until it closes, idles out, breaks the protocol, its
-/// session times out, or `shutdown` turns true.
 pub async fn run(
     ws: WebSocket,
     limits: Arc<Limits>,
@@ -287,7 +221,6 @@ pub async fn run(
 
     let shutdown_requested = async move {
         if shutdown.wait_for(|stop| *stop).await.is_err() {
-            // The sender is gone without asking: never.
             std::future::pending::<()>().await;
         }
     };
@@ -305,7 +238,6 @@ pub async fn run(
             Some(peer) = inbound_rx.recv() => socket.on_inbound(peer),
             Some(event) = events_rx.recv() => {
                 socket.on_event(event);
-                // Whatever else is ready rides in the same message.
                 while socket.batch_bytes < MAX_BATCH_BYTES {
                     match events_rx.try_recv() {
                         Ok(event) => socket.on_event(event),
@@ -315,13 +247,11 @@ pub async fn run(
             }
             message = stream.next() => match message {
                 Some(Ok(message)) => socket.on_ws_message(message),
-                // The client went away (or the transport failed).
                 None | Some(Err(_)) => socket.on_close("normal"),
             },
         }
         socket.flush();
     }
-    // Let the writer send what is queued (the close included), then stop.
     drop(socket);
     let _ = tokio::time::timeout(WRITER_GRACE, writer).await;
 }
@@ -361,15 +291,11 @@ impl Socket {
                 self.abort(close_code::UNSUPPORTED_DATA, "unsupported_data");
             }
             Message::Close(_) => {
-                // Answer with the counters (the runtime may already have
-                // echoed the client's close; then this is dropped).
                 self.flush();
                 let reason = self.close_reason("normal");
                 let _ = self.out_tx.send(Out::Close(close_code::NORMAL, reason));
                 self.on_close("normal");
             }
-            // WebSocket-level pings are answered by the library; they are
-            // not protocol messages and do not count as activity.
             Message::Ping(_) | Message::Pong(_) => {}
         }
     }
@@ -379,10 +305,9 @@ impl Socket {
             Frame::Open { conn, peer } => self.open(conn, peer),
             Frame::Data { conn, payload } => {
                 let Some(c) = self.conns.get(&conn) else {
-                    return; // may race with our close
+                    return;
                 };
                 if !c.open {
-                    // Handshake gate: nothing goes to the peer before `opened`.
                     self.end_conn(conn, close_reason::PROTOCOL_ERROR, true);
                     return;
                 }
@@ -417,7 +342,6 @@ impl Socket {
             | Frame::Failed { .. }
             | Frame::Accept { .. }
             | Frame::Announced { .. } => {
-                // Gateway → client only.
                 tracing::info!(event = "tunnel.protocol_error", code = "unexpected_frame");
                 self.abort(close_code::PROTOCOL_ERROR, "protocol_error");
             }
@@ -438,7 +362,6 @@ impl Socket {
         let utp = match peer.transport {
             transport::TCP => None,
             transport::UTP => {
-                // Only from the announced port, only while this session announces.
                 let socket = self
                     .announces
                     .as_ref()
@@ -479,7 +402,6 @@ impl Socket {
         );
     }
 
-    /// Join the swarm of `info_hash` for this WebSocket (or update it).
     fn announce(
         &mut self,
         info_hash: [u8; 20],
@@ -514,9 +436,6 @@ impl Socket {
         self.push(Frame::Announced { info_hash, status }, None);
     }
 
-    /// An inbound peer for an info-hash this WebSocket announces: `accept`
-    /// it, and relay it from now on. Dropped (the socket closes) if the
-    /// announce ended meanwhile or no id is free.
     fn on_inbound(&mut self, peer: InboundPeer) {
         if self.ended {
             return;
@@ -526,7 +445,6 @@ impl Socket {
             .as_ref()
             .is_some_and(|a| a.active.contains(&peer.info_hash));
         if !announced {
-            // Not a byte was sent to it yet: drop it without a reply.
             return peer.stream.discard();
         }
         let Some(conn) = self.free_accept_id() else {
@@ -619,8 +537,6 @@ impl Socket {
         None
     }
 
-    /// Client → peer, in order. A peer that does not take its bytes is
-    /// closed past the bound instead of growing the gateway's memory.
     fn write(&mut self, conn: u16, payload: Bytes) {
         let Some(c) = self.conns.get_mut(&conn) else {
             return;
@@ -658,7 +574,6 @@ impl Socket {
                 c.last_activity = Instant::now();
                 self.stats.opened += 1;
                 tracing::debug!(event = "tunnel.opened", ms = ms as u64);
-                // The remote's peer-wire bytes that came with its handshake ride along.
                 self.push(
                     Frame::Opened {
                         conn,
@@ -731,14 +646,12 @@ impl Socket {
         }
     }
 
-    /// The connection `conn` if it is still the one `generation` opened.
     fn current(&mut self, conn: u16, generation: u64) -> Option<&mut Conn> {
         self.conns
             .get_mut(&conn)
             .filter(|c| c.generation == generation)
     }
 
-    /// Idle checks (connections and the WebSocket) and the session length.
     fn sweep(&mut self) {
         if self.ended {
             return;
@@ -769,8 +682,6 @@ impl Socket {
         }
     }
 
-    /// End one connection: forget it (its id is reusable), tell the client
-    /// if `notify`, and drop its socket (the slot frees once the task is gone).
     fn end_conn(&mut self, conn: u16, reason: u8, notify: bool) {
         let Some(c) = self.conns.remove(&conn) else {
             return;
@@ -816,8 +727,6 @@ impl Socket {
             .send(Out::Message(encode_frames(&frames), permits));
     }
 
-    /// End the session from the gateway side: a `close` with `conn_reason`
-    /// for every connection, then the WebSocket close with the counters.
     fn shutdown(&mut self, reason: &'static str, code: u16, conn_reason: u8) {
         if self.ended {
             return;
@@ -840,7 +749,6 @@ impl Socket {
         self.on_close(reason);
     }
 
-    /// Close the WebSocket for a protocol violation (no `close` frames).
     fn abort(&mut self, code: u16, reason: &'static str) {
         if self.ended {
             return;
@@ -853,7 +761,6 @@ impl Socket {
         self.on_close(reason);
     }
 
-    /// The WebSocket is over: drop every connection and log the counters.
     fn on_close(&mut self, reason: &'static str) {
         if self.ended {
             return;
@@ -887,8 +794,6 @@ impl Socket {
     }
 }
 
-/// Sends `Released` when the connection task ends, however it ends (an
-/// abort drops the future, and with it the TCP socket and this guard).
 struct ReleaseGuard(mpsc::UnboundedSender<Event>);
 
 impl Drop for ReleaseGuard {
@@ -901,7 +806,6 @@ struct Dial {
     conn: u16,
     generation: u64,
     peer: PeerFields,
-    /// The socket to dial from, for a uTP `open`.
     utp: Option<UtpSocket>,
     limits: Arc<Limits>,
     events: mpsc::UnboundedSender<Event>,
@@ -910,8 +814,6 @@ struct Dial {
     budget: Arc<Semaphore>,
 }
 
-/// One connection: connect, write our handshake, wait for a valid one, then
-/// relay both ways until either side ends.
 async fn connection(dial: Dial) {
     let Dial {
         conn,
@@ -959,7 +861,6 @@ async fn connection(dial: Dial) {
     relay.run(stream).await;
 }
 
-/// The relay half of a connection, once it passed the gate.
 struct Relay {
     conn: u16,
     generation: u64,
@@ -969,8 +870,6 @@ struct Relay {
     budget: Arc<Semaphore>,
 }
 
-/// An accepted inbound peer: answer its handshake with the announcing
-/// session's, then relay. `_slot` keeps its place in the inbound counts.
 async fn inbound_connection(
     relay: Relay,
     mut stream: PeerStream,
@@ -991,7 +890,6 @@ async fn inbound_connection(
 }
 
 impl Relay {
-    /// Relay both ways until either side ends.
     async fn run(self, stream: PeerStream) {
         let Relay {
             conn,
@@ -1034,7 +932,7 @@ impl Relay {
                 }
                 pending.fetch_sub(bytes.len(), Ordering::AcqRel);
             }
-            None // the session dropped this connection
+            None
         };
         let reason = tokio::select! {
             r = reader => Some(r),
@@ -1050,9 +948,6 @@ impl Relay {
     }
 }
 
-/// Connect and pass the gate: the socket, the peer-wire bytes read past the
-/// remote's handshake, and its reserved bytes and peer id; or the `failed`
-/// reason. A uTP `open` dials through `punch.rs` (hole punching, M4-05).
 async fn handshake(
     peer: &PeerFields,
     utp: Option<UtpSocket>,

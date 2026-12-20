@@ -1,7 +1,3 @@
-# Cast spike (U4-01), for static HTTPS hosting of public/ (Cloudflare Pages
-# or alike): the same /* block as apps/web/public/_headers, so the sender
-# pages are cross-origin isolated as the site is (check.ts compares them).
-# The receiver gets it too: whether a Cast device honours it is reported.
 /*
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: require-corp

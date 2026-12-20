@@ -1,8 +1,3 @@
-// Block attribution (docs/architecture.md §Chunk recovery › Verification,
-// M3-02): per-peer strikes, isolation of the culprit of a mixed piece by
-// comparison with the verified data, v2 attribution from leaf hashes, and
-// the picker's single-peer isolation.
-
 import { describe, expect, it } from "vitest";
 import { hashAnswer, makeTorrent, type FakeTorrent } from "@magnet-stream/fake-peer";
 import { Attribution, blockDigests } from "../src/attribution.ts";
@@ -33,7 +28,6 @@ describe("Attribution: per-peer accounting", () => {
 		expect(second.banned).toEqual(["bad"]);
 		expect(a.isBanned("bad")).toBe(true);
 		expect(a.banned).toBe(1);
-		// Already banned: no further strike.
 		expect(a.failed(9, ["bad"]).struck).toEqual([]);
 	});
 
@@ -41,7 +35,7 @@ describe("Attribution: per-peer accounting", () => {
 		const a = new Attribution();
 		a.record(3, 0, 4, "x");
 		a.record(3, 1, 4, "y");
-		a.record(3, 9, 4, "z"); // out of range: ignored
+		a.record(3, 9, 4, "z");
 		expect(a.piecesFrom("y")).toEqual([3]);
 		expect(a.forget(3, "y")).toEqual([1]);
 		expect(a.take(3)).toEqual(["x", undefined, undefined, undefined]);
@@ -82,9 +76,7 @@ describe("Attribution: per-peer accounting", () => {
 		const a = new Attribution();
 		const mixed = a.failed(4, ["h", "b", "h", "b"]);
 		a.setDigests(4, mixed.attempt!, await blockDigests(corrupted(data(4), [1, 3])));
-		// The retry from one peer only: "b" alone, and it fails again.
 		expect(a.failed(4, ["b", "b", "b", "b"]).struck).toEqual(["b"]);
-		// Then "h" alone: it verifies, and the first attempt's diff convicts "b" again.
 		const r = a.passed(4, await blockDigests(data(4)));
 		expect(r.banned).toEqual(["b"]);
 		expect(a.strikesOf("h")).toBe(0);
@@ -117,7 +109,7 @@ describe("Attribution: v2 torrents", () => {
 		const [layer] = v.layerRequests(meta.files[0]);
 		expect(await v.acceptHashes(layer, answer(layer))).toBe(true);
 		const piece = Uint8Array.from(t.data.subarray(5 * meta.pieceLength, 6 * meta.pieceLength));
-		piece[BLOCK_SIZE + 100] ^= 0x01; // block 1, from "bad"
+		piece[BLOCK_SIZE + 100] ^= 0x01;
 		expect(await v.verify(5, piece)).toBe(false);
 		const a = new Attribution();
 		const sources = ["honest", "bad"];
@@ -128,7 +120,6 @@ describe("Attribution: v2 torrents", () => {
 		const verdict = a.blame(5, sources, bad!, failed.attempt);
 		expect(verdict.struck).toEqual(["bad"]);
 		expect(a.strikesOf("honest")).toBe(0);
-		// The attempt is settled: the verified piece convicts nobody twice.
 		expect(a.suspected(5)).toBe(false);
 	});
 });
@@ -147,7 +138,6 @@ describe("Picker isolation", () => {
 		expect(holders).toHaveLength(1);
 		expect(picker.isolation(1)?.owner).toBe(holders[0]);
 		expect([...plan.values()].flat().filter((b) => b.piece === 1)).toHaveLength(4);
-		// Late, but never asked of another peer.
 		const later = picker.plan(peers, 60_000);
 		expect([...later.values()].flat().some((b) => b.piece === 1)).toBe(false);
 	});
@@ -174,7 +164,6 @@ describe("Picker isolation", () => {
 		expect(picker.receivedBlocks(3)).toBe(0);
 		expect(picker.plan([peer("b")], 1).get("b")!).toHaveLength(4);
 		expect(picker.isolation(3)?.owner).toBe("b");
-		// Verified: no longer isolated.
 		for (const b of [0, 1, 2, 3]) picker.onBlock("b", 3, b * BLOCK_SIZE, BLOCK_SIZE);
 		picker.markVerified(3);
 		expect(picker.isolation(3)).toBeUndefined();

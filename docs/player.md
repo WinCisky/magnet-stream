@@ -874,7 +874,7 @@ Known limitations (not changed):
   "joining" lasts milliseconds on loopback and is only reported), goes red
   (ratio < 0.8, judged only from 15 s after its first rate on), its
   detail reads the rates and "Relay joined · 1 peer", then "Complete".
-- `e2e:layout` (`tools/e2e/src/layout/`, docs/design-audit.md): the
+- `e2e:layout` (`tools/e2e/src/layout/`, docs/design.md): the
   player's states (loading, playing, complete, can't play, the speed tag
   and Download tooltips, ⚙ and its speed panel, subtitles, the cast
   states) at 375×667 (touch) and 1920×1080, light and dark: every control

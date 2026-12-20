@@ -1,42 +1,9 @@
-// The few-seeders path end to end (M4-08, docs/architecture.md §Chunk
-// recovery › Swarms with few seeders), on the full local stack: the
-// Cloudflare gateway (wrangler dev, primary), the VPS gateway (escalation,
-// announce, inbound peers), a fake tracker and fake peers, all on loopback
-// (nothing reaches public trackers or the DHT: tools/harness
-// HERMETIC_VPS_VARS). The engine is the one the page runs, in Node.
-//
-//   1. nat-seed: the only seed sits behind NAT (it only dials out, to the
-//      addresses the tracker names). Nobody delivers, the session escalates,
-//      the VPS gateway announces itself, the seed connects in: every byte
-//      comes through the VPS.
-//   2. late-unchoke: one reachable seed unchokes only after 20 s. The
-//      session stays connected and interested (one connection, never
-//      dropped) and every byte comes through Cloudflare.
-//   3. partial-mix: no seed; two reachable leechers hold the first three
-//      quarters between them, one leecher behind NAT the second half.
-//      Together they cover the file: the session takes what Cloudflare
-//      reaches, escalates when that runs dry, and the rest comes in through
-//      the VPS.
-//   4. vps-crash: a reachable leecher with the first quarter and a NATed
-//      seed. Midway through the VPS gateway is killed (SIGKILL) and comes
-//      back a second later: the session reopens its WebSocket, announces
-//      again, the seed connects in again and the file completes.
-//
-// Every scenario checks that each piece verified and matches the source, and
-// that the diagnostics report the bytes of each path (Cloudflare / VPS).
-// Scenarios 1–3 run together, then 4 (it kills the shared VPS gateway).
-// Declared time: the four scenarios (once the stack is up) must end within
-// FEW_SEEDERS_BUDGET_S (default 120 s), or the run fails.
-//
-//   npm run e2e:few-seeders -w tools/e2e
-
 import { ConnectionManager, parseInfoDict, type ConnectionDiagnostics, type Metainfo } from "@magnet-stream/engine";
 import { makeTorrent, startFakePeer, type FakePeer, type FakeTorrent, type PeerBehaviour } from "@magnet-stream/fake-peer";
 import { startFewSeedersStack, type FewSeedersStack } from "@magnet-stream/harness";
 
 const MiB = 1024 * 1024;
 const PIECE = 128 * 1024;
-/** Few peers this long in a row: escalate (the page's default is 90 s). */
 const ESCALATE_AFTER_MS = 2_000;
 const UNCHOKE_DELAY_MS = 20_000;
 const BUDGET_S = Number(process.env.FEW_SEEDERS_BUDGET_S ?? 120);
@@ -63,7 +30,6 @@ async function peer(torrent: FakeTorrent, b: PeerBehaviour, nat = false): Promis
 	return p;
 }
 
-/** One session: dial `addresses` through Cloudflare, escalate to the VPS gateway when few peers deliver. */
 async function run(name: string, torrent: FakeTorrent, addresses: string[], during?: (mgr: ConnectionManager, meta: Metainfo) => Promise<void>): Promise<Outcome> {
 	const meta = await parseInfoDict(torrent.info, torrent.infoHashHex);
 	const mgr = new ConnectionManager({
@@ -102,7 +68,6 @@ async function run(name: string, torrent: FakeTorrent, addresses: string[], duri
 	return { name, ms, diag, downloaded: mgr.downloadedBytes, total: meta.totalLength };
 }
 
-/** 1. The only seed is behind NAT: everything through the VPS. */
 async function natSeed(): Promise<void> {
 	const torrent = makeTorrent({ seed: 801, size: 4 * MiB, pieceLength: PIECE });
 	const seed = await peer(torrent, {}, true);
@@ -115,7 +80,6 @@ async function natSeed(): Promise<void> {
 	check(announces.some((a) => a.event === "started"), "nat-seed: the VPS gateway announced the torrent to the magnet's tracker");
 }
 
-/** 2. A reachable seed late to unchoke: waited for, everything through Cloudflare. */
 async function lateUnchoke(): Promise<void> {
 	const torrent = makeTorrent({ seed: 802, size: 2 * MiB, pieceLength: PIECE });
 	const seed = await peer(torrent, { unchokeDelayMs: UNCHOKE_DELAY_MS });
@@ -126,7 +90,6 @@ async function lateUnchoke(): Promise<void> {
 	check(cloudflare.downloaded >= o.total && cloudflare.connections === 1 && vps.downloaded === 0, `late-unchoke: every byte through Cloudflare (${cloudflare.downloaded} / ${vps.downloaded})`);
 }
 
-/** 3. Partial leechers, two reachable and one behind NAT, that together cover the file. */
 async function partialMix(): Promise<void> {
 	const torrent = makeTorrent({ seed: 803, size: 4 * MiB, pieceLength: PIECE });
 	const n = torrent.pieceCount;
@@ -141,7 +104,6 @@ async function partialMix(): Promise<void> {
 	check(o.diag.escalation.state === "joined" && o.diag.accepted >= 1, `partial-mix: escalated and joined (${o.diag.escalation.state}, ${o.diag.accepted} accepted)`);
 }
 
-/** 4. The VPS gateway dies mid-download and comes back. */
 async function vpsCrash(): Promise<void> {
 	const torrent = makeTorrent({ seed: 804, size: 4 * MiB, pieceLength: PIECE });
 	const n = torrent.pieceCount;

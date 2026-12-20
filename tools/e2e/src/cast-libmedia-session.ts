@@ -1,29 +1,3 @@
-// Casting from libmedia (docs/player.md › Casting and the libmedia player):
-// whatever the page's player was doing when the cast started, and however the
-// cast ends, the page's player takes playback back at the kept position,
-// playing if it was, and never fails. Reported on a device: a cast that
-// failed left the page's player on "This video can't be played here /
-// player status is not loaded, please call load method first" (libmedia's
-// `play()` called while its own `seek()` ran).
-//
-//   chromium (system or CHROMIUM_PATH) + a fake peer + /peers stub + wrangler dev + the site's production build (PUBLIC_CAST_TEST_HOOK=1)
-//
-// The video is tools/e2e/fixtures/clip-vp9.mp4 remuxed to Matroska
-// (mkv-from-mp4.ts, 40 s): no native player for it, libmedia plays it. The
-// Cast adapter is the fake of cast-fake.ts. Each row starts the cast from one
-// state of the page's player and ends it every way, in turn:
-//
-//   rows:     before the first play (header read, Play not pressed), playing,
-//             right after a seek (playing), paused, after the end;
-//   endings:  connect timeout, load failed (error), load timeout, receiver
-//             lost for good (lost, rejoin failed), Stop casting, load failed
-//             (unsupported: no button for this file afterwards, so last; the
-//             page is reloaded for the next row).
-//
-// After each: no error screen, the page's player at the position kept
-// (where the cast started, or the receiver's last position), playing exactly
-// when the cast was (or the receiver was).
-
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -37,15 +11,12 @@ import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, ty
 const FIXTURE = new URL("../fixtures/clip-vp9.mp4", import.meta.url);
 const DEVICE = "Living Room TV";
 const DURATION_MS = 40_000;
-/** Short timeouts: the failures come quickly (the error line too). */
 const TIMEOUTS = { pickMs: 1_500, connectMs: 3_000, loadMs: 1_500, statusMs: 120_000, rejoinMs: 1_500, disconnectMs: 2_000, errorMs: 800 };
 const ENDINGS = ["connect timeout", "load failed", "load timeout", "receiver lost", "stop", "unsupported"] as const;
 type Ending = (typeof ENDINGS)[number];
 type Row = "before play" | "playing" | "after seek" | "paused" | "ended";
 const ROWS: Row[] = ["before play", "playing", "after seek", "paused", "ended"];
-/** Where the receiver says it is, in the endings that reach it. */
 const RECEIVER_AT = 24_000;
-/** How far the page's player may be from where it should resume. */
 const SLACK_MS = 2_500;
 
 const chromiumPath = findChromium();
@@ -77,7 +48,6 @@ async function main(): Promise<void> {
 		const browser = await chromium.launch({ executablePath: chromiumPath, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
 		const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 		await context.addInitScript(installFakeCast, TIMEOUTS);
-		// The reloads between rows reopen the saved video at once.
 		await context.addInitScript(() => globalThis.localStorage.setItem("mw-save-pieces", "on"));
 		const page = await context.newPage();
 		const logs: string[] = [];
@@ -95,12 +65,10 @@ async function main(): Promise<void> {
 		const castState = async () => (await region.getAttribute("data-cast")) ?? "";
 		const localMs = async () => Number((await region.getAttribute("data-current-ms")) ?? -1);
 		const waitState = (name: string, ms = 10_000) => waitUntil(async () => (await castState()) === name, ms, async () => `the cast machine never reached ${name} (at ${await castState()})`);
-		/** The page's player plays: its clock moves on. */
 		const localPlays = async () => {
 			const a = await localMs();
 			return eventually(async () => (await localMs()) > a + 500, 10_000);
 		};
-		/** The page's player stays where it is. */
 		const localStill = async () => {
 			await page.waitForTimeout(400);
 			const a = await localMs();
@@ -113,13 +81,11 @@ async function main(): Promise<void> {
 			check(text === null, `${where}: the page's player failed: ${text}`);
 			return text !== null;
 		};
-		/** A control of the bar (shown first: they hide while playing). */
 		const control = async (label: string) => {
 			await region.hover();
 			await region.locator(`button.control[aria-label="${label}"]`).click({ timeout: 5_000 });
 		};
 
-		/** Open the video (or reopen it: a reload) and wait until libmedia read its header and every byte is in. */
 		const open = async (first: boolean) => {
 			if (first) {
 				await page.goto(PAGE, { waitUntil: "domcontentloaded" });
@@ -144,7 +110,6 @@ async function main(): Promise<void> {
 			await castButton.waitFor({ timeout: 10_000 });
 		};
 
-		/** The page's player in the row's state; what a cast from there starts with. */
 		const enter = async (row: Row): Promise<{ at: number; playing: boolean }> => {
 			switch (row) {
 				case "before play":
@@ -157,7 +122,6 @@ async function main(): Promise<void> {
 					else if (!(await eventually(async () => (await region.locator('button.control[aria-label="Pause"]').count()) > 0, 500))) await control("Play");
 					await waitUntil(async () => (await localPlays()) === true, 30_000, `${row}: the page's player never played`);
 					if (row === "after seek") {
-						// 10 s back (or to 0), then cast at once: libmedia may still be seeking.
 						await waitUntil(async () => (await localMs()) >= 3_000, 30_000, "after seek: the page's player never reached 3 s");
 						await page.keyboard.press("ArrowLeft");
 						return { at: await localMs(), playing: true };
@@ -174,18 +138,15 @@ async function main(): Promise<void> {
 						if ((await bigPlay.count()) > 0) await bigPlay.click();
 						else if ((await region.locator('button.control[aria-label="Pause"]').count()) === 0) await control("Play");
 						await waitUntil(async () => (await localMs()) > 0 && (await localPlays()), 30_000, "ended: the page's player never played");
-						// To 0:37 (the seek bar, as a click on it), then it plays to the end.
 						const bar = await page.locator('[role="slider"][aria-label="Seek"]').boundingBox();
 						if (bar) await page.mouse.click(bar.x + bar.width * (37 / 40), bar.y + bar.height / 2);
 						await playAgain.waitFor({ timeout: 20_000 });
 					}
-					// From the end a cast starts at 0, paused.
 					return { at: 0, playing: false };
 				}
 			}
 		};
 
-		/** Cast, end the cast with `ending`; where the page's player should resume, and whether it should play. */
 		const castAndEnd = async (ending: Ending, start: { at: number; playing: boolean }): Promise<{ at: number; playing: boolean }> => {
 			await region.hover();
 			await castButton.click({ timeout: 10_000 });
@@ -206,7 +167,6 @@ async function main(): Promise<void> {
 				await waitState("error");
 				return start;
 			}
-			// The receiver plays (or holds paused) at its own position.
 			const load = (await fake.calls("load")).at(-1) as { seq?: number; rate?: number } | undefined;
 			const state = start.playing ? "playing" : "paused";
 			await fake.session("mediaStatus", { state, at: RECEIVER_AT, duration: DURATION_MS, rate: load?.rate ?? 1, ack: load?.seq ?? 0 });
@@ -233,19 +193,16 @@ async function main(): Promise<void> {
 				const where = `${row}, ${ending}`;
 				const start = await enter(row);
 				const expected = await castAndEnd(ending, start);
-				// The page's player has playback back.
 				await waitUntil(async () => ["error", "available", "disconnecting"].includes(await castState()), 10_000, `${where}: the cast never ended (${await castState()})`);
 				await page.waitForTimeout(1_500);
 				if (await playerError(where)) {
 					failures.push(ending);
-					// Reopen: the rest of the row starts from a working player.
 					await open(false);
 					continue;
 				}
 				const at = await localMs();
 				if (expected.playing) {
 					check(await localPlays(), `${where}: the page's player isn't playing (at ${await localMs()} ms)`);
-					// It played from the kept position (and kept going).
 					check(at >= expected.at - SLACK_MS && at <= expected.at + SLACK_MS + 3_000, `${where}: the page's player resumed at ${at} ms, expected ${expected.at} ms`);
 				} else {
 					check(await localStill(), `${where}: the page's player plays, though the cast was paused`);
@@ -255,7 +212,6 @@ async function main(): Promise<void> {
 				check((await playerError(`${where}, a moment later`)) === false, `${where}: failed later`);
 				if (ending !== "unsupported") await waitState("available", 10_000);
 			}
-			// The page's player still plays when asked (the first play, from before play).
 			if (!failures.length) {
 				if (row === "before play") {
 					const at = await localMs();
@@ -281,7 +237,6 @@ async function main(): Promise<void> {
 	}
 }
 
-/** Whether `test` holds within `timeoutMs` (polled). */
 async function eventually(test: () => Promise<boolean>, timeoutMs: number): Promise<boolean> {
 	const until = Date.now() + timeoutMs;
 	while (Date.now() < until) {

@@ -31,14 +31,11 @@
 	}: {
 		files: { file: TorrentFile; index: number }[];
 		onSelect: (index: number) => void;
-		/** The file being viewed: its folders start open and it's marked. */
 		current?: number | null;
 		saved?: Map<number, SavedProgress>;
-		/** Keep the filter in view while the rows scroll (inside a scroll box). */
 		sticky?: boolean;
 	} = $props();
 
-	/** Below this many videos a filter box is just clutter. */
 	const FILTER_MIN_FILES = 8;
 
 	const tree = $derived(buildFileTree(files));
@@ -101,7 +98,6 @@
 		<ul class={LIST_CLASS}>
 			{#each rows as row (row.node.id)}
 				{@const node = row.node}
-				<!-- The tree's lines: one column (w-6) per level, its line under the parent's chevron (left-2). -->
 				{#snippet leading()}
 					{#each row.guides as through, i (i)}
 						<span class="relative w-6 shrink-0" aria-hidden="true">

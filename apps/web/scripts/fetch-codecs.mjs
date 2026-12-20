@@ -1,13 +1,3 @@
-// Downloads the libmedia wasm decoders the player loads on demand (one per
-// codec a video needs) into public/libmedia/, which is gitignored: the site
-// serves them itself instead of sending viewers to a CDN. Files are pinned
-// to the libmedia version in codecs.json and checked against their SHA-256.
-// Runs before `dev` and `build`; files already in place are kept.
-//
-//   node scripts/fetch-codecs.mjs            fetch what's missing, verify all
-//   node scripts/fetch-codecs.mjs --update   refetch and record new checksums
-//                                            (after changing the version or list)
-
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -25,7 +15,6 @@ if (installed !== manifest.version) {
 	process.exit(1);
 }
 
-// The checksums vouch for the bytes, whichever source serves them.
 const sources = [
 	`https://cdn.jsdelivr.net/gh/zhaohappy/libmedia@${manifest.version}/dist`,
 	`https://raw.githubusercontent.com/zhaohappy/libmedia/v${manifest.version}/dist`,

@@ -33,7 +33,6 @@ describe("parseTorrentFile", () => {
 		expect(parsed.meta.name).toBe(t.name);
 		expect(parsed.trackers).toEqual(["udp://tracker.example:1337/announce", "https://t2.example/announce", "wss://t3.example"]);
 		expect(parsed.webSeeds).toEqual(["https://cdn.example.org/files/"]);
-		// The info dict's own url-list is a different thing: none here.
 		expect(parsed.meta.urlList).toBeUndefined();
 
 		const m = magnetOf(parsed);
@@ -84,7 +83,6 @@ describe("parseTorrentFile", () => {
 
 	it("hashes the info bytes as they appear, even with keys an encoder would order differently", async () => {
 		const t = makeTorrent({ ...SMALL, seed: 6 });
-		// The same info dict, keys in reverse order (a strict encoder would sort them).
 		const info = cat([
 			text.encode("d"),
 			str("pieces"),
@@ -114,7 +112,6 @@ describe("parseTorrentFile", () => {
 		expect(/[\uD800-\uDFFF]/.test(parsed.meta.name)).toBe(false);
 		const magnet = torrentMagnet(parsed);
 		expect(parseMagnet(magnet).infoHashHex).toBe(parsed.meta.infoHash);
-		// A Magnet from elsewhere with a lone surrogate in its name does not throw either.
 		expect(() => magnetUri({ ...magnetOf(parsed), name: "x\uD83D" })).not.toThrow();
 	});
 
@@ -126,13 +123,10 @@ describe("parseTorrentFile", () => {
 		await refuse(text.encode("li1ei2ee"));
 		await refuse(cat([text.encode("d"), str("announce"), str("udp://t.example:1"), text.encode("e")]));
 		await refuse(cat([text.encode("d"), str("info"), str("not a dict"), text.encode("e")]));
-		// Trailing bytes, a truncated file.
 		await refuse(cat([torrentFile(t), text.encode("x")]));
 		await refuse(torrentFile(t).subarray(0, 100));
-		// Over the size cap: refused before any parsing.
 		await refuse(torrentFile(t), { maxSize: 100 });
 		await refuse(new Uint8Array(MAX_TORRENT_FILE_SIZE + 1));
-		// An info dict without piece hashes, or one that doesn't parse.
 		await refuse(cat([text.encode("d"), str("info"), text.encode("d4:name1:ae"), text.encode("e")]));
 		await refuse(cat([text.encode("d"), str("info"), text.encode("d4:name1:a12:piece lengthi0e6:pieces20:aaaaaaaaaaaaaaaaaaaae"), text.encode("e")]));
 	});
@@ -158,10 +152,8 @@ describe("parseTorrentFile", () => {
 		);
 		expect(many.trackers).toHaveLength(50);
 		expect(many.webSeeds).toHaveLength(16);
-		// Invalid UTF-8 in a tracker: skipped.
 		const bad = await parseTorrentFile(torrentFile(t, { extra: { announce: new Uint8Array([0x75, 0xff, 0xfe]) } }));
 		expect(bad.trackers).toEqual([]);
-		// magnetOf filters trackers and web seeds as a magnet's tr= and ws= are.
 		const filtered = magnetOf(await parseTorrentFile(torrentFile(t, { announceList: [["javascript:alert(1)", "udp://good.example:1"]], urlList: ["ftp://x.example/", "https://ok.example/"] })));
 		expect(filtered.trackers).toEqual(["udp://good.example:1"]);
 		expect(filtered.webSeeds).toEqual(["https://ok.example/"]);

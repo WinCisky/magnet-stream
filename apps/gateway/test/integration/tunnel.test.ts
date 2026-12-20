@@ -1,9 +1,3 @@
-// wrangler dev + fake peers: open/data/close, failed (refused, timeout,
-// not BitTorrent, info-hash mismatch, forbidden address, uTP), the 6-connection
-// limit, Origin and subprotocol checks, several WebSockets per session,
-// idle and session timeouts, socket cleanup, the per-IP upgrade limit, a
-// peer that does not read (closed past the pending-write bound, M3-12).
-
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -16,9 +10,9 @@ const torrent = makeTorrent({ seed: 11, size: 2 * 1024 * 1024, pieceLength: 256 
 const PEER_ID = new TextEncoder().encode("-MS0001-integration0");
 const RESERVED = Uint8Array.of(0, 0, 0, 0, 0, 0x10, 0, 0x04);
 
-let dev: WranglerDev; // ALLOW_PRIVATE_PEERS=1
-let strict: WranglerDev; // ALLOW_PRIVATE_PEERS=0, 3 upgrades per minute
-let short: WranglerDev; // 2 s idle timeout, 6 s sessions
+let dev: WranglerDev;
+let strict: WranglerDev;
+let short: WranglerDev;
 const peers: FakePeer[] = [];
 
 async function peer(b: PeerBehaviour = {}): Promise<FakePeer> {
@@ -38,7 +32,6 @@ function message(id: number, payload: number[] = []): Uint8Array {
 
 const u32 = (n: number) => [n >>> 24, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
 
-/** Peer-wire messages (id, payload) in the concatenated data frames of a connection. */
 function wireMessages(frames: Frame[], conn: number): { id: number; payload: Uint8Array }[] {
 	const parts = frames.filter((f) => f.type === "data" && f.conn === conn).map((f) => (f as { payload: Uint8Array }).payload);
 	const buf = Buffer.concat(parts);
@@ -62,7 +55,6 @@ beforeAll(async () => {
 			vars: { ...vars, ALLOW_PRIVATE_PEERS: "1", TUNNEL_UPGRADES_PER_MINUTE: "600", TUNNEL_IDLE_TIMEOUT_MS: "2000", TUNNEL_SESSION_TIMEOUT_S: "6" },
 		}),
 	]);
-	// Keep whichever came up, so afterAll stops it even if another failed.
 	if (started[0].status === "fulfilled") dev = started[0].value;
 	if (started[1].status === "fulfilled") strict = started[1].value;
 	if (started[2].status === "fulfilled") short = started[2].value;
@@ -81,9 +73,7 @@ describe("tunnel through wrangler dev", () => {
 		t.send(open(1, seed.port));
 		const opened = await t.waitFor((f) => f.type === "opened");
 		expect(Buffer.from((opened as { peerId: Uint8Array }).peerId).subarray(0, 8).toString()).toBe("-FP0001-");
-		// The fake peer's extension handshake and have-all arrive as data.
 		await t.waitFor(() => wireMessages(t.frames, 1).some((m) => m.id === 0x0e));
-		// have-none + interested, then a request once unchoked.
 		t.send({ type: "data", conn: 1, payload: Buffer.concat([message(0x0f), message(2)]) });
 		await t.waitFor(() => wireMessages(t.frames, 1).some((m) => m.id === 1));
 		t.send({ type: "data", conn: 1, payload: message(6, [...u32(1), ...u32(16384), ...u32(16384)]) });
@@ -92,7 +82,6 @@ describe("tunnel through wrangler dev", () => {
 		const start = 1 * torrent.pieceLength + 16384;
 		expect(Buffer.from(piece.subarray(8)).equals(Buffer.from(torrent.data.subarray(start, start + 16384)))).toBe(true);
 		expect(seed.stats.firstMessages.slice(-2)).toEqual([0x0f, 2]);
-		// Our close reaches the peer.
 		const closedBefore = seed.stats.closed;
 		t.send({ type: "close", conn: 1, reason: CloseReason.NORMAL });
 		await waitUntil(() => seed.stats.closed > closedBefore);
@@ -138,7 +127,6 @@ describe("tunnel through wrangler dev", () => {
 		t.send(open(1, stuck.port), open(2, seed.port));
 		await t.waitFor((f) => f.type === "opened" && f.conn === 1);
 		await t.waitFor((f) => f.type === "opened" && f.conn === 2);
-		// Far more than the kernel's socket buffers can absorb plus the 1 MiB bound.
 		const chunk = new Uint8Array(256 * 1024);
 		for (let i = 0; i < 256 && !t.frames.some((f) => f.type === "close" && f.conn === 1); i++) {
 			t.send({ type: "data", conn: 1, payload: chunk }, { type: "data", conn: 1, payload: chunk });
@@ -147,7 +135,6 @@ describe("tunnel through wrangler dev", () => {
 		const close = await t.waitFor((f) => f.type === "close" && f.conn === 1, 20_000);
 		expect(close).toEqual({ type: "close", conn: 1, reason: CloseReason.WRITE_OVERFLOW });
 		await waitUntil(() => dev.output().includes('"reason":"write_overflow"'), 5_000);
-		// The other connection of the socket still works.
 		t.send({ type: "data", conn: 2, payload: Buffer.concat([message(0x0f), message(2)]) });
 		await t.waitFor(() => wireMessages(t.frames, 2).some((m) => m.id === 1));
 		t.send({ type: "data", conn: 2, payload: message(6, [...u32(0), ...u32(0), ...u32(16384)]) });
@@ -217,8 +204,6 @@ describe("tunnel through wrangler dev", () => {
 		t.close();
 		await waitUntil(() => seed.stats.closed >= before + 2, 5_000);
 		expect((await t.closed).code).toBe(1000);
-		// The gateway's counters reach the client with the closes it initiates (below);
-		// whatever it does end, the session is logged with its counters.
 		await waitUntil(() => dev.output().includes('"reason":"normal"'), 5_000);
 		expect(dev.output()).toMatch(/"event":"tunnel.session_end","reason":"normal","ms":\d+,"messagesIn":2,/);
 	});
@@ -235,7 +220,6 @@ describe("tunnel through wrangler dev", () => {
 		b.send(open(7, seed.port));
 		expect(await b.waitFor((f) => f.conn === 7)).toEqual({ type: "failed", conn: 7, reason: FailReason.TOO_MANY_CONNECTIONS });
 		expect(await upgrade(dev.url, { "sec-websocket-protocol": SUBPROTOCOL }, `?session=${session}`)).toBe(429);
-		// Another session is unaffected.
 		expect(await upgrade(dev.url, { "sec-websocket-protocol": SUBPROTOCOL }, `?session=${randomBytes(16).toString("hex")}`)).toBe(101);
 		for (const t of [a, b, c]) t.close();
 	});
@@ -244,7 +228,6 @@ describe("tunnel through wrangler dev", () => {
 		const sessionsBefore = count(strict.output(), "tunnel.session_start");
 		const statuses: number[] = [];
 		for (let i = 0; i < 5; i++) statuses.push(await upgrade(strict.url, { "sec-websocket-protocol": SUBPROTOCOL }));
-		// The forbidden-address test above already used one of the 3.
 		expect(statuses.filter((s) => s === 101).length).toBeLessThanOrEqual(3);
 		expect(statuses.slice(-2)).toEqual([429, 429]);
 		await new Promise((r) => setTimeout(r, 500));
@@ -309,7 +292,6 @@ async function waitUntil(cond: () => boolean, ms = 10_000): Promise<void> {
 	}
 }
 
-/** Status of a raw WebSocket upgrade request (like curl -H 'Upgrade: websocket'). */
 function upgrade(base: string, headers: Record<string, string>, query = ""): Promise<number> {
 	return new Promise((resolve, reject) => {
 		const req = http.request(`${base}/v1/tunnel${query}`, {
@@ -317,7 +299,7 @@ function upgrade(base: string, headers: Record<string, string>, query = ""): Pro
 				connection: "Upgrade",
 				upgrade: "websocket",
 				"sec-websocket-version": "13",
-				"sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", // gitleaks:allow (RFC 6455 sample nonce)
+				"sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
 				...headers,
 			},
 		});

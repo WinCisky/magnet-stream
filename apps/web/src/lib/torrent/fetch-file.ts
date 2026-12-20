@@ -1,7 +1,3 @@
-// Recovers a small file of a torrent whole (a subtitle file, say), apart
-// from the video's recovery: its own engine, pieces kept in memory only, so
-// nothing is saved or listed among the saved videos.
-
 import type { Metainfo } from "@magnet-stream/engine/metainfo";
 import { RecoveryEngine } from "./engine";
 import type { PageSession } from "./page-session";

@@ -1,8 +1,3 @@
-// WebRTC peers on the page side (M5-03): the ICE server setting, which
-// pages may use loopback `ws:` trackers, the worker's provider that asks
-// the page for connections, and the page's host of RTCPeerConnections
-// (with a fake RTCPeerConnection: Node has none).
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import astroConfig from "../../../astro.config.mjs";
 import { BridgedRtcProvider, MAX_BRIDGED, SDP_TIMEOUT_MS } from "./rtc-bridge";
@@ -72,7 +67,6 @@ describe("the worker's provider (rtc-bridge)", () => {
 		const id = sent[0].rtc;
 		expect(sent).toEqual([{ type: "rtc-create", rtc: id }]);
 		const channel = new FakeChannel();
-		// The channel comes first (transferred as the page creates it), the SDP once gathered.
 		provider.handle({ type: "rtc-channel", rtc: id, channel: channel as unknown as RTCDataChannel });
 		provider.handle({ type: "rtc-local", rtc: id, sdp: sdp("a") });
 		const offer = await pending;
@@ -83,7 +77,6 @@ describe("the worker's provider (rtc-bridge)", () => {
 		offer.close();
 		expect(sent.at(-1)).toEqual({ type: "rtc-close", rtc: id });
 		expect(channel.closed).toBe(true);
-		// Late or foreign channels are closed, never used.
 		const stray = new FakeChannel();
 		provider.handle({ type: "rtc-channel", rtc: id, channel: stray as unknown as RTCDataChannel });
 		expect(stray.closed).toBe(true);
@@ -103,13 +96,11 @@ describe("the worker's provider (rtc-bridge)", () => {
 		const first = setup();
 		void first.provider.offer().catch(() => {});
 		const old = first.sent[0].rtc;
-		// The session ends while the page is still gathering for `old`.
 		first.provider.closeAll();
 		const second = setup();
 		const pending = second.provider.offer();
 		const id = second.sent[0].rtc;
 		expect(id).not.toBe(old);
-		// The page's reply for the old connection crosses our rtc-close: ignored, its channel closed.
 		const stale = new FakeChannel();
 		second.provider.handle({ type: "rtc-channel", rtc: old, channel: stale as unknown as RTCDataChannel });
 		second.provider.handle({ type: "rtc-local", rtc: old, sdp: sdp("stale") });
@@ -126,14 +117,11 @@ describe("the worker's provider (rtc-bridge)", () => {
 			const silent = Array.from({ length: MAX_BRIDGED }, () => provider.offer());
 			for (const p of silent) p.catch(() => {});
 			await expect(provider.offer()).rejects.toThrow(/too many/);
-			// Just before the timeout, still held.
 			await vi.advanceTimersByTimeAsync(SDP_TIMEOUT_MS - 1);
 			expect(sent.filter((m) => m.type === "rtc-close")).toHaveLength(0);
 			await vi.advanceTimersByTimeAsync(1);
 			for (const p of silent) await expect(p).rejects.toThrow(/timeout/);
-			// The page is told to drop each one.
 			expect(sent.filter((m) => m.type === "rtc-close")).toHaveLength(MAX_BRIDGED);
-			// Room again: a page that answers in time is not timed out.
 			const pending = provider.offer();
 			const id = sent.at(-1)!.rtc;
 			provider.handle({ type: "rtc-local", rtc: id, sdp: sdp("late-ok") });
@@ -161,7 +149,6 @@ describe("the worker's provider (rtc-bridge)", () => {
 			provider.closeAll();
 			const closes = sent.filter((m) => m.type === "rtc-close").length;
 			await vi.advanceTimersByTimeAsync(1_000);
-			// No second rtc-close from a stale timer.
 			expect(sent.filter((m) => m.type === "rtc-close")).toHaveLength(closes);
 			expect(vi.getTimerCount()).toBe(0);
 		} finally {
@@ -181,7 +168,6 @@ describe("the worker's provider (rtc-bridge)", () => {
 
 type Listener = (event: unknown) => void;
 
-/** Just enough RTCPeerConnection for the host. */
 class FakePc {
 	static made: FakePc[] = [];
 	config: RTCConfiguration;
@@ -243,7 +229,6 @@ describe("the page's RTCPeerConnections (rtc-host)", () => {
 		host.handle({ type: "rtc-create", rtc: 7 });
 		const pc = FakePc.made[0];
 		expect(pc.config).toEqual({ iceServers: [{ urls: ["stun:stun.example.org"] }] });
-		// Synchronously, in the creating task: the only moment it can be transferred.
 		expect(posted[0].msg).toMatchObject({ type: "rtc-channel", rtc: 7 });
 		expect(posted[0].transfer).toEqual([pc.channels[0]]);
 		await tick();
@@ -251,7 +236,6 @@ describe("the page's RTCPeerConnections (rtc-host)", () => {
 		host.handle({ type: "rtc-remote", rtc: 7, sdp: sdp("remote") });
 		await tick();
 		expect(pc.remote).toEqual({ type: "answer", sdp: sdp("remote") });
-		// A second answer is ignored.
 		host.handle({ type: "rtc-remote", rtc: 7, sdp: sdp("again") });
 		await tick();
 		expect(pc.remote?.sdp).toBe(sdp("remote"));
@@ -271,7 +255,6 @@ describe("the page's RTCPeerConnections (rtc-host)", () => {
 		const channel = new FakeChannel();
 		pc.emit("datachannel", { channel });
 		expect(posted[1]).toMatchObject({ msg: { type: "rtc-channel", rtc: 3, channel }, transfer: [channel] });
-		// A second channel from the same peer is closed.
 		const extra = new FakeChannel();
 		pc.emit("datachannel", { channel: extra });
 		expect(extra.closed).toBe(true);
@@ -286,19 +269,16 @@ describe("the page's RTCPeerConnections (rtc-host)", () => {
 		host.handle({ type: "rtc-create", rtc: 99 });
 		expect(posted.at(-1)?.msg).toEqual({ type: "rtc-failed", rtc: 99 });
 		expect(host.size).toBe(MAX_RTC_CONNECTIONS);
-		// A failed connection is closed and reported.
 		FakePc.made[0].connectionState = "failed";
 		FakePc.made[0].emit("connectionstatechange");
 		expect(FakePc.made[0].closed).toBe(true);
 		expect(posted.at(-1)?.msg).toEqual({ type: "rtc-failed", rtc: 1 });
-		// One that connected stays; the others time out.
 		FakePc.made[1].connectionState = "connected";
 		FakePc.made[1].emit("connectionstatechange");
 		await vi.advanceTimersByTimeAsync(SETUP_TIMEOUT_MS + GATHER_TIMEOUT_MS);
 		expect(host.size).toBe(1);
 		expect(FakePc.made[1].closed).toBe(false);
 		host.close();
-		// An answer to a bad offer is never attempted.
 		const before = FakePc.made.length;
 		const fresh = setup();
 		fresh.host.handle({ type: "rtc-create", rtc: 1, offer: "v=0\r\nm=audio 9 RTP/AVP 0\r\n" });

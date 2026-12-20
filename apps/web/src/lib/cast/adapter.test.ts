@@ -1,8 +1,3 @@
-// The adapter against a fake Cast Web Sender SDK whose TV runs the real
-// receiver session (receiver/session.ts) over fake WebRTC data channels,
-// with a fake <video> that opens the file through the receiver's byte
-// source (head, then tail, as a demuxer does).
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCastAdapter, END_FALLBACK_MS, GONE_GRACE_MS, REQUEST_TIMEOUT_MS, SILENCE_MS, type AdapterEvent, type CastAdapter } from "./adapter";
 import { deviceName, PICK_TIMEOUT_MS, STATUS_TIMEOUT_MS, type DeviceLabel } from "./machine";
@@ -56,7 +51,6 @@ describe("CastAdapter: a cast from start to end", () => {
 		expect(starting).toHaveLength(1);
 		expect(ready).toHaveLength(1);
 		expect(ready[0].cast).toBe(1);
-		// The device's name only as the machine's opaque label.
 		const device = ready[0].device as DeviceLabel;
 		expect(deviceName(device)).toBe("Living Room TV");
 		expect(String(device)).toBe("[device]");
@@ -66,7 +60,6 @@ describe("CastAdapter: a cast from start to end", () => {
 		const source = memorySource(FILE);
 		s.adapter.load({ at: 5_000, play: true, rate: 1.5, seq: 1, source, format: "mp4" });
 		await s.run(500);
-		// A fresh stream URL, the start position as a media fragment, the bytes as they are.
 		expect(s.tv.served).toHaveLength(1);
 		expect(s.tv.media.src).toBe(`${s.tv.served[0]}#t=5`);
 		expect(s.tv.media.opened).toHaveLength(1);
@@ -93,12 +86,10 @@ describe("CastAdapter: a cast from start to end", () => {
 		expect(s.tv.media.playbackRate).toBe(3);
 		expect(last(s.events, "mediaStatus")).toMatchObject({ state: "playing", ack: 5, rate: 3 });
 
-		// About once a second while playing.
 		const before = of(s.events, "mediaStatus").length;
 		await s.run(3_000);
 		expect(of(s.events, "mediaStatus").length - before).toBeGreaterThanOrEqual(2);
 
-		// Nothing that names a file or a device ever went to the receiver.
 		const wire = JSON.stringify([s.tv.toReceiver, s.tv.senderChannel()!.texts]);
 		expect(wire).not.toMatch(/Living Room|\.mp4|magnet:|[0-9a-f]{40}/i);
 
@@ -109,7 +100,6 @@ describe("CastAdapter: a cast from start to end", () => {
 		const count = s.events.length;
 		await s.run(15_000);
 		expect(s.events).toHaveLength(count);
-		// Idempotent: a second disconnect with nothing left answers at once, once.
 		s.adapter.disconnect({ cast: 1 });
 		await s.run(1);
 		expect(of(s.events, "sessionEnded")).toHaveLength(2);
@@ -125,7 +115,6 @@ describe("CastAdapter: a cast from start to end", () => {
 		expect(new Set(s.tv.served).size).toBe(2);
 		expect(s.tv.media.src).toBe(s.tv.served[1]);
 		expect(s.tv.media.opened[1].tail).toEqual(FILE.slice(900_000 - 70_000, 900_000));
-		// Statuses of the old load are not reported for the new one.
 		expect(last(s.events, "mediaStatus")).toMatchObject({ ack: 2 });
 		s.adapter.dispose();
 	});
@@ -200,7 +189,6 @@ describe("CastAdapter: connecting", () => {
 		await s.run(1);
 		expect(s.events.slice(1)).toEqual([{ type: "sessionEnded", cast: 1 }]);
 		await s.run(5_000);
-		// The picker then picked a device: that session was ended, and nothing was said about it.
 		expect(s.tv.session!.ended).toBe(1);
 		expect(s.events.slice(1)).toEqual([{ type: "sessionEnded", cast: 1 }]);
 		s.adapter.dispose();
@@ -213,7 +201,6 @@ describe("CastAdapter: connecting", () => {
 		it(`a ready receiver speaking another protocol version (${label}) fails at once, before any offer`, async () => {
 			const s = await setup({ toSender: (m) => (JSON.parse(m).t === "hello" ? JSON.stringify(hello) : m) });
 			s.adapter.connect({ cast: 1 });
-			// Picker 10 ms, hello there and back about 2 ms: the answer is judged as soon as it comes.
 			await s.run(25);
 			expect(of(s.events, "sessionFailed")).toEqual([{ type: "sessionFailed", reason: "error", cast: 1 }]);
 			expect(s.tv.toReceiver.map((m) => JSON.parse(m.message).t)).not.toContain("offer");
@@ -263,7 +250,6 @@ describe("CastAdapter: losing the receiver", () => {
 		expect(of(s.events, "receiverGone")).toEqual([]);
 		await s.run(GONE_GRACE_MS);
 		expect(of(s.events, "receiverGone")).toEqual([{ type: "receiverGone", cast: 1 }]);
-		// Nothing more from that link.
 		const count = s.events.length;
 		await s.run(5_000);
 		expect(s.events).toHaveLength(count);
@@ -271,7 +257,7 @@ describe("CastAdapter: losing the receiver", () => {
 		s.adapter.rejoin({ cast: 1 });
 		await s.run(200);
 		expect(of(s.events, "sessionStarted")).toHaveLength(2);
-		expect(s.tv.context.requests).toBe(1); // no picker
+		expect(s.tv.context.requests).toBe(1);
 		await loaded(s);
 		expect(last(s.events, "mediaStatus")).toMatchObject({ state: "playing", cast: 1 });
 		s.adapter.dispose();
@@ -328,7 +314,6 @@ describe("CastAdapter: loads that fail, and what the receiver says", () => {
 		await loaded(s);
 		expect(of(s.events, "loadFailed")).toEqual([{ type: "loadFailed", reason: "unsupported", cast: 1 }]);
 		expect(s.tv.screen.at(-1)).toBe("unsupported");
-		// A decode error before the first frame is the TV not handling the file's codecs: also unsupported.
 		s.tv.media.failWith = 3;
 		await loaded(s);
 		expect(of(s.events, "loadFailed").at(-1)).toEqual({ type: "loadFailed", reason: "unsupported", cast: 1 });
@@ -358,9 +343,7 @@ describe("CastAdapter: loads that fail, and what the receiver says", () => {
 		s.tv.media.pause();
 		s.tv.receiverChannel()!.held = false;
 		const rx = s.tv.receiverChannel()!;
-		// Signalling junk on the namespace.
 		for (const junk of ["", "{", "[]", JSON.stringify({ t: "answer", rtc: 1, sdp: "v=0", x: 1 }), "x".repeat(70_000)]) s.tv.session!.deliver(junk);
-		// Data-channel junk: another load, wrong types, unknown fields, binary from the receiver.
 		rx.send(JSON.stringify({ t: "status", id: 99, state: "ended", at: 0, duration: null, ack: 9, rate: 1 }));
 		rx.send(JSON.stringify({ t: "status", id: 1, state: "ended", at: -5, duration: null, ack: 9, rate: 1 }));
 		rx.send(JSON.stringify({ t: "status", id: 1, state: "ended", at: 0, duration: null, ack: 9, rate: 1, name: "x" }));
@@ -397,7 +380,6 @@ describe("CastAdapter: review cases", () => {
 		expect(of(s.events, "receiverGone")).toEqual([]);
 		expect(of(s.events, "sessionStarted")).toHaveLength(2);
 		expect(s.tv.context.requests).toBe(1);
-		// Silent receiver, rejoin before our own watchdog says anything.
 		s.tv.receiverChannel()!.held = true;
 		await s.run(SILENCE_MS - 3_000);
 		s.adapter.rejoin({ cast: 1 });

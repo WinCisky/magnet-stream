@@ -1,7 +1,3 @@
-// A tiny TCP leecher for testing the fake peer: handshake, extension
-// handshake, interested, then requests every block it may and checks each
-// piece's SHA-1.
-
 import { createHash } from "node:crypto";
 import net from "node:net";
 import { bdecode, bencode, MSG, type FakeTorrent } from "../src/index.ts";
@@ -18,7 +14,7 @@ export interface ClientResult {
 	unchoked: boolean;
 	choked: boolean;
 	rejects: number;
-	pieces: Map<number, boolean>; // piece -> hash ok
+	pieces: Map<number, boolean>;
 	metadata?: Buffer;
 	metadataRejected: boolean;
 	pex?: Map<string, unknown>;
@@ -29,11 +25,8 @@ export interface ClientOptions {
 	port: number;
 	host?: string;
 	infoHash?: Uint8Array;
-	/** Fetch the info dict over ut_metadata instead of blocks. */
 	metadata?: boolean;
-	/** Stop after this long (ms). */
 	timeoutMs?: number;
-	/** Only request these pieces (default: every piece the peer has). */
 	pieces?: number[];
 }
 
@@ -94,7 +87,6 @@ export function download(torrent: FakeTorrent, opts: ClientOptions): Promise<Cli
 				if (buf.length < 68) return;
 				result.handshake = buf.subarray(0, 68);
 				buf = buf.subarray(68);
-				// BEP 6: with fast on both sides our first message is have-none.
 				if (result.handshake[27] & 0x04) send(MSG.HAVE_NONE);
 				send(MSG.EXTENDED, Buffer.concat([Buffer.of(0), Buffer.from(bencode({ m: OUR_EXT }))]));
 				if (!opts.metadata) send(MSG.INTERESTED);

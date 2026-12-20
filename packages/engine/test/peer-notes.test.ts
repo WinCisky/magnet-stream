@@ -1,8 +1,3 @@
-// Peer notes (M3-04): what a session learned about addresses, kept by the
-// page in IndexedDB and handed to the next session of the same torrent.
-// Delivering peers come back first, failed ones last, banned ones never;
-// stored notes are untrusted and re-validated.
-
 import { describe, expect, it } from "vitest";
 import { MAX_PEER_NOTES, PeerBook, SCOUT_NOTE_TTL_MS, parsePeerNote, type PeerNote } from "../src/peer-book.ts";
 
@@ -42,7 +37,6 @@ describe("peer notes", () => {
 		expect(notes[3]).toMatchObject({ connected: false, failures: 1, failure: "refused" });
 		expect(notes[4]).toMatchObject({ banned: true, failure: "corrupt" });
 		expect(book.notes(2)).toHaveLength(2);
-		// Survives a JSON round trip (what IndexedDB stores is structured-cloned; JSON is stricter).
 		expect(JSON.parse(JSON.stringify(notes)).map(parsePeerNote)).toEqual(notes);
 	});
 
@@ -60,10 +54,8 @@ describe("peer notes", () => {
 		expect(book.candidates(10).map((p) => p.key)).toEqual(["1.1.1.1:6881", "2.2.2.2:6881", "9.9.9.9:6881", "3.3.3.3:6881"]);
 		expect(book.dialClass(book.get("1.1.1.1:6881")!)).toBe("known");
 		expect(book.isBanned("5.5.5.5:6881")).toBe(true);
-		// Earlier sessions' bytes are a prior, not this session's count.
 		expect(book.counts().delivered).toBe(0);
 		expect(book.best(1)[0].key).toBe("1.1.1.1:6881");
-		// And they are carried into the next notes.
 		expect(book.notes().find((n) => n.addr === "1.1.1.1:6881")?.delivered).toBe(5 << 20);
 	});
 
@@ -104,9 +96,7 @@ describe("peer notes", () => {
 		for (const b of bad) expect(parsePeerNote(b)).toBeNull();
 		expect(book.restore([...bad, good])).toBe(1);
 		expect(book.rejected.invalid).toBe(bad.length);
-		// Private addresses are refused by the book's own rule.
 		expect(book.restore([{ ...good, addr: "192.168.1.2:6881" }])).toBe(0);
-		// A flood is capped.
 		const flood = Array.from({ length: MAX_PEER_NOTES + 50 }, (_, i) => ({ ...good, addr: `8.8.${i >> 8}.${i & 0xff}:6881` }));
 		expect(make().restore(flood)).toBe(MAX_PEER_NOTES);
 	});

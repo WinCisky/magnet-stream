@@ -1,6 +1,3 @@
-//! Tests of the uTP connection state machine with a simulated clock and an
-//! in-memory link (loss, delay jitter → reordering, duplication).
-
 use super::*;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -24,9 +21,7 @@ struct LinkCfg {
     dup: f64,
     delay: Duration,
     jitter: Duration,
-    /// Bottleneck rate in bytes per second, each direction (0: none).
     rate: u64,
-    /// Bytes the bottleneck queue holds before dropping (tail drop).
     queue: usize,
 }
 
@@ -39,7 +34,6 @@ const CLEAN: LinkCfg = LinkCfg {
     queue: 0,
 };
 
-/// 10 % loss, 5 % duplication, 20–60 ms one-way delay (heavy reordering).
 const LOSSY: LinkCfg = LinkCfg {
     loss: 0.10,
     dup: 0.05,
@@ -49,8 +43,6 @@ const LOSSY: LinkCfg = LinkCfg {
     queue: 0,
 };
 
-/// One side of the link: its connections, routed like the multiplexer
-/// (M4-04d) will: SYNs by [`accept_recv_id`], the rest by connection id.
 struct Endpoint {
     cfg: Config,
     conns: Vec<Connection>,
@@ -84,19 +76,17 @@ impl Endpoint {
             conn.handle_packet(now, &packet);
         } else if h.packet_type == PacketType::Syn && self.accept {
             if self.conns.iter().any(|c| c.recv_id() == id) {
-                return; // that id is still in use
+                return;
             }
             let conn = Connection::accept(self.cfg.clone(), now, &packet, SeqNr(self.next_seq))
                 .expect("a SYN");
             self.next_seq = self.next_seq.wrapping_add(7919);
             self.conns.push(conn);
         }
-        // Anything else: no connection, no reply.
     }
 }
 
 type Filter = Box<dyn FnMut(usize, &Packet<'_>) -> bool>;
-/// A datagram in flight: arrival time, tie-breaker, destination side, bytes.
 type InFlight = Reverse<(Instant, u64, usize, Vec<u8>)>;
 
 struct Sim {
@@ -107,16 +97,11 @@ struct Sim {
     queue: BinaryHeap<InFlight>,
     counter: u64,
     eps: [Endpoint; 2],
-    /// Datagrams sent by each side, with their send time.
     log: Vec<(Duration, usize, Vec<u8>)>,
     keep_log: bool,
-    /// Returns `true` to drop a datagram sent by `side`.
     filter: Option<Filter>,
-    /// When each direction's bottleneck finishes its queue (`rate > 0`).
     busy_until: [Instant; 2],
-    /// Datagrams dropped by a full bottleneck queue, per sending side.
     queue_drops: [u64; 2],
-    /// Queueing delay seen by the latest datagram, per sending side.
     queue_delay: [Duration; 2],
 }
 
@@ -140,7 +125,6 @@ impl Sim {
         }
     }
 
-    /// A connects to B (which accepts).
     fn pair(link: LinkCfg, seed: u64, cfg: Config, a_seq: u16, b_seq: u16) -> Self {
         let mut sim = Self::new(
             link,
@@ -174,7 +158,6 @@ impl Sim {
             return;
         }
         if self.link.rate > 0 {
-            // A bottleneck: FIFO queue drained at `rate`, tail drop.
             let start = self.busy_until[from].max(self.now);
             let backlog = start - self.now;
             let queued = backlog.as_secs_f64() * self.link.rate as f64;
@@ -235,8 +218,6 @@ impl Sim {
         timers.chain(arrivals).min()
     }
 
-    /// Sends what is due, then moves the clock to the next event and
-    /// processes it. `false` when nothing is left to happen.
     fn step(&mut self) -> bool {
         self.flush();
         let Some(next) = self.next_event() else {
@@ -262,8 +243,6 @@ impl Sim {
         true
     }
 
-    /// Steps until `f` (run before every step) returns true, or `limit`
-    /// of simulated time passes, or nothing is left to happen.
     fn run(&mut self, limit: Duration, mut f: impl FnMut(&mut Sim) -> bool) -> bool {
         loop {
             if f(self) {
@@ -279,7 +258,6 @@ impl Sim {
         self.run(limit, |s| done(s))
     }
 
-    /// The datagrams `side` sent, decoded.
     fn sent_by(&self, side: usize) -> Vec<(Duration, Header, usize)> {
         self.log
             .iter()
@@ -289,7 +267,6 @@ impl Sim {
     }
 }
 
-/// A byte stream fed into a connection and read out of the other end.
 struct Stream {
     src: Vec<u8>,
     written: usize,
@@ -364,8 +341,6 @@ fn handshake_ids_and_sequence_numbers() {
     assert_eq!(syn.connection_id, 0x1234);
     assert_eq!(syn.seq_nr, SeqNr(100));
     assert_eq!(syn.wnd_size as usize, Config::default().recv_buffer);
-    // The acceptor's single ST_STATE: same id as the SYN, ACKs it, carries
-    // its next sequence number.
     assert_eq!(b_sent.len(), 1);
     let state = b_sent[0].1;
     assert_eq!(state.packet_type, PacketType::State);
@@ -373,14 +348,12 @@ fn handshake_ids_and_sequence_numbers() {
     assert_eq!(state.ack_nr, SeqNr(100));
     assert_eq!(state.seq_nr, SeqNr(5000));
     assert!(b_sent[0].2 <= a_sent[0].2);
-    // The initiator confirms on the send id; the acceptor is then connected.
     let confirm = a_sent[1].1;
     assert_eq!(confirm.packet_type, PacketType::State);
     assert_eq!(confirm.connection_id, 0x1235);
     assert_eq!(confirm.ack_nr, SeqNr(4999));
     assert_eq!(confirm.seq_nr, SeqNr(101));
 
-    // First data each way uses the next numbers.
     sim.conn(A, 0).write(b"hello");
     sim.conn(B, 0).write(b"world");
     sim.step();
@@ -394,13 +367,9 @@ fn handshake_ids_and_sequence_numbers() {
         .find(|p| p.1.packet_type == PacketType::Data);
     assert_eq!(a_data.unwrap().1.seq_nr, SeqNr(101));
     assert_eq!(b_data.unwrap().1.seq_nr, SeqNr(5000));
-    // The RTT sample of the handshake replaced the initial 1 s timeout.
     assert_eq!(sim.conn(A, 0).rto(), Config::default().min_rto);
 }
 
-/// The acceptance criterion: 16 MiB each way over 10 % loss, reordering
-/// and duplication arrives byte-identical. Sequence numbers start near the
-/// wrap so both directions cross 65535 → 0.
 #[test]
 fn lossy_transfer_16mib_both_directions() {
     const LEN: usize = 16 * 1024 * 1024;
@@ -432,7 +401,6 @@ fn lossy_transfer_16mib_both_directions() {
 
 #[test]
 fn lossy_transfer_small_buffers_and_windows() {
-    // Tight limits exercise the window, in-flight and reorder bounds.
     let cfg = Config {
         send_buffer: 8 * 1024,
         recv_buffer: 6 * 1024,
@@ -488,14 +456,12 @@ fn lost_syn_is_retransmitted_with_backoff() {
         .filter(|p| p.1.packet_type == PacketType::Syn)
         .map(|p| p.0)
         .collect();
-    // 1 s initial timeout, doubled: sent at 0, 1 s, 3 s; same id and seq.
     assert_eq!(syn_times, vec![Duration::ZERO, secs(1), secs(3)]);
     assert!(sim
         .sent_by(A)
         .iter()
         .filter(|p| p.1.packet_type == PacketType::Syn)
         .all(|p| p.1.seq_nr == SeqNr(10) && p.1.connection_id == 0x1234));
-    // B answered only the SYN that reached it.
     assert_eq!(sim.sent_by(B).len(), 1);
     assert_eq!(sim.conn(A, 0).stats().retransmits, 2);
 }
@@ -507,7 +473,6 @@ fn connect_fails_within_the_configured_timeout() {
             connect_timeout: timeout,
             ..Config::default()
         };
-        // B does not accept: unsolicited SYNs get no reply at all.
         let mut sim = Sim::new(
             CLEAN,
             3,
@@ -524,7 +489,6 @@ fn connect_fails_within_the_configured_timeout() {
         );
         assert_eq!(sim.elapsed(), timeout);
         assert!(sim.sent_by(B).is_empty());
-        // Only SYNs went out, never data or a reset.
         assert!(sim
             .sent_by(A)
             .iter()
@@ -572,8 +536,6 @@ fn acceptor_sends_at_most_one_state_per_syn() {
     assert!(first[0].len() <= syn.len());
     assert_eq!(drain(&mut conn, t0).len(), 0);
 
-    // Each retransmitted SYN draws one ST_STATE; a burst of three handled
-    // before polling draws one.
     for _ in 0..3 {
         conn.handle_packet(t0 + ms(10), &Packet::decode(&syn).unwrap());
         let sent = drain(&mut conn, t0 + ms(10));
@@ -584,11 +546,9 @@ fn acceptor_sends_at_most_one_state_per_syn() {
         conn.handle_packet(t0 + ms(20), &Packet::decode(&syn).unwrap());
     }
     assert_eq!(drain(&mut conn, t0 + ms(20)).len(), 1);
-    // A SYN with another sequence number is not ours to answer.
     conn.handle_packet(t0 + ms(30), &Packet::decode(&syn_bytes(40, 10)).unwrap());
     assert!(drain(&mut conn, t0 + ms(30)).is_empty());
 
-    // Never retransmitted on its own: silence until the handshake timeout.
     let mut now = t0 + ms(30);
     while let Some(t) = conn.poll_timeout() {
         now = t;
@@ -628,8 +588,6 @@ fn packet_bytes(t: PacketType, cid: u16, seq: u16, ack: u16, payload: &[u8]) -> 
 #[test]
 fn invalid_packets_are_dropped_without_reply() {
     let t0 = Instant::now();
-    // B accepts a SYN (id 40 → B receives on 41, its next seq is 1000) and
-    // the initiator confirms: B is connected, ack_nr = 9.
     let mut b = Connection::accept(
         Config::default(),
         t0,
@@ -649,10 +607,8 @@ fn invalid_packets_are_dropped_without_reply() {
     assert!(b.is_connected());
 
     let before = b.stats();
-    // ack_nr acknowledging data never sent (B's last seq is 999).
     assert!(feed(&mut b, packet_bytes(PacketType::Data, 41, 10, 1000, b"x")).is_empty());
     assert!(feed(&mut b, packet_bytes(PacketType::Data, 41, 10, 30_000, b"x")).is_empty());
-    // seq_nr far ahead of the receive window, or half the ring away.
     assert!(feed(
         &mut b,
         packet_bytes(PacketType::Data, 41, 10 + 600, 999, b"x")
@@ -663,14 +619,11 @@ fn invalid_packets_are_dropped_without_reply() {
         packet_bytes(PacketType::Data, 41, 10 + 0x8000, 999, b"x")
     )
     .is_empty());
-    // Far in the past (beyond the duplicate window).
     assert!(feed(
         &mut b,
         packet_bytes(PacketType::Data, 41, 9u16.wrapping_sub(5000), 999, b"x")
     )
     .is_empty());
-    // Wrong connection ids (the send id, a stranger's), a SYN once
-    // connected, a reset under another id.
     assert!(feed(&mut b, packet_bytes(PacketType::Data, 40, 10, 999, b"x")).is_empty());
     assert!(feed(&mut b, packet_bytes(PacketType::Data, 7, 10, 999, b"x")).is_empty());
     assert!(feed(&mut b, syn_bytes(40, 9)).is_empty());
@@ -685,7 +638,6 @@ fn invalid_packets_are_dropped_without_reply() {
     assert_eq!(b.readable(), 0);
     assert!(b.is_connected());
 
-    // In order: delivered and ACKed once. Its duplicate: re-ACKed once.
     assert_eq!(
         feed(&mut b, packet_bytes(PacketType::Data, 41, 10, 999, b"ok")).len(),
         1
@@ -709,7 +661,6 @@ fn out_of_order_data_is_selectively_acked() {
     )
     .unwrap();
     drain(&mut b, t0);
-    // seq 11 and 13 before 10.
     for seq in [11u16, 13] {
         b.handle_packet(
             t0,
@@ -721,7 +672,6 @@ fn out_of_order_data_is_selectively_acked() {
     let ack = Packet::decode(&sent[0]).unwrap();
     assert_eq!(ack.header.packet_type, PacketType::State);
     assert_eq!(ack.header.ack_nr, SeqNr(9));
-    // Bits for 11 (ack + 2) and 13 (ack + 4).
     let acked: Vec<u16> = ack
         .selective_ack
         .unwrap()
@@ -753,7 +703,6 @@ fn out_of_order_data_is_selectively_acked() {
 #[test]
 fn graceful_close_and_half_close() {
     let mut sim = established(CLEAN, 4, Config::default());
-    // A finishes sending first; B keeps sending to A afterwards.
     let mut up = Stream::new(100_000, 5);
     let mut down = Stream::new(300_000, 6);
     assert!(sim.run(secs(60), |s| {
@@ -762,7 +711,6 @@ fn graceful_close_and_half_close() {
         s.eps[B].conns[0].is_eof()
     }));
     up.assert_identical();
-    // Half-closed: A can no longer write but still reads.
     assert_eq!(sim.conn(A, 0).write(b"late"), 0);
     assert!(sim.conn(A, 0).is_connected());
     assert!(sim.run(secs(120), |s| {
@@ -777,7 +725,6 @@ fn graceful_close_and_half_close() {
             Some(CloseReason::Graceful)
         );
         assert!(sim.conn(side, 0).is_eof());
-        // Exactly one FIN each on a clean link.
         let fins = sim
             .sent_by(side)
             .iter()
@@ -792,7 +739,6 @@ fn time_wait_re_acks_a_retransmitted_fin() {
     let mut sim = established(CLEAN, 8, Config::default());
     sim.conn(A, 0).close();
     sim.conn(B, 0).close();
-    // Drop B's ACK of A's FIN (B's first ST_STATE from now on).
     let mut dropped = false;
     sim.filter = Some(Box::new(move |side, p| {
         let drop = side == B && p.header.packet_type == PacketType::State && !dropped;
@@ -830,13 +776,10 @@ fn reset_and_abort() {
         .collect();
     assert_eq!(resets.len(), 1);
     assert_eq!(resets[0].1.connection_id, 0x1235);
-    // Both closed: nothing more is sent.
     let sent = sim.log.len();
     sim.wait(secs(10), |_| false);
     assert_eq!(sim.log.len(), sent);
 
-    // A pending connect is neither reset by a stranger's ST_RESET nor
-    // sends one when aborted.
     let t0 = Instant::now();
     let mut c = Connection::connect(Config::default(), t0, 50, SeqNr(1));
     drain(&mut c, t0);
@@ -852,8 +795,6 @@ fn reset_and_abort() {
 fn a_reset_must_acknowledge_something_we_sent() {
     let t0 = Instant::now();
     let connected = || {
-        // As in invalid_packets_are_dropped_without_reply: B receives on 41,
-        // its last seq is 999, its next 1000.
         let mut b = Connection::accept(
             Config::default(),
             t0,
@@ -872,14 +813,11 @@ fn a_reset_must_acknowledge_something_we_sent() {
         b.handle_packet(t0 + ms(5), &Packet::decode(&bytes).unwrap());
         drain(b, t0 + ms(5))
     };
-    // A blind guess of the sequence window: ignored, without a reply.
     for ack in [5_000u16, 30_000, 999u16.wrapping_sub(20_000), 1001] {
         let mut b = connected();
         assert!(reset(&mut b, ack).is_empty());
         assert!(b.is_connected(), "reset with ack {ack} taken");
     }
-    // The echo of our last packet (libutp, libtorrent), of our ST_STATE
-    // (the next seq), or an abort's ack_nr: taken.
     for ack in [999u16, 1000] {
         let mut b = connected();
         assert!(reset(&mut b, ack).is_empty());
@@ -894,7 +832,6 @@ fn idle_and_retransmit_timeouts() {
         keepalive: secs(2),
         ..Config::default()
     };
-    // Idle: the link dies with nothing to send; keepalives go unanswered.
     let mut sim = established(CLEAN, 10, cfg);
     let t = sim.elapsed();
     sim.link.loss = 1.0;
@@ -911,7 +848,6 @@ fn idle_and_retransmit_timeouts() {
         .count();
     assert_eq!(keepalives, 2);
 
-    // Retransmit: data outstanding on a dead link, idle timeout far away.
     let cfg = Config {
         idle_timeout: secs(3600),
         max_timeouts: 3,
@@ -928,9 +864,6 @@ fn idle_and_retransmit_timeouts() {
     assert_eq!(sim.conn(A, 0).stats().timeouts, 4);
 }
 
-/// A peer that never reads: memory stays within the configured limits on
-/// both sides and the connection survives (zero-window probes), then
-/// resumes intact once the peer reads.
 #[test]
 fn memory_stays_bounded_with_a_peer_that_does_not_read() {
     let cfg = Config {
@@ -944,7 +877,6 @@ fn memory_stays_bounded_with_a_peer_that_does_not_read() {
     let start = sim.elapsed();
     let mut max_send = 0;
     let mut max_recv = 0;
-    // B does not read for five simulated minutes.
     sim.run(secs(10_000), |s| {
         up.pump_write(&mut s.eps[A].conns[0], true);
         max_send = max_send.max(s.eps[A].conns[0].send_buffered());
@@ -956,7 +888,6 @@ fn memory_stays_bounded_with_a_peer_that_does_not_read() {
     assert!(max_recv <= cfg.recv_buffer);
     assert!(sim.conn(B, 0).readable() >= cfg.recv_buffer / 2);
     assert!(sim.conn(A, 0).is_connected() && sim.conn(B, 0).is_connected());
-    // B reads again: the rest arrives.
     assert!(sim.run(secs(10_000), |s| {
         up.pump_write(&mut s.eps[A].conns[0], true);
         up.pump_read(&mut s.eps[B].conns[0]);
@@ -981,9 +912,6 @@ fn simultaneous_sim(link: LinkCfg, seed: u64, cfg: &Config, a_id: u16, b_id: u16
     sim
 }
 
-/// BEP 55: both sides connect to each other at once; each SYN opens its
-/// own connection, both complete, the four streams stay separate and
-/// intact. The first SYN from A dies (as at a NAT without a mapping yet).
 #[test]
 fn simultaneous_open_both_complete() {
     for (seed, link) in [(20u64, CLEAN), (21, LOSSY), (22, LOSSY)] {
@@ -997,8 +925,6 @@ fn simultaneous_open_both_complete() {
         let mut streams: Vec<Stream> = (0..4)
             .map(|i| Stream::new(200_000 + i * 1111, 50 + i as u64))
             .collect();
-        // (writer side, writer conn, reader side, reader conn): conn 0 is
-        // each side's outbound, conn 1 the one its peer's SYN opened.
         let routes = [(A, 0, B, 1), (A, 1, B, 0), (B, 0, A, 1), (B, 1, A, 0)];
         let ok = sim.run(secs(600), |s| {
             for (st, &(ws, wc, rs, rc)) in streams.iter_mut().zip(&routes) {
@@ -1031,8 +957,6 @@ fn simultaneous_open_both_complete() {
     }
 }
 
-/// The caller keeps one of the two connections and aborts the other: the
-/// kept stream is unaffected.
 #[test]
 fn simultaneous_open_caller_keeps_one() {
     let mut sim = simultaneous_sim(LOSSY, 23, &Config::default(), 100, 200);
@@ -1040,7 +964,6 @@ fn simultaneous_open_caller_keeps_one() {
     let mut kept = Stream::new(1024 * 1024, 60);
     let mut aborted = false;
     assert!(sim.run(secs(600), |s| {
-        // Keep A's outbound (A 0 ↔ B 1), drop A's inbound once it exists.
         if !aborted && s.eps[A].conns.len() == 2 {
             s.eps[A].conns[1].abort();
             aborted = true;
@@ -1054,23 +977,17 @@ fn simultaneous_open_caller_keeps_one() {
     }));
     kept.assert_identical();
     assert_eq!(sim.conn(A, 1).close_reason(), Some(CloseReason::Aborted));
-    // B's outbound ends: reset, or a timeout if the reset was lost or came
-    // before A's answer to its SYN.
     assert!(sim.wait(secs(1200), |s| s.eps[B].conns[0].is_closed()));
     assert!(sim.conn(B, 0).close_reason() != Some(CloseReason::Graceful));
     assert_eq!(sim.eps[A].conns.len(), 2);
 }
 
-/// When the remote's SYN would open a connection whose receive id is
-/// already ours, it is not accepted (it reaches our outbound connection,
-/// which drops it): our connect still completes.
 #[test]
 fn simultaneous_open_with_colliding_ids() {
     let cfg = Config {
         connect_timeout: secs(5),
         ..Config::default()
     };
-    // B's SYN id 99 → inbound id 100 at A, which A's outbound uses.
     let mut sim = simultaneous_sim(CLEAN, 24, &cfg, 100, 99);
     assert!(sim.wait(secs(30), |s| s.eps[B].conns[0].is_closed()));
     assert_eq!(sim.eps[A].conns.len(), 1);
@@ -1081,7 +998,6 @@ fn simultaneous_open_with_colliding_ids() {
         Some(CloseReason::ConnectTimeout)
     );
     assert!(sim.conn(B, 1).is_connected());
-    // A data stream on the surviving pair is intact.
     let mut st = Stream::new(100_000, 61);
     assert!(sim.run(secs(120), |s| {
         st.pump_write(&mut s.eps[A].conns[0], false);
@@ -1123,8 +1039,6 @@ fn config_is_clamped() {
     assert_eq!(big.max_payload, MAX_PAYLOAD);
 }
 
-/// Random datagrams thrown at an established connection never panic and
-/// never break the limits.
 #[test]
 fn property_random_packets_never_panic() {
     let cfg = Config {

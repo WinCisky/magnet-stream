@@ -1,28 +1,4 @@
 #!/usr/bin/env node
-// Every environment variable the code reads must be documented in
-// docs/operations.md › Environment variables (M5-04), in the table of its
-// component, with purpose, default and whether it is secret; every variable
-// of the VPS service must also appear in its env example
-// (services/seeders/deploy/magnet-stream.env.example). Rows and example
-// lines for variables nothing reads any more fail too.
-//
-// The variables are extracted from the real config code, not from a list:
-//   - VPS service (Rust, services/seeders/src): calls of `env::var`/`var_os`
-//     and of every helper that hands its `key: &str` argument to one of them
-//     (found by following the helpers, so a new `env_xxx` helper is picked
-//     up); `EnvFilter::*_default_env` is RUST_LOG. `#[cfg(test)]` code is
-//     skipped, and a read whose name is not a literal fails the check.
-//   - Cloudflare gateway (apps/gateway/src): the string members of the
-//     `*Env` interfaces, `env.X` reads, and wrangler.jsonc `vars`.
-//   - Site build (apps/web): `import.meta.env.X` (Vite/Astro built-ins
-//     aside), the `ImportMetaEnv` interface, `process.env.X` and `env.X`
-//     reads of the build config.
-//   - Deploy workflow (.github/workflows): `${{ vars.X }}`, `${{ secrets.X }}`
-//     (a site build variable passed through needs only its Site build row).
-//   - Tests and local tools (tools/*/src, scripts, apps/*/scripts):
-//     `process.env.X` reads; documented in any table.
-//
-// Usage: node scripts/env-docs.mjs  (exit 1 and the list of problems)
 
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -34,12 +10,9 @@ export const DOC = "docs/operations.md";
 export const VPS_ENV_EXAMPLE = "services/seeders/deploy/magnet-stream.env.example";
 
 const NAME = /^[A-Z][A-Z0-9_]*$/;
-/** Set by Vite/Astro themselves, not by the deployer. */
 const VITE_BUILTINS = new Set(["BASE_URL", "MODE", "DEV", "PROD", "SSR", "SITE", "ASSETS_PREFIX"]);
-/** Set by the OS or by GitHub Actions, never by us. */
 const PLATFORM = new Set(["PATH", "HOME", "CI", "GITHUB_SHA"]);
 
-/** The components and the `###` heading (prefix) of their table in the doc. */
 export const COMPONENTS = {
 	gateway: "Cloudflare gateway",
 	vps: "VPS service",
@@ -47,8 +20,6 @@ export const COMPONENTS = {
 	deploy: "Deploy workflow",
 	tools: "Tests and local tools",
 };
-
-// ---------------------------------------------------------------- files
 
 const SKIP_DIRS = new Set(["node_modules", "dist", ".astro", ".wrangler", "target", "public"]);
 
@@ -71,18 +42,10 @@ function walk(dir, accept, out = []) {
 const isTestFile = (p) => /\.test\.[cm]?[jt]s$/.test(p) || /[\\/]test[\\/]/.test(p);
 const read = (p) => readFileSync(p, "utf8");
 
-/** A read found in the code: where, for the report. */
 function add(map, name, where) {
 	if (!map.has(name)) map.set(name, where);
 }
 
-// ---------------------------------------------------------------- Rust
-
-/**
- * A small Rust lexer: identifiers, string literals (normal, raw, byte) and
- * punctuation, without comments. Lifetimes are dropped; char literals become
- * punctuation. Enough to find calls and `#[cfg(test)]` items.
- */
 export function lexRust(src) {
 	const tokens = [];
 	let i = 0;
@@ -137,7 +100,6 @@ export function lexRust(src) {
 			line += value.split("\n").length - 1;
 			i = j + 1;
 		} else if (c === "'") {
-			// Char literal ('a', '\n', '\u{1F600}') or a lifetime ('a, 'static).
 			if (src[i + 1] === "\\") {
 				const end = src.indexOf("'", i + 2);
 				i = end < 0 ? n : end + 1;
@@ -172,7 +134,6 @@ export function lexRust(src) {
 
 const is = (t, value) => t !== undefined && t.value === value && t.kind !== "str";
 
-/** Index just past the brace block that starts at `open` (a `{` token). */
 function blockEnd(tokens, open) {
 	let depth = 0;
 	for (let k = open; k < tokens.length; k++) {
@@ -182,10 +143,6 @@ function blockEnd(tokens, open) {
 	return tokens.length;
 }
 
-/**
- * Drop `#[cfg(test)]` items. Returns the remaining tokens and the names of
- * out-of-line test modules (`#[cfg(test)] mod foo;`), whose files are skipped.
- */
 export function stripTestItems(tokens) {
 	const out = [];
 	const testModules = [];
@@ -196,10 +153,8 @@ export function stripTestItems(tokens) {
 			out.push(tokens[k]);
 			continue;
 		}
-		// Skip the attribute, then the item: up to its `;` or its `{ … }`.
 		let j = k + 7;
 		while (j < tokens.length && is(tokens[j], "#")) {
-			// Further attributes on the same item.
 			let depth = 0;
 			for (j = j + 1; j < tokens.length; j++) {
 				if (is(tokens[j], "[")) depth++;
@@ -216,14 +171,8 @@ export function stripTestItems(tokens) {
 
 const READ_FNS = new Set(["var", "var_os"]);
 
-/**
- * Environment variables read by Rust sources: `[{ file, src }]`. Returns the
- * names (with where they are read), the helpers found and the reads whose
- * name is not a literal outside a helper (problems).
- */
 export function rustEnvVars(sources) {
 	const files = sources.map(({ file, src }) => ({ file, tokens: stripTestItems(lexRust(src)).tokens }));
-	// 1. Functions taking a `name: &str` parameter, with their body.
 	const fns = [];
 	for (const { file, tokens } of files) {
 		for (let k = 0; k < tokens.length; k++) {
@@ -238,7 +187,6 @@ export function rustEnvVars(sources) {
 			fns.push({ name: tokens[k + 1].value, param, file, tokens, start: b, end: blockEnd(tokens, b) });
 		}
 	}
-	// 2. Helpers: functions that pass their parameter first to env::var or to a helper (fixpoint).
 	const helpers = new Set();
 	const callsWithParam = (fn, targets) => {
 		for (let k = fn.start; k < fn.end; k++) {
@@ -258,7 +206,6 @@ export function rustEnvVars(sources) {
 			}
 		}
 	}
-	// 3. Every call of a read or a helper: a literal name, or a problem.
 	const vars = new Map();
 	const problems = [];
 	for (const { file, tokens } of files) {
@@ -280,7 +227,6 @@ export function rustEnvVars(sources) {
 	return { vars, helpers, problems };
 }
 
-/** The Rust sources of a crate, without out-of-line `#[cfg(test)]` modules. */
 export function crateSources(srcDir, root = ROOT) {
 	const files = walk(srcDir, (p) => p.endsWith(".rs"));
 	const testFiles = new Set();
@@ -293,25 +239,17 @@ export function crateSources(srcDir, root = ROOT) {
 	return files.filter((f) => !testFiles.has(f)).map((file) => ({ file: relative(root, file), src: read(file) }));
 }
 
-// ---------------------------------------------------------------- TypeScript / JavaScript
-
 function parse(file, text) {
 	const kind = file.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS;
 	return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
 }
 
-/** Whether `expr` is an environment object: `process.env`, `import.meta.env`, `env`, `x.env`, `this.env`. */
 function isEnvObject(expr) {
 	if (ts.isIdentifier(expr)) return expr.text === "env";
 	if (ts.isPropertyAccessExpression(expr)) return expr.name.text === "env";
 	return false;
 }
 
-/**
- * Environment reads in a TS/JS source: `<env>.X`, `<env>["X"]` and
- * `const { X } = <env>`, where `<env>` is an environment object. With
- * `only`, just one kind: "process" (process.env), "import.meta" (import.meta.env).
- */
 export function jsEnvReads(file, text, only, root = ROOT) {
 	const sf = parse(file, text);
 	const out = new Map();
@@ -338,7 +276,6 @@ export function jsEnvReads(file, text, only, root = ROOT) {
 	return out;
 }
 
-/** Members of the interfaces whose name matches `interfaceName`, split into string variables and bindings. */
 export function interfaceMembers(file, text, interfaceName, root = ROOT) {
 	const sf = parse(file, text);
 	const strings = new Map();
@@ -361,7 +298,6 @@ export function interfaceMembers(file, text, interfaceName, root = ROOT) {
 
 const scriptFile = (p) => /\.(ts|mts|mjs|js)$/.test(p) && !p.endsWith(".d.ts") && !isTestFile(p);
 
-/** The Cloudflare gateway: `*Env` interfaces (string members), `env.X` reads, wrangler.jsonc `vars`. */
 export function gatewayEnvVars(root = ROOT) {
 	const vars = new Map();
 	const bindings = new Set();
@@ -383,7 +319,6 @@ export function gatewayEnvVars(root = ROOT) {
 	return vars;
 }
 
-/** The site build: `import.meta.env.X`, `ImportMetaEnv`, `process.env.X` and `env.X` in the build config. */
 export function siteEnvVars(root = ROOT) {
 	const vars = new Map();
 	const web = join(root, "apps/web");
@@ -392,7 +327,6 @@ export function siteEnvVars(root = ROOT) {
 		if (file.endsWith(".d.ts")) {
 			for (const [name, where] of interfaceMembers(file, text, /^ImportMetaEnv$/, root).strings) add(vars, name, where);
 		} else if (/\.(svelte|astro)$/.test(file)) {
-			// Components: the script parts, by the property access itself.
 			for (const m of text.matchAll(/import\.meta\.env\.([A-Z][A-Z0-9_]*)/g)) add(vars, m[1], relative(root, file));
 		} else {
 			for (const [name, where] of jsEnvReads(file, text, "import.meta", root)) add(vars, name, where);
@@ -406,7 +340,6 @@ export function siteEnvVars(root = ROOT) {
 	return vars;
 }
 
-/** GitHub Actions: `${{ vars.X }}` and `${{ secrets.X }}` in the workflows. */
 export function workflowVars(root = ROOT) {
 	const vars = new Map();
 	for (const file of walk(join(root, ".github/workflows"), (p) => /\.ya?ml$/.test(p))) {
@@ -419,7 +352,6 @@ export function workflowVars(root = ROOT) {
 	return vars;
 }
 
-/** Tests and local tools: `process.env.X` in tools/*\/src, scripts/ and apps/*\/scripts. */
 export function toolEnvVars(root = ROOT) {
 	const vars = new Map();
 	const files = [
@@ -433,15 +365,8 @@ export function toolEnvVars(root = ROOT) {
 	return vars;
 }
 
-// ---------------------------------------------------------------- the doc
-
 const REQUIRED_COLUMNS = ["variable", "purpose", "default", "secret"];
 
-/**
- * The variable tables of `## Environment variables`: per `###` subsection,
- * the rows `| \`NAME\` | … |`. Checks that each table has the columns
- * Variable, Purpose, Default, Secret and that no cell is empty.
- */
 export function documentedVars(markdown) {
 	const sections = new Map();
 	const problems = [];
@@ -478,7 +403,6 @@ export function documentedVars(markdown) {
 	return { sections, problems };
 }
 
-/** The variables of an env example file: `NAME=` lines, commented out or not. */
 export function exampleVars(text) {
 	const out = new Set();
 	for (const line of text.split("\n")) {
@@ -488,9 +412,6 @@ export function exampleVars(text) {
 	return out;
 }
 
-// ---------------------------------------------------------------- the check
-
-/** Everything the code reads, by component. */
 export function codeVars(root = ROOT) {
 	const rust = rustEnvVars(crateSources(join(root, "services/seeders/src"), root));
 	return {
@@ -522,7 +443,6 @@ export function checkEnvDocs(root = ROOT) {
 			if (!accepted[component](name)) problems.push(`${name} (read at ${where}) is missing from ${DOC} › Environment variables › ${COMPONENTS[component]}`);
 		}
 	}
-	// Rows for variables the component no longer reads.
 	const readBy = { ...vars, deploy: new Map([...vars.deploy, ...vars.site]) };
 	for (const component of Object.keys(COMPONENTS)) {
 		for (const [name, line] of tables[component]) {
@@ -530,7 +450,6 @@ export function checkEnvDocs(root = ROOT) {
 			if (!read) problems.push(`${DOC}:${line}: ${name} is documented under ${COMPONENTS[component]} but nothing reads it`);
 		}
 	}
-	// The VPS env example names every variable of the service, and only those.
 	const example = exampleVars(read(join(root, VPS_ENV_EXAMPLE)));
 	for (const [name, where] of vars.vps) if (!example.has(name)) problems.push(`${name} (read at ${where}) is missing from ${VPS_ENV_EXAMPLE}`);
 	for (const name of example) if (!vars.vps.has(name)) problems.push(`${VPS_ENV_EXAMPLE}: ${name} is not read by the service`);

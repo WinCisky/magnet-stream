@@ -90,7 +90,6 @@ describe("session messages", () => {
 			webseeds: { sources: 2, refused: 1, connected: 1, failures: { network: 2 }, dropped: { no_range: 1 } },
 		};
 		expect(parseWorkerMessage({ type: "diag", diag })).toEqual({ type: "diag", diag });
-		// Anything that could carry an address or is out of shape is refused whole.
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, dials: { ...diag.dials, scout: dials({ "1.2.3.4:6881": 1 }) } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, metadata: { source: "magnet-seeders", ms: 1 } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, scout: { ...diag.scout, info: "forged" } } })).toBeNull();
@@ -102,7 +101,6 @@ describe("session messages", () => {
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, escalation: { ...diag.escalation, state: "maybe" } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, escalation: { ...diag.escalation, reason: "1.2.3.4" } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, escalation: { ...diag.escalation, accepted: -1 } } })).toBeNull();
-		// Failed VPS attempts (M4-10): the three outcomes, cause names and close codes only.
 		const attempts = diag.escalation.attempts;
 		const withAttempts = (a: unknown) => ({ type: "diag", diag: { ...diag, escalation: { ...diag.escalation, attempts: a } } });
 		expect(parseWorkerMessage(withAttempts(undefined))).toBeNull();
@@ -117,21 +115,18 @@ describe("session messages", () => {
 		expect(parseWorkerMessage(withAttempts({ ...attempts, refused: { constructor: 1 } }))).toBeNull();
 		const tooMany = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`c${i}`, 1]));
 		expect(parseWorkerMessage(withAttempts({ ...attempts, closed: tooMany }))).toBeNull();
-		// Bytes by path (M4-08, WebRTC M5-03): every path, non-negative integers.
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: undefined } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { cloudflare: diag.paths.cloudflare } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { cloudflare: diag.paths.cloudflare, vps: diag.paths.vps } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { ...diag.paths, webrtc: { ...diag.paths.webrtc, connections: -1 } } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { ...diag.paths, vps: { ...diag.paths.vps, downloaded: 1.5 } } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { ...diag.paths, vps: { ...diag.paths.vps, uploaded: -1 } } } })).toBeNull();
-		// Web seeds (M5-02): a path of their own, counts and reason names only (never a URL).
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { cloudflare: diag.paths.cloudflare, vps: diag.paths.vps } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, webseeds: undefined } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, webseeds: { ...diag.webseeds, sources: -1 } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, webseeds: { ...diag.webseeds, failures: { "https://cdn.example.org/a.mkv": 1 } } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, webseeds: { ...diag.webseeds, dropped: { constructor: 1 } } } })).toBeNull();
 		expect(parseWorkerMessage({ type: "diag", diag: { ...diag, webseeds: { ...diag.webseeds, dropped: { network: 0.5 } } } })).toBeNull();
-		// Unknown path names are dropped, not kept.
 		const extra = parseWorkerMessage({ type: "diag", diag: { ...diag, paths: { ...diag.paths, "1.2.3.4": { downloaded: 1, uploaded: 0, connections: 1 } } } });
 		expect(extra).toEqual({ type: "diag", diag });
 		const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`r${String.fromCharCode(97 + i)}`, 1]));
@@ -190,7 +185,6 @@ describe("session messages", () => {
 		const start = { type: "start", magnet: "magnet:?xt=urn:btih:aa", gatewayUrl: "http://127.0.0.1:8787", seedersUrl: "http://127.0.0.1:8080" };
 		expect(parsePageMessage({ ...start, webrtc: true })).toEqual({ ...start, webrtc: true });
 		expect(parsePageMessage({ ...start, webrtc: "yes" })).toBeNull();
-		// Worker to page.
 		expect(parseWorkerMessage({ type: "rtc-create", rtc: 1 })).toEqual({ type: "rtc-create", rtc: 1 });
 		expect(parseWorkerMessage({ type: "rtc-create", rtc: 2, offer: sdp })).toEqual({ type: "rtc-create", rtc: 2, offer: sdp });
 		expect(parseWorkerMessage({ type: "rtc-remote", rtc: 2, sdp })).toEqual({ type: "rtc-remote", rtc: 2, sdp });
@@ -200,14 +194,12 @@ describe("session messages", () => {
 			{ type: "rtc-create", rtc: 1.5 },
 			{ type: "rtc-create", rtc: 2 ** 31 },
 			{ type: "rtc-create", rtc: 1, offer: "v=0" },
-			// Media sections are not ours to negotiate.
 			{ type: "rtc-create", rtc: 1, offer: sdp.replace("m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "m=audio 9 UDP/TLS/RTP/SAVPF 111") },
 			{ type: "rtc-remote", rtc: 1, sdp: "x".repeat(20_000) },
 			{ type: "rtc-remote", rtc: 1 },
 			{ type: "rtc-close", rtc: "1" },
 		])
 			expect(parseWorkerMessage(bad)).toBeNull();
-		// Page to worker.
 		const channel = { send() {}, close() {}, addEventListener() {} };
 		expect(parsePageMessage({ type: "rtc-channel", rtc: 3, channel })).toEqual({ type: "rtc-channel", rtc: 3, channel });
 		expect(parsePageMessage({ type: "rtc-channel", rtc: 3, channel: {} })).toBeNull();
@@ -222,9 +214,7 @@ describe("session messages", () => {
 		const start = { type: "start", magnet: "magnet:?xt=urn:btih:aa", gatewayUrl: "http://127.0.0.1:8787", seedersUrl: "http://127.0.0.1:8080" };
 		const escalation = { gatewayUrl: "https://vps.example.org", minDelivering: 2, escalateAfterMs: 90_000, warnAfterMs: 30_000 };
 		expect(parsePageMessage({ ...start, escalation })).toEqual({ ...start, escalation });
-		// The withdraw delay is optional (the engine's default without it).
 		expect(parsePageMessage({ ...start, escalation: { ...escalation, withdrawAfterMs: 600_000 } })).toEqual({ ...start, escalation: { ...escalation, withdrawAfterMs: 600_000 } });
-		// Off: no VPS gateway.
 		expect(parsePageMessage({ ...start, escalation: { ...escalation, gatewayUrl: null } })).toEqual({ ...start, escalation: { ...escalation, gatewayUrl: null } });
 		for (const bad of [
 			{ ...escalation, gatewayUrl: "ftp://x" },

@@ -1,18 +1,9 @@
-// Codec names for the UI and diagnostics, and where libmedia finds its
-// wasm decoders: served by the site itself (scripts/fetch-codecs.mjs).
-
 import manifest from "../../../scripts/codecs.json";
 
-/** libmedia's `${base}/decode/<codec>-simd.wasm` and friends. */
 export function wasmBaseUrl(): string {
 	return new URL(`${import.meta.env.BASE_URL.replace(/\/?$/, "/")}libmedia`, location.href).href;
 }
 
-/**
- * libmedia's (1.3.1) decoder file per FFmpeg `AVCodecID`, as its own
- * resource lookup names them (`codecs.test.ts` checks this table against
- * the installed bundle).
- */
 const DECODER_FILES: Record<number, string> = {
 	2: "mpeg2video",
 	27: "h264",
@@ -66,10 +57,6 @@ const DECODER_FILES: Record<number, string> = {
 
 export type WasmKind = "decoder" | "resampler" | "stretchpitcher";
 
-/**
- * The file (under `libmedia/`, SIMD build) libmedia would load for a
- * resource, or null when it has none for that codec.
- */
 export function wasmFile(kind: WasmKind, codecId?: number): string | null {
 	if (kind === "resampler") return "resample/resample-simd.wasm";
 	if (kind === "stretchpitcher") return "stretchpitch/stretchpitch-simd.wasm";
@@ -81,10 +68,8 @@ export function wasmFile(kind: WasmKind, codecId?: number): string | null {
 	return name ? `decode/${name}-simd.wasm` : null;
 }
 
-/** The files the site serves (scripts/codecs.json). */
 const SHIPPED: ReadonlySet<string> = new Set(Object.keys(manifest.files));
 
-/** libmedia's own SIMD probe (a module with a v128 op and shared memory). */
 const SIMD_PROBE = "AGFzbQEAAAABBQFgAAF7AhIBA2VudgZtZW1vcnkCAwGAgAIDAgEACgoBCABBAP0ABAAL";
 
 let simd: boolean | undefined;
@@ -99,13 +84,6 @@ function hasSimd(): boolean {
 	return simd;
 }
 
-/**
- * libmedia's `getWasm`: the URL of a decoder (resampler, …) only when the
- * site ships it, else null, so libmedia falls back (WebCodecs) or reports
- * the codec as unsupported. Without it libmedia fetches any name it knows
- * and the host's HTML fallback page reaches `WebAssembly.compileStreaming`.
- * Only the SIMD builds are shipped.
- */
 export function shippedWasmUrl(
 	kind: WasmKind,
 	codecId?: number,
@@ -117,7 +95,6 @@ export function shippedWasmUrl(
 	return `${base.replace(/\/$/, "")}/${file}`;
 }
 
-/** FFmpeg `AVCodecID`s (libmedia uses the same numbers). */
 const NAMES: Record<number, string> = {
 	1: "mpeg1video",
 	2: "mpeg2video",
@@ -173,27 +150,18 @@ export function codecName(id: number): string {
 	return NAMES[id] ?? `codec ${id}`;
 }
 
-/** The extension that picks the demuxer ("mkv"), from a file name. */
 export function extensionOf(name: string): string {
 	const dot = name.lastIndexOf(".");
 	return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : "";
 }
 
-/** The codecs of an MP4 or WebM file, by the names above (probe.ts); "?…": one we don't know. */
 export interface MediaCodecs {
 	container: "mp4" | "webm";
 	video: string[];
 	audio: string[];
-	/** Subtitle tracks inside the file. */
 	subtitles: number;
 }
 
-/**
- * The codecs string Chromium is asked about for each codec it may decode
- * itself, per container. One representative profile each: a file whose
- * profile the browser can't decode after all fails before anything plays,
- * and libmedia takes over (native.ts `onUnsupported`).
- */
 const NATIVE_CODECS: Record<MediaCodecs["container"], Record<string, string>> = {
 	mp4: {
 		h264: "avc1.640028",
@@ -218,14 +186,6 @@ const NATIVE_CODECS: Record<MediaCodecs["container"], Record<string, string>> = 
 
 export type NativeVerdict = { native: true } | { native: false; reason: string };
 
-/**
- * Whether the browser's own <video> should play a file with these codecs:
- * each one decodable natively (`canPlay`, the element's canPlayType), one
- * video and one audio track at most (Chromium offers no track choice) and
- * no subtitle tracks inside (only libmedia shows them). Everything else
- * (HEVC without hardware support, AC3, several audio tracks…) plays
- * through libmedia.
- */
 export function nativePlayable(codecs: MediaCodecs, canPlay: (type: string) => string): NativeVerdict {
 	if (codecs.video.length === 0 && codecs.audio.length === 0) return { native: false, reason: "no audio or video track" };
 	if (codecs.video.length > 1) return { native: false, reason: "several video tracks" };

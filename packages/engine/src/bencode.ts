@@ -1,15 +1,10 @@
-// Bencode (BEP 3): a bounded decoder for untrusted input (info dicts,
-// extension messages) and an encoder for the messages we send.
-
 export type Bencoded = number | Uint8Array | Bencoded[] | BencodeDict;
 export type BencodeDict = Map<string, Bencoded>;
 
 export class BencodeError extends Error {}
 
 export interface BencodeLimits {
-	/** Nesting depth (default 64). */
 	maxDepth?: number;
-	/** Values (integers, strings, lists, dicts) in the input (default 1,000,000). */
 	maxItems?: number;
 }
 
@@ -17,17 +12,12 @@ const MAX_DEPTH = 64;
 const MAX_ITEMS = 1_000_000;
 const utf8 = new TextDecoder();
 
-/** Decode a whole buffer; trailing bytes are an error. */
 export function decodeBencode(data: Uint8Array, limits: BencodeLimits = {}): Bencoded {
 	const { value, length } = decodeBencodePrefix(data, limits);
 	if (length !== data.length) throw new BencodeError(`trailing data at byte ${length}`);
 	return value;
 }
 
-/**
- * Decode one value from the start of `data` and say where it ended
- * (ut_metadata `data` messages carry raw bytes after the dict).
- */
 export function decodeBencodePrefix(data: Uint8Array, limits: BencodeLimits = {}): { value: Bencoded; length: number } {
 	const maxDepth = limits.maxDepth ?? MAX_DEPTH;
 	let items = limits.maxItems ?? MAX_ITEMS;
@@ -51,15 +41,15 @@ export function decodeBencodePrefix(data: Uint8Array, limits: BencodeLimits = {}
 		if (--items < 0) fail("too many values");
 		if (at >= data.length) fail("unexpected end");
 		const c = data[at];
-		if (c === 0x69 /* i */) {
-			const end = data.indexOf(0x65 /* e */, at);
+		if (c === 0x69 ) {
+			const end = data.indexOf(0x65 , at);
 			if (end < 0) fail("unterminated integer");
 			at++;
 			const n = integerUntil(end);
 			at = end + 1;
 			return n;
 		}
-		if (c === 0x6c /* l */) {
+		if (c === 0x6c ) {
 			at++;
 			const list: Bencoded[] = [];
 			for (;;) {
@@ -70,7 +60,7 @@ export function decodeBencodePrefix(data: Uint8Array, limits: BencodeLimits = {}
 			at++;
 			return list;
 		}
-		if (c === 0x64 /* d */) {
+		if (c === 0x64 ) {
 			at++;
 			const dict: BencodeDict = new Map();
 			for (;;) {
@@ -86,7 +76,7 @@ export function decodeBencodePrefix(data: Uint8Array, limits: BencodeLimits = {}
 			return dict;
 		}
 		if (c < 0x30 || c > 0x39) fail("unexpected byte");
-		const colon = data.indexOf(0x3a /* : */, at);
+		const colon = data.indexOf(0x3a , at);
 		if (colon < 0) fail("bad string length");
 		const length = integerUntil(colon);
 		if (length < 0 || colon + 1 + length > data.length) fail("string runs past the end");
@@ -98,18 +88,12 @@ export function decodeBencodePrefix(data: Uint8Array, limits: BencodeLimits = {}
 	return { value: result, length: at };
 }
 
-/**
- * Where the value of `key` sits in a bencoded top-level dict: its exact
- * bytes are `data.subarray(start, end)` (a .torrent's `info`, hashed as it
- * appears, never re-encoded). Undefined: no such key. Decode the whole
- * buffer with decodeBencode first: this only walks the dict's entries.
- */
 export function dictValueSpan(data: Uint8Array, key: string, limits: BencodeLimits = {}): { start: number; end: number } | undefined {
-	if (data[0] !== 0x64 /* d */) throw new BencodeError("not a dict at byte 0");
+	if (data[0] !== 0x64 ) throw new BencodeError("not a dict at byte 0");
 	let at = 1;
 	for (;;) {
 		if (at >= data.length) throw new BencodeError(`unterminated dict at byte ${at}`);
-		if (data[at] === 0x65 /* e */) return undefined;
+		if (data[at] === 0x65 ) return undefined;
 		const k = decodeBencodePrefix(data.subarray(at), limits);
 		if (!(k.value instanceof Uint8Array)) throw new BencodeError(`dict key is not a string at byte ${at}`);
 		at += k.length;
@@ -123,7 +107,6 @@ export type BencodeInput = number | string | Uint8Array | BencodeInput[] | { [ke
 
 const text = new TextEncoder();
 
-/** Encode, with dict keys sorted as the spec requires (undefined values are skipped). */
 export function encodeBencode(value: BencodeInput): Uint8Array {
 	const parts: Uint8Array[] = [];
 	const walk = (v: BencodeInput): void => {
@@ -162,7 +145,6 @@ function compareBytes(a: Uint8Array, b: Uint8Array): number {
 	return a.length - b.length;
 }
 
-/** Helpers for reading decoded dicts. */
 export function getBytes(dict: BencodeDict, key: string): Uint8Array | undefined {
 	const v = dict.get(key);
 	return v instanceof Uint8Array ? v : undefined;

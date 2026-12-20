@@ -1,10 +1,3 @@
-// Scout-guided dialling on a simulated clock (docs/architecture.md
-// §Connection management, revision of 2026-11-19; OQ-03, OQ-21, OQ-23).
-// A fake gateway answers `opened` at once for the addresses it calls alive
-// and `failed` TIMEOUT after 5 s for the others, whose slot it keeps 20 s
-// from the connect, as Cloudflare does. It records, per WebSocket, how many
-// dead connects held a slot at once.
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FailReason, SUBPROTOCOL, decodeMessage, encodeFrames, formatAddress, type Frame } from "@magnet-stream/tunnel-protocol";
 import { ConnectionManager, type ConnectionManagerOptions, type ScoutFacts, type WebSocketLike } from "../src/index.ts";
@@ -17,11 +10,9 @@ class FakeGateway implements WebSocketLike {
 	readyState = 0;
 	protocol = "";
 	opens: string[] = [];
-	/** Until when each dead connect holds a slot. */
 	private deadHolds: number[] = [];
 	deadHighWater = 0;
 	private listeners: Record<string, ((e: { data?: unknown; code?: number }) => void)[]> = {};
-	/** Dead connects started after this time (ms), for the "carrying socket" check. */
 	deadOpensAt: number[] = [];
 	private readonly alive: Map<string, Fate>;
 	constructor(alive: Map<string, Fate>) {
@@ -49,7 +40,6 @@ class FakeGateway implements WebSocketLike {
 			const fate = this.alive.get(address);
 			if (fate === "ok" || fate === "unchoke") {
 				setTimeout(() => this.deliver({ type: "opened", conn, reserved: new Uint8Array(8), peerId: new Uint8Array(20).fill(7) }), 30);
-				// An unchoke message: this socket carries data from then on.
 				if (fate === "unchoke") setTimeout(() => this.deliver({ type: "data", conn, payload: Uint8Array.of(0, 0, 0, 1, 1) }), 60);
 			} else if (fate === "refuse") {
 				setTimeout(() => this.deliver({ type: "failed", conn, reason: FailReason.REFUSED }), 30);
@@ -116,11 +106,9 @@ describe("scout-guided dialling", () => {
 		const live = ["9.9.9.1:6881", "9.9.9.2:6881"];
 		const { mgr, sockets } = manager(new Map(live.map((a) => [a, "ok" as const])));
 		await start(mgr);
-		// 30 dead: half unknown to the scout (no facts), half seen dead.
 		const dead = addresses(30);
 		for (let i = 0; i < dead.length; i++) mgr.addPeers([dead[i]], "discovery", [i % 2 === 0 ? undefined : DEAD]);
 		await vi.advanceTimersByTimeAsync(2_000);
-		// Every slot an untried address may take is held by a dead connect.
 		expect(mgr.liveCount).toBe(0);
 
 		mgr.addPeers([live[0]], "discovery", [ALIVE_SEED]);
@@ -134,7 +122,6 @@ describe("scout-guided dialling", () => {
 		expect(mgr.liveCount).toBe(2);
 
 		await vi.advanceTimersByTimeAsync(60_000);
-		// Never more than 3 untried connects holding slots on one socket.
 		for (const s of sockets) expect(s.deadHighWater).toBeLessThanOrEqual(3);
 		expect(mgr.untestedHighWater).toBeLessThanOrEqual(3);
 		const d = mgr.diagnostics();
@@ -155,7 +142,6 @@ describe("scout-guided dialling", () => {
 		await vi.advanceTimersByTimeAsync(10);
 		await connected;
 		await vi.advanceTimersByTimeAsync(1_000);
-		// The 6 live ones, best first, fill the first socket; untried ones never pass 3 per socket.
 		expect(live.every((a) => mgr.book.get(a)?.state === "connected")).toBe(true);
 		expect(sockets[0].opens.slice(0, 6).sort()).toEqual([...live].sort());
 		await vi.advanceTimersByTimeAsync(45_000);
@@ -170,7 +156,6 @@ describe("scout-guided dialling", () => {
 		await vi.advanceTimersByTimeAsync(200);
 		expect(mgr.socketsOpen).toBe(3);
 		expect(mgr.upgrades).toBe(3);
-		// Each socket took its share of untried addresses at once (one batched message each).
 		await vi.advanceTimersByTimeAsync(500);
 		expect(sockets.map((s) => s.opens.length)).toEqual([3, 3, 3]);
 		await vi.advanceTimersByTimeAsync(60_000);
@@ -225,7 +210,6 @@ describe("dead connects kept off the sockets that carry data", () => {
 		const carrying = sockets.find((s) => s.opens.includes(live))!;
 		const unchokedAt = Date.now();
 		await vi.advanceTimersByTimeAsync(60_000);
-		// The others went on exploring; the carrying one got no new dead connect.
 		expect(carrying.deadOpensAt.filter((t) => t > unchokedAt)).toEqual([]);
 		const others = sockets.filter((s) => s !== carrying);
 		expect(others.some((s) => s.deadOpensAt.some((t) => t > unchokedAt))).toBe(true);
@@ -236,13 +220,11 @@ describe("dead connects kept off the sockets that carry data", () => {
 		const { mgr, sockets } = manager(new Map(), { maxSockets: 1, maxRecycles: 2, recycleIntervalMs: 20_000 });
 		mgr.addPeers(addresses(60), "discovery");
 		await start(mgr);
-		// The first 3 time out at 5 s and hold their slots to ~21 s: recycled at once.
 		await vi.advanceTimersByTimeAsync(6_000);
 		expect(mgr.diagnostics().recycles).toBe(1);
 		expect(mgr.upgrades).toBe(2);
 		expect(mgr.socketsOpen).toBe(1);
 		expect(sockets[0].readyState).toBe(3);
-		// Not before the interval, and never more than maxRecycles.
 		await vi.advanceTimersByTimeAsync(10_000);
 		expect(mgr.diagnostics().recycles).toBe(1);
 		await vi.advanceTimersByTimeAsync(120_000);
@@ -263,7 +245,6 @@ describe("dead connects kept off the sockets that carry data", () => {
 	});
 });
 
-/** Untried dials still waiting for an answer (not failed yet). */
 describe("width that nothing uses is not paid for (M3-07: thin swarms)", () => {
 	it("closes the surplus WebSockets left without any connection, keeping one", async () => {
 		const { mgr, sockets } = manager(new Map(), { maxRecycles: 0 });
@@ -271,12 +252,10 @@ describe("width that nothing uses is not paid for (M3-07: thin swarms)", () => {
 		await start(mgr);
 		await vi.advanceTimersByTimeAsync(200);
 		expect(mgr.socketsOpen).toBe(3);
-		// Every address tried and backed off (5 min), held slots released, then IDLE_SOCKET_MS.
 		await vi.advanceTimersByTimeAsync(160_000);
 		expect(mgr.socketsOpen).toBe(1);
 		expect(mgr.upgrades).toBe(3);
 		expect(sockets.filter((s) => s.readyState === 3)).toHaveLength(2);
-		// Nothing reopened them, and the last one stays.
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(mgr.socketsOpen).toBe(1);
 		expect(mgr.upgrades).toBe(3);

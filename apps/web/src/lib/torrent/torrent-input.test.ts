@@ -12,7 +12,6 @@ const asFile = (bytes: Uint8Array, size = bytes.length) => ({
 describe("readTorrentFile", () => {
 	it("reads a .torrent into its magnet (hash, name, ws= of the top-level url-list, trackers) and its bytes", async () => {
 		const info = encode({ name: "film.mp4", "piece length": 32_768, pieces: new Uint8Array(20).fill(1), length: 1000 });
-		// encode() would re-encode a nested dict: splice the info bytes in as they are.
 		const raw = new Uint8Array([...encode({ announce: "udp://t.example:1337" }).slice(0, -1), ...new TextEncoder().encode("4:info"), ...info, ...encode({ "url-list": ["https://cdn.example.org/film.mp4"] }).slice(1)]);
 		const read = await readTorrentFile(asFile(raw));
 		const m = parseMagnet(read.magnet);

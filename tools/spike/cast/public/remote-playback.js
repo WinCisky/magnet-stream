@@ -1,14 +1,3 @@
-// Spike A (U4-01, docs/decisions/cast.md): the Remote Playback API on a
-// <video> fed the way the site feeds its players. Throw-away, not shipped.
-//
-// What Chromium does with it (read in its source, see cast.md):
-// - desktop: a Cast "remoting" session. Chrome keeps demuxing locally (so
-//   the bytes still come through our service worker) and streams the
-//   encoded frames to the device. The source must be an http(s) URL;
-//   MSE/blob sources are reported unsupported.
-// - Android: the URL is handed to the Default Media Receiver, which fetches
-//   it itself. A service-worker URL exists only in this browser.
-
 import { codecMatrix, copyResults, createLog, environment, errorText, extension, fileSource, guessType, once, serveToWorker, serviceWorkerReady, sleep, streamUrl } from "/common.js";
 
 const $ = (id) => document.getElementById(id);
@@ -42,8 +31,6 @@ function startSource(kind, ext, size, type) {
 	$("source").textContent = `${kind} · .${ext} · ${size ?? "?"} bytes`;
 	$("availability").textContent = "—";
 }
-
-// ---------------------------------------------------------------- availability and state
 
 async function watch() {
 	if (!video.remote) {
@@ -94,8 +81,6 @@ $("disable").addEventListener("change", () => {
 	record("disableRemotePlayback", { value: video.disableRemotePlayback });
 });
 
-// ---------------------------------------------------------------- media element events, seek latency
-
 let seekStarted = null;
 for (const type of ["loadedmetadata", "playing", "waiting", "pause", "ended", "stalled"]) {
 	video.addEventListener(type, () => record(type, { time: round(video.currentTime), duration: round(video.duration), readyState: video.readyState }));
@@ -129,9 +114,6 @@ $("back").addEventListener("click", () => seek(Math.max(0, video.currentTime - 3
 $("fwd").addEventListener("click", () => seek(Math.min(video.duration || 0, video.currentTime + 30)));
 $("half").addEventListener("click", () => seek((video.duration || 0) / 2));
 
-// ---------------------------------------------------------------- sources
-
-// 1 · local file through the service worker.
 $("file-sw").addEventListener("change", async () => {
 	const file = $("file-sw").files?.[0];
 	if (!file) return;
@@ -150,7 +132,6 @@ $("file-sw").addEventListener("change", async () => {
 	}
 });
 
-// 2 · a URL the device could fetch itself.
 fetch("/media/index.json")
 	.then((r) => r.json())
 	.then((list) => {
@@ -172,7 +153,6 @@ $("load-media").addEventListener("click", () => {
 	record("src set", { kind: current.kind, size: current.size });
 });
 
-// 3 · local file through MSE (sequential appends; seeks inside what is appended).
 $("file-mse").addEventListener("change", () => {
 	const file = $("file-mse").files?.[0];
 	if (!file) return;

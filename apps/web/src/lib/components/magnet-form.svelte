@@ -24,30 +24,24 @@
 		verifying?: boolean;
 		phase?: "metadata" | "seeders" | null;
 		error?: string | null;
-		/** What the lookup has tried so far (no addresses). */
 		progress?: LookupProgress | null;
 		onSubmit: () => void;
-		/** Shown with the error: look again in the same session. */
 		onRetry?: () => void;
-		/** A .torrent file was picked or dropped (one at a time). */
 		onFile?: (file: File) => void;
 	} = $props();
 
 	let inputEl: HTMLTextAreaElement | null = $state(null);
 	let fileEl: HTMLInputElement | null = $state(null);
-	/** A file is dragged over the box. */
 	let dragging = $state(false);
 
 	function takeFiles(files: FileList | null | undefined) {
 		if (!files || files.length === 0 || verifying || !onFile) return;
-		// One file at a time: the first one.
 		onFile(files[0]);
 	}
 
 	function handleFileChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
 		takeFiles(input.files);
-		// The same file picked again still fires a change.
 		input.value = "";
 	}
 
@@ -70,12 +64,10 @@
 	}
 
 	const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-	/** The lookup's counts once there is something to show (else "Fetching torrent metadata…"). */
 	const counts = $derived(
 		phase === "metadata" && progress && (progress.found > 0 || progress.elapsedMs >= 1_000) ? progress : null
 	);
 
-	/** Nothing to search for: the button is `aria-disabled` (so its tooltip can show) and a submit does nothing. */
 	const empty = $derived(!value.trim());
 	let tipOpen = $state(false);
 
@@ -85,17 +77,14 @@
 		onSubmit();
 	}
 
-	/** An empty prompt: the press shows why (a tap has no hover) and submits nothing. */
 	function pressSearch(e: MouseEvent) {
 		if (!empty) return;
 		e.preventDefault();
-		// The box's own click would focus the text and blur the button, closing the tooltip.
 		e.stopPropagation();
 		tipOpen = true;
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		// A magnet is one line: Enter always searches.
 		if (e.key === "Enter") {
 			e.preventDefault();
 			if (!empty) onSubmit();
@@ -108,7 +97,6 @@
 </script>
 
 <form onsubmit={handleSubmit} class="flex w-full flex-col gap-2">
-	<!-- One box, like a chat prompt: the text on top, the actions under it. Clicking anywhere focuses the text. -->
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 	<div
 		onclick={() => inputEl?.focus()}
@@ -119,7 +107,6 @@
 		data-testid="magnet-box"
 		class="data-[dragging]:border-ring data-[dragging]:ring-ring/50 data-[dragging]:ring-3 border-input bg-background dark:bg-input/30 focus-within:border-ring focus-within:ring-ring/50 flex cursor-text flex-col gap-2 rounded-2xl border p-3 shadow-sm transition-[color,box-shadow] focus-within:ring-3 has-[textarea:disabled]:opacity-60"
 	>
-		<!-- Grows with the link up to a few lines (trackers make magnets long), then scrolls. -->
 		<textarea
 			bind:this={inputEl}
 			bind:value
@@ -134,7 +121,6 @@
 		<div class="flex items-center gap-2 pointer-coarse:gap-3.5">
 			<p class="text-muted-foreground min-w-0 flex-1 truncate px-1 text-xs" aria-live="polite" data-testid="lookup-progress">
 				{#if verifying && counts}
-					<!-- Below `sm` a short label keeps the counts readable. -->
 					<span class="max-sm:hidden">Looking for the file list… {plural(counts.found, "peer", "peers")} found · {counts.tried} tried · {counts.connected} connected</span>
 					<span class="sm:hidden">File list… {counts.found} found · {counts.tried} tried · {counts.connected} connected</span>
 				{:else if verifying && phase === "metadata"}
@@ -155,7 +141,6 @@
 					data-testid="torrent-file-input"
 					onchange={handleFileChange}
 				/>
-				<!-- Not while looking up (it would be disabled): the status line gets the row. -->
 				{#if !verifying}
 					<Button
 						type="button"

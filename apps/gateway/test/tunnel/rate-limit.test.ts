@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LIMITER_UNITS, WindowCounter, allowUpgrade, clientKey, deltaFor, type RateLimiterBinding } from "../../src/tunnel/rate-limit";
 
-/** The binding's documented semantics: a call succeeds while the count before it is below the limit. */
 function fakeBinding(limit = LIMITER_UNITS): RateLimiterBinding & { calls: { key: string; delta?: number }[] } {
 	const counts = new Map<string, number>();
 	const calls: { key: string; delta?: number }[] = [];

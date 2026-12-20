@@ -1,8 +1,3 @@
-//! Integration tests of the streamed `GET /peers`: the real router on a
-//! loopback port, fake UDP (BEP 15) and HTTP (BEP 3) trackers on loopback,
-//! no DHT. The scout probes with a fake prober (no network) unless a test
-//! uses the real one against fake peers on loopback.
-
 use crate::cache::PeerCache;
 use crate::config::Config;
 use crate::lookup::Lookup;
@@ -32,8 +27,6 @@ fn compact(peers: &[&str]) -> Vec<u8> {
     out
 }
 
-/// A BEP 15 tracker answering every announce with `peers` after `delay`
-/// (None: never answers). Counts announces.
 async fn udp_tracker(
     peers: Vec<&'static str>,
     delay: Option<Duration>,
@@ -77,7 +70,6 @@ async fn udp_tracker(
     (url, announces)
 }
 
-/// A BEP 3 tracker answering with `body` (or a 500 if None) after `delay`.
 async fn http_tracker(
     peers: Option<Vec<&'static str>>,
     delay: Duration,
@@ -128,7 +120,6 @@ struct Server {
     info: Arc<crate::info::InfoService>,
 }
 
-/// A prober that finds every address alive (a partial peer) at once.
 fn alive_prober() -> Prober {
     Arc::new(|_, _, _| {
         Box::pin(async {
@@ -191,7 +182,6 @@ async fn serve_with(
     Server { base, info }
 }
 
-/// Every line of the response, with the time it arrived since the request.
 async fn lines(url: &str) -> (u16, Vec<(Duration, serde_json::Value)>, Duration) {
     let started = Instant::now();
     let mut resp = reqwest::get(url).await.unwrap();
@@ -243,7 +233,6 @@ async fn streams_each_source_as_it_answers_deduplicated_and_filtered() {
     assert_eq!(status, 200);
     let peers = peers_of(&got);
     assert_eq!(peers, ["8.8.8.8:6881", "8.8.4.4:6881", "9.9.9.9:51413"]);
-    // The fast tracker's peers did not wait for the slow one.
     assert!(
         got[0].0 < Duration::from_millis(1000),
         "first line after {:?}",
@@ -259,7 +248,6 @@ async fn streams_each_source_as_it_answers_deduplicated_and_filtered() {
         .all(|(_, v)| v["alive"] == true && v["score"].is_number()));
     assert_eq!(end["cached"], false);
     assert_eq!(end["complete"], true);
-    // Every source finished: no need to wait for the deadline.
     assert!(total < Duration::from_secs(3));
 }
 
@@ -276,7 +264,6 @@ async fn closes_at_the_deadline_while_sources_are_still_silent() {
     let (_, got, total) = lines(&format!("{}/peers?ih={IH}", server.base)).await;
     assert_eq!(peers_of(&got), ["8.8.8.8:6881"]);
     assert!(got[0].0 < Duration::from_millis(500));
-    // The silent HTTP tracker never answers: the stream still ends by the deadline.
     assert!(
         total >= Duration::from_millis(1400) && total < Duration::from_millis(2300),
         "closed after {total:?}"
@@ -291,7 +278,6 @@ async fn a_second_request_within_the_ttl_is_served_from_the_cache() {
     let server = serve(vec![tracker], |_| {}).await;
     let url = format!("{}/peers?ih={IH}", server.base);
     let (_, first, _) = lines(&url).await;
-    // Let the finished lookup land in the cache.
     tokio::time::sleep(Duration::from_millis(100)).await;
     let (_, second, total) = lines(&url).await;
     assert_eq!(announces.load(Ordering::SeqCst), 1);
@@ -319,7 +305,6 @@ async fn takes_the_magnet_trackers_and_v2_hashes() {
     assert_eq!(status, 200);
     assert_eq!(peers_of(&got), ["8.8.8.8:6881"]);
     assert_eq!(announces.load(Ordering::SeqCst), 1);
-    // ih + magnet must agree.
     let url = reqwest::Url::parse_with_params(
         &format!("{}/peers", server.base),
         &[("ih", IH), ("magnet", magnet.as_str())],
@@ -364,7 +349,6 @@ async fn over_the_limits_answers_429_without_starting_a_lookup() {
     })
     .await;
     let other = "1111111111111111111111111111111111111111";
-    // Two concurrent streams are fine, the third is refused.
     let a = reqwest::get(format!("{}/peers?ih={IH}", server.base))
         .await
         .unwrap();
@@ -387,7 +371,6 @@ async fn over_the_limits_answers_429_without_starting_a_lookup() {
     );
     assert_eq!(c.headers()["content-type"], "application/json");
     drop((a.text().await, b.text().await));
-    // The per-minute budget (3) is spent after one more.
     assert_eq!(
         reqwest::get(format!("{}/peers?ih={IH}", server.base))
             .await
@@ -435,7 +418,6 @@ async fn cors_allows_only_the_configured_origin() {
         .is_none());
 }
 
-/// A UDP tracker for loopback peers (the fake tracker takes `&'static str`).
 async fn tracker_for(peers: &[SocketAddr]) -> String {
     let leaked: Vec<&'static str> = peers
         .iter()
@@ -444,7 +426,6 @@ async fn tracker_for(peers: &[SocketAddr]) -> String {
     udp_tracker(leaked, Some(Duration::ZERO)).await.0
 }
 
-/// Wraps a prober and counts its calls.
 fn counted(inner: Prober, calls: Arc<AtomicUsize>) -> Prober {
     Arc::new(move |addr, ih, t| {
         calls.fetch_add(1, Ordering::SeqCst);
@@ -476,12 +457,10 @@ async fn scouts_real_peers_live_first_with_their_facts() {
         ..FakePeer::seed(ih_bytes)
     })
     .await;
-    // Refused: nothing listens there.
     let closed = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap()
     };
-    // Accepts and never says a word.
     let silent_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let silent = silent_listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -490,7 +469,6 @@ async fn scouts_real_peers_live_first_with_their_facts() {
             held.push(sock);
         }
     });
-    // Speaks something else.
     let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let http = http_listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -532,7 +510,6 @@ async fn scouts_real_peers_live_first_with_their_facts() {
         let i = by_peer(dead);
         assert_eq!(got[i].1["alive"], false, "{dead}");
         assert!(got[i].1["score"].as_f64().unwrap() < 0.1);
-        // Live lines come before every dead one.
         assert!(i > s && i > p);
     }
     let end = &got.last().unwrap().1;
@@ -546,7 +523,6 @@ async fn scouts_real_peers_live_first_with_their_facts() {
     );
     assert_eq!(end["count"], 5);
     assert_eq!(end["complete"], true);
-    // Probes ended well before the stream deadline: no need to wait for it.
     assert!(total < Duration::from_secs(3), "{total:?}");
 }
 
@@ -574,7 +550,6 @@ async fn a_second_stream_gets_the_ranked_list_without_new_probes() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let (_, again, total) = lines(&url).await;
     assert_eq!(calls.load(Ordering::SeqCst), 2, "addresses probed again");
-    // Best first, at once.
     assert_eq!(peers_of(&again), [seed.to_string(), partial.to_string()]);
     assert!(again[0].1["alive"] == true && again[1].1["alive"] == true);
     assert!(total < Duration::from_millis(500), "{total:?}");
@@ -590,15 +565,12 @@ async fn a_client_reading_only_peer_still_gets_every_address() {
     let mut peers = peers_of(&got);
     peers.sort();
     assert_eq!(peers, ["8.8.8.8:6881", "9.9.9.9:6881"]);
-    // Every non-final line is a peer line, the last one is `done`.
     assert!(got[..got.len() - 1]
         .iter()
         .all(|(_, v)| v["peer"].is_string()));
     assert_eq!(got.last().unwrap().1["done"], true);
 }
 
-/// A prober that tracks how many probes run at once, overall and per
-/// info-hash, and answers "alive" after `delay`.
 struct Gauge {
     now: AtomicUsize,
     max: AtomicUsize,
@@ -730,13 +702,10 @@ async fn addresses_still_unprobed_near_the_deadline_go_out_as_unknown() {
     let (_, got, total) = lines(&format!("{}/peers?ih={IH}", server.base)).await;
     assert_eq!(peers_of(&got), ["8.8.8.8:6881"]);
     assert_eq!(got[0].1["score"], 0.2);
-    // Written at the flush (deadline - 1 s), and the stream ends right after.
     assert!(got[0].0 >= Duration::from_millis(900), "{:?}", got[0].0);
     assert!(total < Duration::from_millis(1500), "{total:?}");
     assert_eq!(got.last().unwrap().1["unknown"], 1);
 }
-
-// --- the info dict in the stream and `GET /metadata` (M3-09) -----------------
 
 fn v1_torrent() -> (Vec<u8>, [u8; 20]) {
     use sha1::Digest;
@@ -772,7 +741,6 @@ async fn the_stream_carries_one_verified_info_line() {
     assert_eq!(fetches.load(Ordering::SeqCst), 1);
     assert!(total < Duration::from_secs(3), "{total:?}");
 
-    // Cached now: a second stream has it first of all, with no new fetch.
     let (_, again, _) = lines(&format!("{}/peers?ih={}", server.base, hex::encode(ih))).await;
     assert!(again[0].1.get("info").is_some(), "{:?}", again[0].1);
     assert_eq!(info_lines(&again).len(), 1);
@@ -788,7 +756,6 @@ async fn a_v2_only_info_dict_matches_its_truncated_sha256() {
     let seed = testpeer::spawn(FakePeer::seed_with_metadata(ih, info.clone())).await;
     let tracker = tracker_for(&[seed]).await;
     let server = serve_with(vec![tracker], local(|_| {}), scout::real_prober()).await;
-    // Asked by its full v2 hash (64 hex), as a btmh magnet would.
     let (_, got, _) = lines(&format!("{}/peers?ih={}", server.base, hex::encode(full))).await;
     let infos = info_lines(&got);
     assert_eq!(infos, vec![info]);
@@ -819,7 +786,6 @@ async fn a_lying_peer_is_skipped_and_never_served_or_cached() {
     };
     let liar_fetches = liar.metadata_fetches.clone();
     let liar = testpeer::spawn(liar).await;
-    // Only a liar: no info line, nothing cached, 404 from /metadata.
     let tracker = tracker_for(&[liar]).await;
     let server = serve_with(vec![tracker], local(|_| {}), scout::real_prober()).await;
     let (_, got, total) = lines(&format!("{}/peers?ih={}", server.base, hex::encode(ih))).await;
@@ -835,7 +801,6 @@ async fn a_lying_peer_is_skipped_and_never_served_or_cached() {
         .unwrap();
     assert_eq!(resp.status().as_u16(), 404);
 
-    // A liar and an honest seed: the honest answer is the one served.
     let honest = testpeer::spawn(FakePeer::seed_with_metadata(ih, info.clone())).await;
     let tracker = tracker_for(&[liar, honest]).await;
     let server = serve_with(vec![tracker], local(|_| {}), scout::real_prober()).await;
@@ -857,7 +822,6 @@ async fn metadata_comes_from_the_cache_without_peers_with_immutable_headers() {
     let server = serve_with(vec![tracker], local(|_| {}), scout::real_prober()).await;
     let url = format!("{}/metadata?ih={}", server.base, hex::encode(ih));
 
-    // First: a discovery runs and the seed is asked.
     let first = reqwest::get(&url).await.unwrap();
     assert_eq!(first.status().as_u16(), 200);
     assert_eq!(
@@ -868,7 +832,6 @@ async fn metadata_comes_from_the_cache_without_peers_with_immutable_headers() {
     assert_eq!(fetches.load(Ordering::SeqCst), 1);
     let announced = announces.load(Ordering::SeqCst);
 
-    // Then from the cache: no announce, no peer contacted.
     let started = Instant::now();
     let second = reqwest::get(&url).await.unwrap();
     assert_eq!(second.status().as_u16(), 200);
@@ -892,7 +855,6 @@ async fn metadata_without_any_peer_offering_it_is_404_and_respects_the_limits() 
     assert_eq!(first.status().as_u16(), 404);
     assert_eq!(first.headers()["cache-control"], "no-store");
     assert_eq!(reqwest::get(&url).await.unwrap().status().as_u16(), 404);
-    // Same per-IP budget as /peers.
     assert_eq!(reqwest::get(&url).await.unwrap().status().as_u16(), 429);
     assert_eq!(
         reqwest::get(format!("{}/metadata?ih=zz", server.base))
@@ -903,8 +865,6 @@ async fn metadata_without_any_peer_offering_it_is_404_and_respects_the_limits() 
         400
     );
 }
-
-// --- the PoC's routes, removed in M5-01 --------------------------------------
 
 #[tokio::test]
 async fn the_removed_poc_routes_answer_404_without_any_lookup() {
@@ -918,7 +878,6 @@ async fn the_removed_poc_routes_answer_404_without_any_lookup() {
         format!("/files?hash={IH}"),
         format!("/files?magnet={magnet}"),
         "/files".to_string(),
-        // The PoC's JSON form of /peers: `hash=` without `ih` or `magnet`.
         format!("/peers?hash={IH}"),
     ] {
         let resp = reqwest::get(format!("{}{path}", server.base))
@@ -934,7 +893,6 @@ async fn the_removed_poc_routes_answer_404_without_any_lookup() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(announces.load(Ordering::SeqCst), 0);
 
-    // `ih` (or `magnet`) still streams, with a `hash` alongside ignored.
     let (status, got, _) = lines(&format!("{}/peers?ih={IH}&hash={IH}", server.base)).await;
     assert_eq!(status, 200);
     assert_eq!(peers_of(&got), ["8.8.8.8:6881"]);

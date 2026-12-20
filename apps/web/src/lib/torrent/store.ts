@@ -1,17 +1,9 @@
-// Where the page reads verified pieces from. Saved videos (decision OQ-13)
-// live in OPFS, written by the session worker as soon as a piece is
-// verified (opfs-store.ts); the page reads them back through the session.
-// Pieces the worker couldn't save (the quota, say) and files that are never
-// saved (a subtitle fetched whole) stay in memory.
-
 import { storedPieces } from "./library";
 import type { PageSession } from "./page-session";
 
 export interface PieceStore {
 	readonly kind: "opfs" | "memory";
-	/** Pieces already stored (all verified before being stored). */
 	list(): Promise<number[]>;
-	/** Keep a piece (in memory: the worker saves to OPFS itself). */
 	put(piece: number, data: Uint8Array): Promise<void>;
 	get(piece: number): Promise<Uint8Array | undefined>;
 }
@@ -33,7 +25,6 @@ export class MemoryPieceStore implements PieceStore {
 	}
 }
 
-/** A torrent's OPFS pieces, read through the session worker; pieces it couldn't save, in memory. */
 export class SessionPieceStore implements PieceStore {
 	readonly kind = "opfs";
 	private readonly memory = new MemoryPieceStore();
@@ -57,10 +48,6 @@ export class SessionPieceStore implements PieceStore {
 	}
 }
 
-/**
- * The store, with each piece readable from memory until its put settles:
- * a player may ask for a piece the moment it's verified.
- */
 export function readableWhileStoring(store: PieceStore): PieceStore {
 	const storing = new Map<number, Uint8Array>();
 	return {

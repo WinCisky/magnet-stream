@@ -1,20 +1,13 @@
-// Messages between the page and the session worker. Both sides validate
-// before trusting anything: a bad message is ignored, never interpreted.
-
 import { validSdp } from "@magnet-stream/engine/ws-tracker";
 import type { StoreErrorCode } from "./piece-file.ts";
 import { MAX_LOOKUP_CAP_MS, MIN_LOOKUP_CAP_MS, type LookupFailure, type LookupProgress } from "./lookup-wait.ts";
 
 const STORE_ERRORS: readonly StoreErrorCode[] = ["quota", "unverified", "range", "io", "unavailable", "busy"];
 
-/** Largest piece a recovery accepts (the page keys blocks in 12 bits: 4096 × 16 KiB). */
 export const MAX_PIECE = 64 * 1024 * 1024;
-/** Stored pieces named in one `recover`. */
 export const MAX_HAVE = 1_000_000;
-/** Pieces being assembled reported in one `progress`. */
 export const MAX_ASSEMBLING = 4096;
 const MAX_BYTE = Number.MAX_SAFE_INTEGER;
-/** Video bitrates accepted, bytes per second: 1 kB/s to 1 GB/s. */
 export const MIN_BITRATE = 1_000;
 export const MAX_BITRATE = 1_000_000_000;
 
@@ -32,14 +25,11 @@ export interface SessionListing {
 	files: SessionFile[];
 }
 
-/** Where the verified info dict came from: session memory, the `/peers` stream's `info` line, a peer (BEP 9), or a .torrent file the user gave. */
 export type MetadataOrigin = "cache" | "vps" | "peer" | "file";
 const METADATA_ORIGINS: readonly MetadataOrigin[] = ["cache", "vps", "peer", "file"];
 
-/** Largest .torrent file a `start` may carry (the engine's MAX_TORRENT_FILE_SIZE: the metadata cap plus 256 KiB). */
 export const MAX_TORRENT_BYTES = 16 * 1024 * 1024 + 256 * 1024;
 
-/** Dials of one class (ConnectionManager.diagnostics), failures by reason name. */
 export interface DialStats {
 	attempted: number;
 	succeeded: number;
@@ -49,56 +39,37 @@ export interface DialStats {
 export const DIAL_CLASSES = ["scout", "untried", "known"] as const;
 export type DialClassName = (typeof DIAL_CLASSES)[number];
 
-/** The `/peers` stream as the session read it (no addresses). */
 export interface ScoutStreamStats {
-	/** "idle": not asked (yet); "open": reading; "done": ended; "failed": the request failed. */
 	state: "idle" | "open" | "done" | "failed";
-	/** Streams read this session (a retry asks again). */
 	streams: number;
 	peers: number;
-	/** What the scout said: alive (of which seeds), dead, not probed in time. */
 	alive: number;
 	seeds: number;
 	dead: number;
 	unknown: number;
-	/** Lines dropped as malformed or out of range. */
 	rejected: number;
-	/** The `info` line: none yet, accepted (it ended the search), rejected (did not hash right), or late (the metadata was known already). */
 	info: "none" | "accepted" | "rejected" | "late";
-	/** Ms from the first request to its first peer line (null: none yet). */
 	firstPeerMs: number | null;
 }
 
-/** What the session uploaded (M3-12): counts only. */
 export interface UploadDiag {
-	/** The "Share with peers" setting is on (and the engine can read the store). */
 	enabled: boolean;
-	/** Piece bytes sent to peers. */
 	bytes: number;
-	/** Peers we unchoke now. */
 	unchoked: number;
-	/** Upstream messages that carried only upload traffic. */
 	messages: number;
 }
 
-/** The gateways a session's bytes go through (M4-08): the Cloudflare Durable Object, the VPS. */
 export const GATEWAY_PATHS = ["cloudflare", "vps"] as const;
 export type GatewayPathName = (typeof GATEWAY_PATHS)[number];
-/** Where a session's bytes come from: a gateway, web seeds fetched directly (M5-02, BEP 19), or WebRTC peers (M5-03). */
 export const DATA_PATHS = [...GATEWAY_PATHS, "webseed", "webrtc"] as const;
 export type DataPathName = (typeof DATA_PATHS)[number];
 
-/** Bytes through one gateway (or from web seeds) this session (counts only). */
 export interface PathDiag {
-	/** Block bytes received through it. */
 	downloaded: number;
-	/** Piece bytes sent to peers through it. */
 	uploaded: number;
-	/** Connections that came up on it. */
 	connections: number;
 }
 
-/** By data path. (Records stored before M5-02 / M5-03 have no `webseed` / `webrtc`: read them with `?.`.) */
 export type PathsDiag = Record<DataPathName, PathDiag>;
 
 export function emptyPaths(): PathsDiag {
@@ -110,17 +81,11 @@ export function emptyPaths(): PathsDiag {
 	};
 }
 
-/** Web seeds of a session (M5-02): counts and reason names only, never a URL. */
 export interface WebSeedDiag {
-	/** Web seeds accepted (http(s), public host, at most 4). */
 	sources: number;
-	/** URLs refused (scheme, host, credentials, over the limit). */
 	refused: number;
-	/** Attached now. */
 	connected: number;
-	/** Failures by reason (`network`: no CORS among others, `http_4xx`, `no_range`, …). */
 	failures: Record<string, number>;
-	/** Dropped for the session, by reason (`corrupt`: banned for bad data). */
 	dropped: Record<string, number>;
 }
 
@@ -128,54 +93,32 @@ export function emptyWebSeeds(): WebSeedDiag {
 	return { sources: 0, refused: 0, connected: 0, failures: {}, dropped: {} };
 }
 
-/** Escalation to the VPS gateway (M4-06): `off` (no VPS gateway), `idle`, `joining`, `joined`, `unavailable`. */
 export const ESCALATION_STATES = ["off", "idle", "joining", "joined", "left", "unavailable"] as const;
 export type EscalationStateName = (typeof ESCALATION_STATES)[number];
 export const ESCALATION_REASONS = ["few_peers", "slow"] as const;
 export type EscalationReasonName = (typeof ESCALATION_REASONS)[number];
 
-/** The escalation as the diagnostics keep it (counts only). */
 export interface EscalationDiag {
 	state: EscalationStateName;
 	reason: EscalationReasonName | null;
-	/** Ms from the session start to the escalation (null: none). */
 	afterMs: number | null;
-	/** WebSockets opened to the VPS gateway for it. */
 	upgrades: number;
-	/** Inbound peers it handed over this session. */
 	accepted: number;
-	/**
-	 * The failed attempts on the VPS gateway, by outcome (M4-10). Required
-	 * from the worker; absent in records from before it.
-	 */
 	attempts?: VpsAttemptsDiag;
 }
 
-/** The outcomes a failed attempt on the VPS gateway can have (M4-10). */
 export const VPS_ATTEMPT_OUTCOMES = ["notOpened", "closed", "refused"] as const;
 export type VpsAttemptOutcomeName = (typeof VPS_ATTEMPT_OUTCOMES)[number];
 
-/**
- * Failed attempts on the VPS gateway (counts by cause, M4-10):
- * `notOpened` by why the WebSocket never opened (`error`, `timeout`,
- * `subprotocol`), `closed` (opened, then closed) by WebSocket close code
- * or `no_answer`, `refused` (the announce) by AnnounceStatus name.
- */
 export type VpsAttemptsDiag = Record<VpsAttemptOutcomeName, Record<string, number>>;
 
 export function emptyVpsAttempts(): VpsAttemptsDiag {
 	return { notOpened: {}, closed: {}, refused: {} };
 }
 
-/** A cause name or a close code: lower-case letters, digits, `_` (never an address, nor `__proto__`). */
 const ATTEMPT_KEY = /^[a-z0-9][a-z0-9_]{0,31}$/;
 const MAX_ATTEMPT_KEYS = 16;
 
-/**
- * Validate failed-attempt counts (from the worker or read back from
- * IndexedDB): the three outcomes, each at most 16 keys of the shape above
- * with non-negative integer counts. Anything else: null.
- */
 export function parseVpsAttempts(value: unknown): VpsAttemptsDiag | null {
 	const a = record(value);
 	if (!a) return null;
@@ -186,7 +129,6 @@ export function parseVpsAttempts(value: unknown): VpsAttemptsDiag | null {
 		const entries = Object.entries(counts);
 		if (entries.length > MAX_ATTEMPT_KEYS) return null;
 		for (const [k, v] of entries) {
-			// (`constructor` fits the shape, but would read as inherited when merged.)
 			if (!ATTEMPT_KEY.test(k) || k in Object.prototype || !count(v)) return null;
 			out[outcome][k] = v as number;
 		}
@@ -194,31 +136,23 @@ export function parseVpsAttempts(value: unknown): VpsAttemptsDiag | null {
 	return out;
 }
 
-/** The session on a thin swarm, for the page (no addresses). */
 export interface SwarmHealth {
 	escalation: EscalationStateName;
 	reason: EscalationReasonName | null;
-	/** The rate has stayed under the video's bitrate for the notice delay. */
 	belowBitrate: boolean;
-	/** Peers connected now through the VPS gateway (inbound). */
 	inbound: number;
-	/** Bytes/s now, and the video's (0: not known). */
 	rate: number;
 	bitrate: number;
 }
 
-/** Where and when the session escalates (gateway-config.ts resolveEscalation). */
 export interface EscalationStart {
-	/** The VPS gateway; null: escalation off. */
 	gatewayUrl: string | null;
 	minDelivering: number;
 	escalateAfterMs: number;
 	warnAfterMs: number;
-	/** Escalated, and the session's own peers enough this long: withdraw (absent: the engine's 10 min). */
 	withdrawAfterMs?: number;
 }
 
-/** Session counters for the page's diagnostics (anonymous: counts and reason names only). */
 export interface SessionDiag {
 	dials: Record<DialClassName, DialStats>;
 	connected: number;
@@ -235,22 +169,13 @@ export interface SessionDiag {
 	scout: ScoutStreamStats;
 	upload: UploadDiag;
 	escalation: EscalationDiag;
-	/** Bytes by the path that carried them: a gateway (M4-08), web seeds (M5-02) or WebRTC peers (M5-03). */
 	paths: PathsDiag;
-	/** Web seeds (M5-02). */
 	webseeds: WebSeedDiag;
 }
 
-/** Ids of the page's RTCPeerConnections (one per offer or answer the engine asks for). */
 const MAX_RTC_ID = 2 ** 31 - 1;
 
 export type PageMessage =
-	/**
-	 * `capMs`: the lookup's hard cap (lookup-wait.ts; default 120 s).
-	 * `upload`: the "Share with peers" setting (default off).
-	 * `escalation`: the VPS gateway and thresholds (absent: escalation off).
-	 * `webrtc`: the page makes RTCPeerConnections for the session (rtc-host.ts; absent: no WebRTC peers).
-	 */
 	| {
 			type: "start";
 			magnet: string;
@@ -260,72 +185,35 @@ export type PageMessage =
 			upload?: boolean;
 			escalation?: EscalationStart;
 			webrtc?: boolean;
-			/** The bytes of the .torrent file the session was started from (IMP-01; `magnet` is the page's magnet of it). */
 			torrent?: ArrayBuffer;
 	  }
-	/**
-	 * WebRTC (M5-03): the data channel of RTCPeerConnection `rtc`, transferred
-	 * to the worker (it opens there), the connection's local description
-	 * once its ICE candidates are gathered, or its failure.
-	 */
 	| { type: "rtc-channel"; rtc: number; channel: RTCDataChannel }
 	| { type: "rtc-local"; rtc: number; sdp: string }
 	| { type: "rtc-failed"; rtc: number }
-	/** The "Share with peers" setting changed. */
 	| { type: "upload"; enabled: boolean }
-	/** Look for the file list again after a failed lookup, in the same session. */
 	| { type: "retry" }
-	/**
-	 * Recover torrent bytes [offset, offset + size) with the engine's
-	 * deadline picker, from `position` (bytes into the range). `have`: pieces
-	 * already stored. `save`: the worker stores verified pieces in OPFS.
-	 */
 	| { type: "recover"; id: number; offset: number; size: number; position: number; have: number[]; save: boolean }
-	/** Bytes of a stored piece (answered by `read-result`). */
 	| { type: "read"; req: number; piece: number }
-	/** Close the store's files if nothing is being saved (a delete needs them), then answer `released`. */
 	| { type: "release"; req: number }
-	/** The viewer jumped to `byte` (into the range): requests outside the new window are cancelled. */
 	| { type: "seek"; id: number; byte: number }
-	/** Playback reached `byte`: the window follows (nothing is cancelled). */
 	| { type: "position"; id: number; byte: number }
-	/** A verified piece was lost from storage: fetch it again. */
 	| { type: "lost"; id: number; piece: number }
-	/**
-	 * The video's average bitrate (bytes per second), once the player parsed
-	 * the container: it sizes the picker's window and the socket threshold.
-	 */
 	| { type: "bitrate"; bytesPerSecond: number }
-	/** Stop a recovery. */
 	| { type: "end"; id: number }
-	/** Nothing is being recovered: close the WebSockets, keep metadata and peers for a later want. */
 	| { type: "idle" }
 	| { type: "stop" };
 
 export type WorkerMessage =
 	| { type: "files"; listing: SessionListing; info: ArrayBuffer; source: MetadataOrigin }
-	/** The lookup is still waiting: what it has tried so far. */
 	| { type: "lookup"; progress: LookupProgress }
-	/** The lookup gave up (the session stays: `retry` carries on). */
 	| { type: "lookup-failed"; reason: LookupFailure; message: string; progress: LookupProgress }
 	| { type: "diag"; diag: SessionDiag }
 	| { type: "peers"; count: number }
-	/** A verified piece of recovery `id`; `stored`: it is in OPFS too. */
 	| { type: "piece"; id: number; piece: number; data: ArrayBuffer; stored: boolean }
-	/** A stored piece's bytes, or null if it isn't stored. */
 	| { type: "read-result"; req: number; piece: number; data: ArrayBuffer | null }
 	| { type: "released"; req: number }
-	/** Recovery `id` couldn't store a piece: "quota", "unavailable", "busy" or "io". */
 	| { type: "store-error"; id: number; code: StoreErrorCode }
-	/** Every piece of recovery `id` is verified. */
 	| { type: "recovered"; id: number }
-	/**
-	 * Recovery `id` so far: pieces being assembled as flat
-	 * [piece, blocks received, blocks] triples, session bytes received,
-	 * peers connected, pieces that failed verification, duplicate requests
-	 * and cancels sent, the picker's playback window in bytes and the rate
-	 * under which another socket opens (0: none).
-	 */
 	| {
 			type: "progress";
 			id: number;
@@ -339,17 +227,8 @@ export type WorkerMessage =
 			windowBytes: number;
 			rateThreshold: number;
 	  }
-	/**
-	 * The tunnel so far: upgrades attempted and WebSocket messages sent
-	 * (billing), peers known and peers that delivered data.
-	 */
 	| { type: "stats"; upgrades: number; messages: number; known: number; delivered: number }
-	/** The session on a thin swarm: escalation, a rate under the bitrate (while recovering). */
 	| { type: "health"; health: SwarmHealth }
-	/**
-	 * WebRTC (M5-03): make RTCPeerConnection `rtc` (an offer of ours, or the
-	 * answer to a peer's `offer`), give it the peer's answer, close it.
-	 */
 	| { type: "rtc-create"; rtc: number; offer?: string }
 	| { type: "rtc-remote"; rtc: number; sdp: string }
 	| { type: "rtc-close"; rtc: number }
@@ -359,7 +238,6 @@ function record(value: unknown): Record<string, unknown> | null {
 	return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : null;
 }
 
-/** A non-negative safe integer. */
 function count(value: unknown): boolean {
 	return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= MAX_BYTE;
 }
@@ -377,7 +255,6 @@ function httpUrl(value: unknown): string | null {
 
 const rtcId = (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= MAX_RTC_ID;
 
-/** A transferred RTCDataChannel (where the type exists: an instance of it). */
 function dataChannel(value: unknown): value is RTCDataChannel {
 	const RTC = (globalThis as { RTCDataChannel?: abstract new () => unknown }).RTCDataChannel;
 	if (RTC) return value instanceof RTC;
@@ -510,7 +387,6 @@ export function parseWorkerMessage(value: unknown): WorkerMessage | null {
 	return null;
 }
 
-/** Longest escalation delay a start message may carry (1 h). */
 const MAX_ESCALATION_MS = 3_600_000;
 
 function parseEscalationStart(value: unknown): EscalationStart | null {
@@ -581,7 +457,6 @@ function parseProgress(value: unknown): LookupProgress | null {
 	return { found, tried, connected, elapsedMs, discovering: p.discovering };
 }
 
-/** Reason names: what the engine and the gateway call a failure (never an address). */
 const REASON = /^[a-z_]{1,32}$/;
 const MAX_REASONS = 16;
 
@@ -665,7 +540,6 @@ export function parseDiag(value: unknown): SessionDiag | null {
 	};
 }
 
-/** Web seed counters (M5-02): counts, and reason names (never a URL), at most 16 each. */
 export function parseWebSeeds(value: unknown): WebSeedDiag | null {
 	const w = record(value);
 	if (!w || ![w.sources, w.refused, w.connected].every(count)) return null;
@@ -675,7 +549,6 @@ export function parseWebSeeds(value: unknown): WebSeedDiag | null {
 	return { sources: w.sources as number, refused: w.refused as number, connected: w.connected as number, failures, dropped };
 }
 
-/** A web seed failure reason (`network`, `http_4xx`, …): lower-case letters, digits, `_`. */
 export const WEB_SEED_REASON = /^[a-z][a-z0-9_]{0,31}$/;
 
 function parseReasons(value: unknown): Record<string, number> | null {
@@ -685,7 +558,6 @@ function parseReasons(value: unknown): Record<string, number> | null {
 	if (entries.length > MAX_REASONS) return null;
 	const out: Record<string, number> = {};
 	for (const [k, v] of entries) {
-		// (`constructor` fits the shape, but would read as inherited when merged.)
 		if (!WEB_SEED_REASON.test(k) || k in Object.prototype || !count(v)) return null;
 		out[k] = v as number;
 	}

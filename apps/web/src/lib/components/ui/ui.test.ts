@@ -1,5 +1,3 @@
-// Render smoke tests of the UI primitives (server-side render, no DOM): each
-// one renders, with the role and state bits-ui gives it.
 import { render } from "svelte/server";
 import { describe, expect, it } from "vitest";
 import { Badge, badgeVariants } from "./badge/index.js";

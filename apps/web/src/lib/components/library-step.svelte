@@ -3,12 +3,6 @@
 </script>
 
 <script lang="ts">
-	// The Library (docs/design.md §5.2, UX-05): tabs Saved | History. The tab
-	// is the page's (`?library=`), switched through `onTab`. Saved: the videos
-	// kept in OPFS, "Complete only", "Delete all". History: the torrents looked
-	// up (history-db.ts), searched by name and info-hash, reopened (magnet
-	// re-validated), removed or cleared. Names, magnets and info-hashes are
-	// shown, never logged.
 	import { onMount, untrack } from "svelte";
 	import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
@@ -47,21 +41,14 @@
 		onBack,
 	}: {
 		tab: LibraryTab;
-		/** Another tab picked: the page updates the URL (replace) and `tab`. */
 		onTab: (tab: LibraryTab) => void;
-		/** `index` null: show the magnet's files to choose from. */
 		onOpen: (magnet: string, index: number | null, from: LibraryTab) => void;
 		onBack: () => void;
 	} = $props();
 
-	// --- Saved ---
-
 	let library: SavedLibrary | null = $state.raw(null);
-	/** The list couldn't be read (cleared when it is read again). */
 	let listError: string | null = $state(null);
-	/** The last delete failed. */
 	let savedError: string | null = $state(null);
-	/** A delete of the saved videos is running: the other delete buttons wait. */
 	let deleting = $state(false);
 	let completeOnly = $state(false);
 
@@ -69,7 +56,6 @@
 	const totalBytes = $derived(library?.files.reduce((n, f) => n + f.savedBytes, 0) ?? 0);
 	const partial = $derived(library?.files.filter((f) => !f.complete).length ?? 0);
 	const shownFiles = $derived(library ? (completeOnly ? library.files.filter((f) => f.complete) : library.files) : []);
-	/** Names of the saved files, to name the file a History entry last opened. */
 	const savedNames = $derived(new Map(library?.files.map((f) => [`${f.infoHash}:${f.index}`, baseName(f.path)]) ?? []));
 
 	async function loadSaved() {
@@ -106,35 +92,22 @@
 		return path.split("/").at(-1) ?? path;
 	}
 
-	/** "Show / Season 1": the torrent and the folders the file sits in. Empty when the torrent is the file itself. */
 	function where(f: SavedFile): string {
 		if (f.path === f.torrentName) return "";
 		const folders = f.path.split("/").slice(0, -1);
 		return [f.torrentName, ...folders].join(" / ");
 	}
 
-	/** "Show / S1 · 1.4 GB" (the size alone for a one-file torrent), "896.00 KB of 2.50 MB" while partial. */
 	function sizeText(f: SavedFile): string {
 		return f.complete ? formatBytes(f.size) : `${formatBytes(f.savedBytes)} of ${formatBytes(f.size)}`;
 	}
 
-	// --- History ---
-
-	/** Undefined: not opened yet; null: no IndexedDB. */
 	let store: HistoryStore | null | undefined = $state.raw(undefined);
-	/** Every entry (null until read). */
 	let entries: HistoryEntry[] | null = $state.raw(null);
-	/** The entries the search matches, for `matchedQuery`. */
 	let matches: HistoryEntry[] | null = $state.raw(null);
 	let matchedQuery = $state("");
 	let query = $state("");
-	/**
-	 * What went wrong last: reading or searching (`list`, cleared by the next
-	 * read or search that works), or an action (`action`: remove, clear, open;
-	 * cleared by the next action or a new search).
-	 */
 	let historyError: { text: string; from: "list" | "action" } | null = $state(null);
-	/** A remove or clear runs: the other delete buttons wait. */
 	let historyBusy = $state(false);
 	let tabsList: HTMLElement | null = $state(null);
 	let incognito = $state(false);
@@ -142,7 +115,6 @@
 	let searchSeq = 0;
 
 	const searching = $derived(query.trim() !== "");
-	// While a first search runs, the full list stays (no spinner between keystrokes).
 	const rows = $derived(searching ? (matches ?? entries) : entries);
 
 	async function loadHistory() {
@@ -158,10 +130,6 @@
 		await runSearch(query, false);
 	}
 
-	/**
-	 * Results for `q`; a later search wins over one still running. `typed`:
-	 * the user changed the query (an action error goes too).
-	 */
 	async function runSearch(q: string, typed: boolean) {
 		const seq = ++searchSeq;
 		const worked = () => {
@@ -200,7 +168,6 @@
 		await loadHistory();
 	}
 
-	/** Where focus goes when a delete took the last row (or the toolbar) away: the tab. */
 	function tabFocus(): HTMLElement | null {
 		return tabsList?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? null;
 	}
@@ -215,25 +182,21 @@
 		onOpen(target.magnet, target.file, "history");
 	}
 
-	/** "opened 2 h ago · last: ep1.mkv": the file's name when it is saved here (the history keeps only its index). */
 	function historyMeta(entry: HistoryEntry): string {
 		const parts = [`opened ${openedAgo(entry.lastOpenedAt, now)}`];
 		const last = entry.lastFile === null ? undefined : savedNames.get(`${entry.infoHash}:${entry.lastFile}`);
-		// A one-file torrent's last file is the row's own name.
 		if (last && last !== entryName(entry)) parts.push(`last: ${last}`);
 		return parts.join(" · ");
 	}
 
 	$effect(() => {
 		const q = query;
-		// Only the query is tracked (runSearch reads and writes other state).
 		untrack(() => void runSearch(q, true));
 	});
 
 	onMount(() => {
 		incognito = readPreference("incognito");
 		const stop = onPreferenceChange("incognito", (on) => (incognito = on));
-		// "opened N min ago" moves on while the page is open.
 		const clock = setInterval(() => (now = Date.now()), 30_000);
 		void loadSaved();
 		void loadHistory();

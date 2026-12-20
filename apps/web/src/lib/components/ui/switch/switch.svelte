@@ -14,7 +14,6 @@
 	} = $props();
 </script>
 
-<!-- The `::after` hit area: 54 × 44 px around the 32 × 18 track, from its padding box (docs/design.md §7). -->
 <SwitchPrimitive.Root
 	bind:ref
 	bind:checked

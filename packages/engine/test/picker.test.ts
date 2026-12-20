@@ -1,26 +1,20 @@
-// Deterministic simulations of the deadline picker: priority levels,
-// fast-peer window, hedging of late blocks, seeks, queue depth and scarce
-// pieces (docs/architecture.md §Chunk recovery › Piece picking).
-
 import { describe, expect, it } from "vitest";
 import { BLOCK_SIZE } from "../src/metainfo.ts";
 import { MAX_REQUESTS_PER_BLOCK, PickLevel, Picker, type PickedBlock, type PickerConfig, type PickerPeer } from "../src/picker.ts";
 
-const PL = 64 * 1024; // 4 blocks per piece
+const PL = 64 * 1024;
 const KiB = 1024;
 
 function geometry(pieces: number, last = PL) {
 	return { pieceCount: pieces, pieceLength: PL, totalLength: PL * (pieces - 1) + last };
 }
 
-/** 64 KiB/s of video: 1 piece per second. */
 const config: Partial<PickerConfig> = {
 	bitrate: PL,
 	windowSeconds: 2,
 	scarceAheadSeconds: 6,
 	headBytes: PL,
 	tailBytes: PL,
-	// Time depth only (the byte floor of fast peers has its own tests).
 	minQueueBytes: 0,
 };
 
@@ -28,7 +22,6 @@ function peer(id: string, opts: { rate?: number; reqq?: number; has?: (p: number
 	return { id, rate: opts.rate ?? 0, reqq: opts.reqq ?? 250, unchoked: opts.unchoked ?? true, has: opts.has ?? (() => true) };
 }
 
-/** Deliver a block: verify the piece when complete. */
 function deliver(picker: Picker, from: string, b: { piece: number; begin: number; length: number }) {
 	const r = picker.onBlock(from, b.piece, b.begin, b.length);
 	if (r.complete) picker.markVerified(b.piece);
@@ -40,7 +33,6 @@ describe("picker priority", () => {
 		const picker = new Picker(geometry(64), config);
 		const scarce = new Set([10, 50]);
 		const a = peer("a", { rate: 1e6, reqq: 1 });
-		// b and c are connected but choked: they count for availability only.
 		const b = peer("b", { unchoked: false, has: (p) => !scarce.has(p) });
 		const c = peer("c", { unchoked: false, has: (p) => !scarce.has(p) });
 		picker.addTarget({ offset: 0, size: 64 * PL }, { position: 32 * PL });
@@ -61,13 +53,11 @@ describe("picker priority", () => {
 		expect(piecesAt(PickLevel.Index)).toEqual([0, 63]);
 		expect(piecesAt(PickLevel.Window)).toEqual([32, 33]);
 		expect(piecesAt(PickLevel.ReadAhead)).toEqual([34, 35, 36, 37]);
-		// Rarest first, then from the horizon on: 50 before 10.
 		expect(piecesAt(PickLevel.Scarce)).toEqual([50, 10]);
 		const back = piecesAt(PickLevel.BackFill);
 		expect(back[0]).toBe(38);
 		expect(back.at(-1)).toBe(31);
 		expect(back.includes(10) || back.includes(50)).toBe(false);
-		// Within a piece, blocks go in order.
 		expect(order.slice(0, 4).map((o) => o.begin)).toEqual([0, 16 * KiB, 32 * KiB, 48 * KiB]);
 	});
 
@@ -86,9 +76,7 @@ describe("picker priority", () => {
 			const first = picker.plan(peers, 1).get("a")![0];
 			return first;
 		};
-		// Not ahead: read-ahead first (24), and piece 5 waits for back-fill.
 		expect(run(false)).toMatchObject({ piece: 24, level: PickLevel.ReadAhead });
-		// 6 s (6 pieces) verified past the position: the scarce piece comes before 26… (back-fill).
 		expect(run(true)).toMatchObject({ piece: 5, level: PickLevel.Scarce });
 	});
 
@@ -103,9 +91,7 @@ describe("picker priority", () => {
 		const levels = (id: string) => new Set((plan.get(id) ?? []).map((b) => b.level));
 		expect([...levels("slow")]).toEqual([PickLevel.ReadAhead]);
 		const window = [...(plan.get("fast") ?? []), ...(plan.get("quick") ?? [])].filter((b) => b.level === PickLevel.Window);
-		// Window pieces 0..1 (position 0, 2 pieces; piece 0 is index, verified): piece 1's blocks.
 		expect(window.map((b) => `${b.piece}:${b.begin}`).sort()).toEqual(["1:0", "1:16384", "1:32768", "1:49152"]);
-		// The fastest asks first and in order.
 		expect(plan.get("fast")![0]).toMatchObject({ piece: 1, begin: 0, level: PickLevel.Window });
 	});
 
@@ -126,18 +112,15 @@ describe("picker hedging", () => {
 		const picker = new Picker(geometry(16), { ...config, hedgeGraceMs: 1000 });
 		picker.addTarget({ offset: 0, size: 16 * PL });
 		for (const p of [0, 15]) picker.markVerified(p);
-		// One block each: a holds 1:0, b is busy with 1:16384.
 		const a = peer("a", { rate: 1_000_000, reqq: 1 });
 		const b = peer("b", { rate: 900_000, reqq: 1 });
 		const c = peer("c", { rate: 950_000, reqq: 4 });
 		const first = picker.plan([a, b], 0);
 		expect(first.get("a")).toEqual([{ piece: 1, begin: 0, length: BLOCK_SIZE, level: PickLevel.Window, hedge: false }]);
 		expect(first.get("b")![0]).toMatchObject({ piece: 1, begin: 16384 });
-		// Soon after: nothing is late, c gets the rest of the window, no duplicates.
 		const early = picker.plan([a, b, c], 100).get("c")!;
 		expect(early.every((x) => !x.hedge)).toBe(true);
 		expect(picker.hedgedBlocks).toBe(0);
-		// Much later (a and b silent): c, now drained, duplicates the late window blocks, earliest first.
 		for (const x of early) deliver(picker, "c", x);
 		const late = picker.plan([a, b, c], 5_000).get("c")!;
 		expect(late.slice(0, 2)).toEqual([
@@ -145,11 +128,9 @@ describe("picker hedging", () => {
 			{ piece: 1, begin: 16384, length: BLOCK_SIZE, level: PickLevel.Window, hedge: true },
 		]);
 		expect(picker.hedgedBlocks).toBe(2);
-		// A third peer cannot add a third request for the same block.
 		const d = peer("d", { rate: 990_000 });
 		const more = picker.plan([a, b, c, d], 6_000).get("d") ?? [];
 		expect(more.some((x) => x.piece === 1 && (x.begin === 0 || x.begin === 16384))).toBe(false);
-		// c's copy arrives first: a's request is cancelled; a's late copy is discarded.
 		const won = picker.onBlock("c", 1, 0, BLOCK_SIZE);
 		expect(won.fresh).toBe(true);
 		expect(won.cancels).toEqual([{ peer: "a", piece: 1, begin: 0, length: BLOCK_SIZE }]);
@@ -205,18 +186,15 @@ describe("picker seeks", () => {
 		picker.plan([a, b], 0);
 		const before = picker.outstanding("a") + picker.outstanding("b");
 		expect(before).toBeGreaterThan(8);
-		// Half a piece arrived of piece 4 (read-ahead): it is dropped with the seek.
 		const partial = [16 * KiB, 0].map((begin) => ({ piece: 4, begin, length: BLOCK_SIZE }));
 		for (const blk of partial) deliver(picker, picker.isRequested("a", 4, blk.begin) ? "a" : "b", blk);
 		const { cancels, dropped } = picker.seek(id, 40 * PL);
 		expect(cancels.length).toBeGreaterThan(0);
-		// Kept: index (0, 63) and the new window (40, 41).
 		for (const c of cancels) expect([0, 63, 40, 41]).not.toContain(c.piece);
 		expect(dropped).toContain(4);
 		expect(picker.receivedBlocks(4)).toBe(0);
 		const kept = ["a", "b"].flatMap((p) => [0, 63].filter((piece) => picker.isRequested(p, piece, 0)));
 		expect(kept.length).toBeGreaterThan(0);
-		// The next round covers the new window first.
 		const next = picker.plan([a, b], 10);
 		expect(next.get("a")![0].level).toBeLessThanOrEqual(PickLevel.Window);
 		for (const piece of [40, 41]) {
@@ -243,7 +221,7 @@ describe("picker queue depth", () => {
 		picker.addTarget({ offset: 0, size: 256 * PL });
 		const peers = [
 			peer("reqq-bound", { rate: 10_000_000, reqq: 5 }),
-			peer("time-bound", { rate: 64 * KiB, reqq: 500 }), // 4 s = 16 blocks
+			peer("time-bound", { rate: 64 * KiB, reqq: 500 }),
 			peer("unknown", { rate: 0, reqq: 500 }),
 			peer("partial", { rate: 200 * KiB, reqq: 500, has: (p) => p % 3 === 0 }),
 		];
@@ -266,15 +244,12 @@ describe("picker queue depth", () => {
 	it("refills a queue only once half has drained, unless a window block is late", () => {
 		const picker = new Picker(geometry(256), config);
 		picker.addTarget({ offset: 0, size: 256 * PL });
-		const a = peer("a", { rate: 64 * KiB, reqq: 500 }); // depth 16
+		const a = peer("a", { rate: 64 * KiB, reqq: 500 });
 		const first = picker.plan([a], 0).get("a")!;
 		expect(first).toHaveLength(16);
-		// 3 delivered (13 left > 8): no refill.
 		for (const blk of first.slice(0, 3)) deliver(picker, "a", blk);
 		expect(picker.plan([a], 1).get("a")).toBeUndefined();
-		// ...unless its socket sends a message anyway (eager).
 		expect(picker.plan([a], 2, { eager: () => true }).get("a")).toHaveLength(3);
-		// b, full too, duplicates a's window blocks once they are late.
 		const b = peer("b", { rate: 64 * KiB, reqq: 500 });
 		const bFirst = picker.plan([a, b], 3).get("b")!;
 		for (const blk of bFirst.slice(0, 3)) deliver(picker, "b", blk);
@@ -301,22 +276,18 @@ describe("picker queue floor of the fast peers (billed messages on slow swarms)"
 
 	it("keeps a fast peer at least minQueueBytes deep, within reqq and maxQueueSeconds of its rate", () => {
 		const picker = new Picker(geometry(4), floored);
-		const floor = (4 * 1024 * KiB) / BLOCK_SIZE; // 256 blocks
+		const floor = (4 * 1024 * KiB) / BLOCK_SIZE;
 		expect(picker.depth({ rate: 70_000, reqq: 500 }, true)).toBe(floor);
 		expect(picker.depth({ rate: 70_000, reqq: 250 }, true)).toBe(250);
-		// 2 KB/s: 60 s of it is 7 blocks.
 		expect(picker.depth({ rate: 2_000, reqq: 500 }, true)).toBe(7);
-		// Not among the fast peers: the time depth (4 s).
 		expect(picker.depth({ rate: 70_000, reqq: 500 }, false)).toBe(17);
-		// Fast peers already deeper than the floor keep their time depth.
 		expect(picker.depth({ rate: 2_000_000, reqq: 1000 }, true)).toBe(488);
-		// Off.
 		expect(new Picker(geometry(4), { ...floored, minQueueBytes: 0 }).depth({ rate: 70_000, reqq: 500 }, true)).toBe(17);
 	});
 
 	it("asks a lone 70 KB/s peer for 64 MiB in a few dozen messages, not one every 2 s", () => {
 		const count = (cfg: Partial<PickerConfig>) => {
-			const pieces = 1024; // 64 MiB
+			const pieces = 1024;
 			const picker = new Picker(geometry(pieces), cfg);
 			picker.addTarget({ offset: 0, size: pieces * PL });
 			const a = peer("a", { rate: 70_000, reqq: 500 });
@@ -341,8 +312,6 @@ describe("picker queue floor of the fast peers (billed messages on slow swarms)"
 		};
 		const timeOnly = count({ ...floored, minQueueBytes: 0 });
 		const withFloor = count(floored);
-		// 64 MiB in 2 MiB refills: ~32 messages (~25 billed requests per GB with
-		// the 20-messages rule); the time depth alone sends one every ~2 s.
 		expect(withFloor).toBeLessThanOrEqual(40);
 		expect(timeOnly).toBeGreaterThan(300);
 	});
@@ -352,10 +321,8 @@ describe("picker queue floor of the fast peers (billed messages on slow swarms)"
 		picker.addTarget({ offset: 0, size: 64 * PL });
 		const slow = peer("slow", { rate: 20_000, reqq: 500 });
 		const first = picker.plan([slow], 0).get("slow")!;
-		// Alone, it is the fastest: 60 s of 20 KB/s.
 		expect(first.length).toBe(Math.floor((20_000 * 60) / BLOCK_SIZE));
 		const fast = peer("fast", { rate: 2_000_000, reqq: 500 });
-		// Long before the slow peer's requests are due.
 		const plan = picker.plan([slow, fast], 1_000).get("fast") ?? [];
 		const hedges = plan.filter((b) => b.hedge && b.level <= PickLevel.Window);
 		expect(hedges.length).toBeGreaterThan(0);
@@ -401,7 +368,6 @@ describe("picker state", () => {
 		const a = peer("a", { rate: 1e6, reqq: 500 });
 		const plan = picker.plan([a], 0).get("a")!;
 		expect(plan.some((b) => b.piece >= 24)).toBe(true);
-		// Index of both targets first.
 		expect(plan.slice(0, 8).map((b) => b.piece)).toEqual([0, 0, 0, 0, 23, 23, 23, 23]);
 		const { cancels } = picker.removeTarget(subs);
 		expect(cancels.length).toBeGreaterThan(0);

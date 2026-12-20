@@ -1,13 +1,3 @@
-// Hermetic end-to-end test of the M1 slice: a fake peer on loopback, the
-// gateway under `wrangler dev` (ALLOW_PRIVATE_PEERS=1, local only) and the
-// engine downloading a whole torrent through the tunnel, every piece
-// verified by SHA-1.
-//
-//   npm run e2e                     (from the repo root: this, then the gateway suites)
-//   E2E_SIZE=64MiB npm run e2e -w tools/e2e
-//   E2E_GATEWAY_URL=http://127.0.0.1:8787 npm run e2e -w tools/e2e   (a running wrangler dev with ALLOW_PRIVATE_PEERS=1)
-//   E2E_GATEWAY=vps npm run e2e -w tools/e2e   (through the VPS gateway, services/seeders, instead of wrangler dev)
-
 import { randomBytes } from "node:crypto";
 import { PeerConnection, TunnelClient, downloadAll, geometryOf, parseInfoDict } from "@magnet-stream/engine";
 import { makeTorrent, parseSize, startFakePeer } from "@magnet-stream/fake-peer";
@@ -33,7 +23,6 @@ async function main(): Promise<void> {
 		let delivered = 0;
 		const result = await downloadAll(conn, meta, {
 			onPiece: (piece, data) => {
-				// Belt and braces: the engine already checked the SHA-1.
 				const expected = torrent.data.subarray(piece * meta.pieceLength, piece * meta.pieceLength + data.length);
 				if (!Buffer.from(data).equals(Buffer.from(expected))) throw new Error(`piece ${piece} differs from the source`);
 				delivered++;
@@ -52,11 +41,9 @@ async function main(): Promise<void> {
 		);
 		check(result.verified.length === n && delivered === n, `expected ${n} verified pieces`);
 		check(result.corrupt.length === 0 && result.missing.length === 0, "no corrupt or missing pieces");
-		// Requests go out in batches: far fewer upstream messages than blocks.
 		check(client.stats.messagesSent <= Math.ceil(blocks / 16) + 8, `upstream messages ${client.stats.messagesSent} not batched`);
 		check(peer.stats.unexpected.length === 0, "without a piece source the engine uploads nothing (no unchoke/piece sent to the peer)");
 		if (dev) {
-			// Log hygiene: neither the info-hash nor the peer's address appear in the gateway's logs.
 			const logs = dev.output();
 			check(!logs.toLowerCase().includes(torrent.infoHashHex), `info-hash absent from ${gatewayKind()} gateway logs`);
 			check(!logs.includes(peer.addr), `peer address absent from ${gatewayKind()} gateway logs`);

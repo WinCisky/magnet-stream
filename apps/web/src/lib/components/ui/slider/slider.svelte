@@ -11,14 +11,6 @@
 	}: WithoutChildrenOrChild<SliderPrimitive.RootProps> = $props();
 </script>
 
-<!--
-On touch a horizontal slider's root is 44 px tall (`min-h-11`, the track
-centred in it; docs/design.md §7): a press anywhere in it moves the thumb. The
-track and the 16 px thumb keep their size.
-
-Discriminated Unions + Destructing (required for bindable) do not
-get along, so we shut typescript up by casting `value` to `never`.
--->
 <SliderPrimitive.Root
 	bind:ref
 	bind:value={value as never}

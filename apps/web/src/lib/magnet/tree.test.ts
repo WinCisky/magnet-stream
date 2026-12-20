@@ -61,7 +61,6 @@ describe("visibleRows", () => {
 			"5.mkv",
 		]);
 		const byName = new Map(rows.map((r) => [r.node.name, r]));
-		// Top-level rows have no connector; B isn't A's last child, so its guide runs past 2 and 3.
 		expect(byName.get("A")).toMatchObject({ depth: 0, guides: [], last: false });
 		expect(byName.get("B")).toMatchObject({ depth: 1, guides: [], last: false });
 		expect(byName.get("3.mkv")).toMatchObject({ depth: 2, guides: [true], last: true });
@@ -104,7 +103,6 @@ describe("defaultOpenFolders", () => {
 		for (let s = 1; s <= 10; s++) for (let e = 1; e <= 22; e++) paths.push(`Show/Season ${s}/E${e}.mkv`);
 		const root = buildFileTree(listing(paths));
 		const open = defaultOpenFolders(root);
-		// The lone top folder opens (10 seasons visible); 22 episodes still fit once.
 		expect(open.has("dir:Show")).toBe(true);
 		expect(open.has("dir:Show/Season 1")).toBe(true);
 		expect(open.has("dir:Show/Season 2")).toBe(false);

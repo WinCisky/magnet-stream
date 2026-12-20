@@ -24,7 +24,6 @@ describe("cantPlayReason", () => {
 			"No audio or video in this file",
 			"DEMUXER_ERROR_COULD_NOT_OPEN: FFmpegDemuxer: open context failed",
 			"parse ac3 header failed",
-			// Strong damage words win over the decoder or codec that reported them.
 			"decoder: invalid data",
 			"video codec: corrupt frame",
 			"malformed sample in the audio decoder",

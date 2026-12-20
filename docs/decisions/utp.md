@@ -1,7 +1,7 @@
 # Decision record: uTP transport for the VPS gateway (M4-03)
 
 Status: **accepted** (approved 2026-11-22) · task M4-03 · R1 shown in M4-04f (§ Interoperability)
-(`implementation-plan.json`, plan 1.5), rule OQ-10. M4-04 is split into
+(plan 1.5), rule OQ-10. M4-04 is split into
 M4-04a…M4-04f as proposed below.
 
 **Outcome: own implementation.** No candidate library meets every

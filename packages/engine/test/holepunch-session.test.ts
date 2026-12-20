@@ -1,9 +1,3 @@
-// Hole punching in a session (M4-05): through a (fake) VPS gateway that
-// announces, an inbound relay that names a peer behind NAT in ut_pex gets
-// a rendezvous for it; its `connect` turns into a uTP `open` and the result
-// is a peer like any other. An error, a silent relay or an unsolicited
-// `connect` marks or ignores, and the session goes on.
-
 import { describe, expect, it } from "vitest";
 import { AnnounceStatus, CloseReason, FailReason, SUBPROTOCOL, Transport, decodeMessage, encodeFrames, parseAddress, type Frame } from "@magnet-stream/tunnel-protocol";
 import { makeTorrent } from "@magnet-stream/fake-peer";
@@ -58,7 +52,6 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const extended = (id: number, payload: Uint8Array) => encodeMessage(MSG.EXTENDED, Uint8Array.of(id, ...payload));
 
-/** ut_pex `added` with flags. */
 function pex(keys: string[], flags: number): Uint8Array {
 	const added: number[] = [];
 	for (const k of keys) {
@@ -68,7 +61,6 @@ function pex(keys: string[], flags: number): Uint8Array {
 	return encode({ added: Uint8Array.from(added), "added.f": Uint8Array.from(keys.map(() => flags)) });
 }
 
-/** Peer-wire messages the engine sent on `conn` (length prefix stripped). */
 function messages(ws: FakeWebSocket, conn: number): Uint8Array[] {
 	const parts = ws.sent.filter((f) => f.type === "data" && f.conn === conn).map((f) => (f as { payload: Uint8Array }).payload);
 	const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -86,7 +78,6 @@ function messages(ws: FakeWebSocket, conn: number): Uint8Array[] {
 	return out;
 }
 
-/** The ut_holepunch messages the engine sent to the relay. */
 function holepunches(ws: FakeWebSocket, conn: number): HolepunchMessage[] {
 	return messages(ws, conn)
 		.filter((m) => m[0] === MSG.EXTENDED && m[1] === RELAY_HP)
@@ -101,11 +92,6 @@ async function until(cond: () => boolean, ms = 2_000): Promise<void> {
 	}
 }
 
-/**
- * A session on a VPS gateway that announces, with the metadata and a
- * recovery running, and the TCP dial to the target already failed.
- * `relay`: an inbound peer supporting ut_holepunch that named the target.
- */
 async function session(options: { withdraw?: boolean; relayInbound?: boolean; answerTimeoutMs?: number } = {}) {
 	const torrent = makeTorrent({ seed: 55, size: 512 * 1024, pieceLength: 256 * 1024 });
 	const meta = await parseInfoDict(torrent.info, torrent.infoHashHex);
@@ -138,7 +124,6 @@ async function session(options: { withdraw?: boolean; relayInbound?: boolean; an
 	await until(() => ws.sent.some((f) => f.type === "announce"));
 	ws.deliver({ type: "announced", conn: 0, infoHash, status: AnnounceStatus.ACTIVE });
 	expect(await status).toBe(AnnounceStatus.ACTIVE);
-	// The relay: inbound (it reached the announced port) or dialled over TCP.
 	const relayConn = options.relayInbound === false ? 1 : 0x8000;
 	const handshake = extended(0, encode({ m: { ut_holepunch: RELAY_HP, ut_pex: RELAY_PEX } }));
 	const haveNone = encodeMessage(MSG.HAVE_NONE);
@@ -153,9 +138,7 @@ async function session(options: { withdraw?: boolean; relayInbound?: boolean; an
 		await until(() => ws.sent.some((f) => f.type === "open" && f.conn === 1));
 		ws.deliver({ type: "opened", conn: 1, reserved, peerId: new Uint8Array(20).fill(7) }, { type: "data", conn: 1, payload: Uint8Array.of(...haveNone, ...handshake, ...named) });
 	}
-	// No longer announcing: the gateway would refuse a uTP open (accepted peers stay).
 	if (options.withdraw) mgr.withdraw();
-	// The target was dialled over TCP at once: it is behind NAT, the dial fails.
 	await until(() => ws.sent.some((f) => f.type === "open" && formatOpen(f) === TARGET && f.transport === undefined));
 	const tcp = ws.sent.find((f) => f.type === "open" && formatOpen(f) === TARGET)!;
 	ws.deliver({ type: "failed", conn: tcp.conn, reason: FailReason.REFUSED });
@@ -185,7 +168,6 @@ describe("hole punching in a session", () => {
 		await until(() => mgr.liveCount === 2);
 		expect(mgr.book.get(TARGET)?.state).toBe("connected");
 		expect(mgr.diagnostics().holepunch).toMatchObject({ attempted: 1, connected: 1, failed: {} });
-		// We are interested in what it has, and ask it for blocks like any peer.
 		ws.deliver({ type: "data", conn: open.conn, payload: encodeMessage(MSG.UNCHOKE) });
 		await until(() => messages(ws, open.conn).some((m) => m[0] === MSG.REQUEST));
 		mgr.stop();
@@ -202,7 +184,6 @@ describe("hole punching in a session", () => {
 		await until(() => mgr.diagnostics().holepunch.failed.no_such_peer === 1);
 		expect(mgr.book.get(TARGET)).toMatchObject({ state: "failed", lastFailure: "hp_no_such_peer" });
 		expect(utpOpen(ws)).toBeUndefined();
-		// The relay is still a peer, and the session still works: another target is punched.
 		expect(mgr.liveCount).toBe(1);
 		const other = "93.184.216.21:51413";
 		ws.deliver({ type: "data", conn: relayConn, payload: extended(LOCAL_EXTENSIONS.ut_pex, pex([other], PEX_HOLEPUNCH)) });
@@ -253,11 +234,8 @@ describe("hole punching in a session", () => {
 	it("ignores a connect it did not ask for, and relays nobody", async () => {
 		const { mgr, ws, relayConn } = await session({ withdraw: true });
 		await sleep(80);
-		// Not announcing on the VPS: no punch at all.
 		expect(holepunches(ws, relayConn)).toEqual([]);
-		// A connect out of the blue does not make the gateway dial.
 		ws.deliver({ type: "data", conn: relayConn, payload: extended(LOCAL_EXTENSIONS.ut_holepunch, encodeHolepunch({ type: "connect", address: target })) });
-		// A rendezvous asks us to relay: refused.
 		ws.deliver({ type: "data", conn: relayConn, payload: extended(LOCAL_EXTENSIONS.ut_holepunch, encodeHolepunch({ type: "rendezvous", address: target })) });
 		await until(() => holepunches(ws, relayConn).length > 0);
 		expect(holepunches(ws, relayConn)).toEqual([{ type: "error", address: target, error: HolepunchError.NOT_CONNECTED }]);

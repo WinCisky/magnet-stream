@@ -1,14 +1,7 @@
-//! Probing a peer: connect, handshake, say we're interested, and watch the
-//! first few messages. That tells us whether it is reachable over TCP, which
-//! pieces it has, whether it unchokes a fresh downloader, and how many
-//! requests it queues. The scout scores peers from it (`scout.rs`).
-
 use crate::peerwire::{self, elapsed_ms, ExtensionHandshake, Message, PeerConn, WireError};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-/// Upper bound on buffered `have` messages (a peer can't make us grow
-/// memory without bound within the probe window).
 const MAX_HAVES: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,16 +14,12 @@ pub enum Availability {
 
 #[derive(Debug, Clone)]
 pub struct PeerProbe {
-    /// Why the peer is unusable; `None` if it handshook and told us
-    /// something.
     pub error: Option<WireError>,
     pub connect_ms: Option<u32>,
-    /// Whether the peer supports the Fast extension (tests).
     #[cfg(test)]
     pub fast: bool,
     pub extensions: ExtensionHandshake,
     pub availability: Availability,
-    /// Time from our `interested` to the peer's unchoke, if it came in time.
     pub unchoke_ms: Option<u32>,
 }
 
@@ -138,8 +127,6 @@ pub async fn probe(addr: SocketAddr, info_hash: [u8; 20], timeouts: ProbeTimeout
     }
 }
 
-/// Fold `have` messages into the bitfield. Peers may send a partial ("lazy")
-/// bitfield and complete it with haves, or send only haves.
 fn merge_haves(availability: Availability, haves: &[u32]) -> Availability {
     if haves.is_empty() {
         return availability;
@@ -152,8 +139,6 @@ fn merge_haves(availability: Availability, haves: &[u32]) -> Availability {
     for &index in haves {
         let byte = (index / 8) as usize;
         if byte >= bits.len() {
-            // A real bitfield already has the torrent's length, so a have
-            // past it is bogus; without one, grow (within reason).
             if sized || byte >= peerwire::MAX_MESSAGE_LEN {
                 continue;
             }
@@ -164,9 +149,6 @@ fn merge_haves(availability: Availability, haves: &[u32]) -> Availability {
     Availability::Bitfield(bits)
 }
 
-/// Whether a bitfield covers every piece. Without the piece count, a peer
-/// counts as a seed when every byte is full except a last byte of leading
-/// ones (the spare bits of the final byte must be zero).
 pub fn is_complete(bits: &[u8], num_pieces: Option<u32>) -> bool {
     match num_pieces {
         Some(0) => true,

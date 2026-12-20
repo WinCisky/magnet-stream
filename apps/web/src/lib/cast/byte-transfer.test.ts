@@ -1,8 +1,3 @@
-// Range serving end to end, without a browser: the site's streaming
-// service worker logic (stream/serve.ts, as the receiver's worker runs it)
-// → the receiver's byte client → a fake data channel → the sender's byte
-// server → the page's ByteSource.
-
 import { describe, expect, it } from "vitest";
 import type { ByteSource } from "../player/source";
 import { serveStream, type FileLink } from "../stream/serve";
@@ -14,7 +9,6 @@ import { channelPair, memorySource, testBytes, type FakeChannel } from "./test-f
 const TOKEN = "ab".repeat(20);
 const URL_PATH = `/stream/${TOKEN}/1`;
 
-/** The sender and the receiver over one fake channel; `link()` is what the worker gets from the page (bridge.ts). */
 function rig(bytes: Uint8Array, source: ByteSource = memorySource(bytes), options: { rate?: number; loadId?: number } = {}) {
 	const [senderCh, receiverCh] = channelPair();
 	if (options.rate) senderCh.rate = options.rate;
@@ -43,7 +37,6 @@ function rig(bytes: Uint8Array, source: ByteSource = memorySource(bytes), option
 		const frame = parseFrame(e.data);
 		if (frame) client.onFrame(frame.r, frame.payload);
 	});
-	/** A FileLink as stream/bridge.ts + sw.ts make it: reads into a buffer, aborted on close. */
 	const link = (): FileLink & { closed: boolean } => {
 		const controller = new AbortController();
 		const l = {
@@ -69,7 +62,6 @@ function rig(bytes: Uint8Array, source: ByteSource = memorySource(bytes), option
 
 const body = async (res: Response) => new Uint8Array(await res.arrayBuffer());
 
-/** A source whose reads at or past `from` wait until `release()` (a piece not downloaded yet). */
 function gatedSource(bytes: Uint8Array, from: number) {
 	const inner = memorySource(bytes);
 	let open: () => void = () => {};
@@ -106,7 +98,6 @@ describe("range serving over the data channel", () => {
 		expect(res.headers.get("Accept-Ranges")).toBe("bytes");
 		expect(res.headers.get("Cache-Control")).toBe("no-store");
 		expect(await body(res)).toEqual(FILE);
-		// Aligned segments, each asked once.
 		const offsets = r.reads().map((m) => m.offset);
 		expect(offsets.every((o) => o % SEGMENT === 0)).toBe(true);
 		expect(new Set(offsets).size).toBe(offsets.length);
@@ -137,7 +128,6 @@ describe("range serving over the data channel", () => {
 		expect(res.status).toBe(206);
 		expect(res.headers.get("Content-Range")).toBe(`bytes ${FILE.length - 70_000}-${FILE.length - 1}/${FILE.length}`);
 		expect(await body(res)).toEqual(FILE.slice(FILE.length - 70_000));
-		// The last (short) segment is asked with its exact length.
 		const last = r.reads().find((m) => m.offset === 3 * SEGMENT);
 		expect(last?.length).toBe(12_345);
 	});
@@ -193,7 +183,6 @@ describe("range serving over the data channel", () => {
 		expect(cancels.length).toBeGreaterThan(0);
 		expect(gated.state.aborted).toBeGreaterThan(0);
 		expect(r.client.inFlight).toBe(0);
-		// Released later: nothing more goes on the wire for the cancelled reads.
 		gated.release();
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(r.client.inFlight).toBe(0);
@@ -228,14 +217,12 @@ describe("flow control and bounds", () => {
 		expect(got).toBe(file.length);
 		expect(r.senderCh.maxBuffered).toBeLessThanOrEqual(HIGH_WATER + MAX_FRAME_PAYLOAD + 4 + 1024);
 		expect(r.senderCh.maxBuffered).toBeGreaterThan(HIGH_WATER / 2);
-		// One range: the segment being read plus AHEAD prefetches.
 		expect(maxInFlight).toBeLessThanOrEqual(1 + AHEAD);
 	});
 
 	it("never keeps more than MAX_SEGMENTS segments on the receiver", async () => {
 		const file = testBytes(60 * SEGMENT);
 		const r = rig(file);
-		// Scattered reads, as a seeking demuxer makes them: each one asks its segment and AHEAD more.
 		for (let i = 0; i < 60; i += 3) {
 			const into = new Uint8Array(1000);
 			await r.client.source.read(i * SEGMENT + 7, into);
@@ -266,8 +253,7 @@ describe("flow control and bounds", () => {
 	it("frames queued for a read that is cancelled are never sent", async () => {
 		const file = testBytes(4 * MAX_READ);
 		const [senderCh] = channelPair();
-		senderCh.held = true; // nothing drains: the channel fills to HIGH_WATER, then frames queue in the server
-		// Frames as the server hands them to the channel, by read id.
+		senderCh.held = true;
 		const handed = new Map<number, number>();
 		const send = senderCh.send.bind(senderCh);
 		senderCh.send = (data: string | ArrayBufferView) => {
@@ -288,7 +274,6 @@ describe("flow control and bounds", () => {
 		server.handle({ t: "cancel", r: 2 });
 		senderCh.release();
 		await new Promise((resolve) => setTimeout(resolve, 100));
-		// Read 1 went out whole; read 2's queued frame was dropped, nothing more of it followed.
 		expect(handed.get(1)).toBe(MAX_READ / MAX_FRAME_PAYLOAD);
 		expect(handed.get(2) ?? 0).toBe(atCancel);
 		server.close();
@@ -361,11 +346,10 @@ describe("flow control and bounds", () => {
 		server.handle({ t: "read", id: 5, r: 2, offset: 1000, length: 10 });
 		for (let i = 0; i < MAX_READS; i++) server.handle({ t: "read", id: 5, r: 100 + i, offset: 0, length: 10 });
 		server.handle({ t: "read", id: 5, r: 999, offset: 0, length: 10 });
-		server.handle({ t: "read", id: 5, r: 100, offset: 0, length: 10 }); // duplicate id
+		server.handle({ t: "read", id: 5, r: 100, offset: 0, length: 10 });
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		const fails = replies.filter((m) => (m as { t: string }).t === "fail").map((m) => (m as { r: number }).r);
 		expect(fails).toEqual([1, 2, 999, 100]);
-		// A new load stops the old one's reads (their source reads are aborted).
 		server.serve(6, gated.source, file.length);
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(gated.state.aborted).toBe(MAX_READS);
@@ -378,12 +362,10 @@ describe("flow control and bounds", () => {
 		const client = createByteClient(1, 3 * SEGMENT, (m) => sent.push(m as never), () => ++id);
 		const into = new Uint8Array(10);
 		const readOf = (offset: number) => sent.find((m) => m.t === "read" && m.offset === offset)!.r!;
-		// A reply of another length.
 		const wrongLength = client.source.read(0, into);
 		expect(client.onReply(readOf(0), SEGMENT - 1)).toBe(true);
 		await expect(wrongLength).rejects.toThrow("bad reply");
 		expect(sent).toContainEqual({ t: "cancel", r: readOf(0) });
-		// More bytes than the reply announced: the guard, not a RangeError.
 		const overflow = client.source.read(SEGMENT, into);
 		const r = readOf(SEGMENT);
 		client.onReply(r, SEGMENT);
@@ -391,12 +373,10 @@ describe("flow control and bounds", () => {
 		expect(client.onFrame(r, new Uint8Array(20))).toBe(true);
 		await expect(overflow).rejects.toThrow("bad frame");
 		expect(sent).toContainEqual({ t: "cancel", r });
-		// A frame before its reply.
 		const early = client.source.read(2 * SEGMENT, into);
 		const r2 = readOf(2 * SEGMENT);
 		client.onFrame(r2, new Uint8Array(5));
 		await expect(early).rejects.toThrow("bad frame");
-		// Frames and replies for reads never asked are not ours.
 		expect(client.onFrame(4242, new Uint8Array(5))).toBe(false);
 		expect(client.onReply(4242, 5)).toBe(false);
 		client.close();
@@ -410,7 +390,7 @@ describe("flow control and bounds", () => {
 		const into = new Uint8Array(2000);
 		const done = client.source.read(0, into);
 		const r = sent.find((m) => m.t === "read")!.r!;
-		expect(sent.find((m) => m.t === "read")).toMatchObject({ offset: 0, length: 1000 }); // truncated at the file's size
+		expect(sent.find((m) => m.t === "read")).toMatchObject({ offset: 0, length: 1000 });
 		client.onReply(r, 1000);
 		client.onFrame(r, testBytes(1000).subarray(0, 600));
 		client.onFrame(r, testBytes(1000).subarray(600));

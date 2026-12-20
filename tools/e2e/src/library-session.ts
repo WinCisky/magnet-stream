@@ -1,20 +1,3 @@
-// The Library page (U2-04, docs/design.md §5.2, UX-05): tabs Saved | History
-// on one screen, the tab in the URL (`?library=saved|history`, the old
-// `?saved` opens Saved), a tab switch replacing the URL so back/forward
-// leave and re-enter the Library.
-//
-// - History: a magnet looked up appears; the search filters by name and by
-//   info-hash, with "No match for '…'." otherwise; a row reopens the magnet
-//   at the file last opened; remove one entry, then "Clear history"; with
-//   Incognito on a new lookup adds nothing and the empty state says so.
-// - Saved ("Save partial video chunks" on): two videos recovered in full
-//   and one partial (planted in OPFS); "Complete only" hides the partial one.
-//
-//   chromium (system or CHROMIUM_PATH) + fake peers + /peers stub + wrangler dev + the site's production build
-//
-// LIBRARY_SCREENSHOTS=<dir>: also save screenshots of both tabs, with data
-// and empty, at 375×667 and 1920×1080, light and dark.
-
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -72,7 +55,6 @@ async function main(): Promise<void> {
 
 		const browser = await chromium.launch({ executablePath: chromiumPath, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
 		const page = await browser.newPage({ viewport: DEFAULT_VIEWPORT });
-		// "Save partial video chunks" on (the Preferences menu's key): the Saved tab needs videos kept.
 		await page.addInitScript(() => globalThis.localStorage.setItem("mw-save-pieces", "on"));
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
 
@@ -84,7 +66,6 @@ async function main(): Promise<void> {
 		const clipRow = page.getByRole("button", { name: /^clip\.mkv/ });
 		const search = page.getByRole("searchbox", { name: "Search the history" });
 
-		// 1. Empty: the home button "Library" (icon only on mobile) opens the Saved tab; History says it has nothing.
 		await page.getByRole("button", { name: "Library" }).waitFor({ timeout: 30_000 });
 		await shoot(page, "home");
 		await openLibrary(page);
@@ -101,7 +82,6 @@ async function main(): Promise<void> {
 		await shoot(page, "history-empty");
 		await page.getByRole("button", { name: "Back" }).click();
 
-		// 2. Two lookups: the show (two videos, ep1 picked) and the clip (one video). Both recovered and saved.
 		await paste(page, showMagnet);
 		await page.getByRole("button", { name: /ep1\.mkv/ }).first().click({ timeout: 60_000 });
 		await page.getByText("· complete", { exact: false }).waitFor({ timeout: 120_000 });
@@ -109,10 +89,8 @@ async function main(): Promise<void> {
 		await paste(page, clipMagnet);
 		await page.getByText("· complete", { exact: false }).waitFor({ timeout: 120_000 });
 		await page.getByRole("button", { name: "Home" }).click();
-		// A partial video: one piece of four.
 		await plantSaved(page, PARTIAL, { name: "partial.mkv", pieceLength: 64 * 1024, pieces: 4, have: [0] });
 
-		// 3. Saved: three videos, one partial; "Complete only" hides it.
 		await openLibrary(page);
 		const partialRow = page.getByRole("button", { name: /^partial\.mkv/ });
 		await partialRow.waitFor({ timeout: 15_000 });
@@ -126,7 +104,6 @@ async function main(): Promise<void> {
 		check(await clipRow.isVisible(), "Complete only hid a complete video");
 		await shoot(page, "saved-complete-only");
 
-		// 4. History: both lookups, most recent first; the show's last file named.
 		await tab("History").click();
 		await showRow.waitFor({ timeout: 10_000 });
 		await clipRow.waitFor({ timeout: 10_000 });
@@ -136,7 +113,6 @@ async function main(): Promise<void> {
 		check(order.length === 2 && order[0].startsWith("clip.mkv"), "History isn't most recent first");
 		await shoot(page, "history-data");
 
-		// 5. Search: by name, by info-hash, no match.
 		await search.fill("SHO");
 		await clipRow.waitFor({ state: "hidden", timeout: 5_000 });
 		check(await showRow.isVisible(), "searching the name hid its row");
@@ -149,7 +125,6 @@ async function main(): Promise<void> {
 		await search.fill("");
 		await showRow.waitFor({ timeout: 5_000 });
 
-		// 6. A row opens its magnet at the file last opened; back returns to History, forward to the video.
 		await showRow.click();
 		await waitUntil(async () => params().get("magnet") === showMagnet, 10_000, "the History row didn't open its magnet");
 		check(params().get("file") === "0", `the History row opened file ${params().get("file")}, not the last one`);
@@ -164,21 +139,16 @@ async function main(): Promise<void> {
 		await page.goBack();
 		await showRow.waitFor({ timeout: 10_000 });
 
-		// 7. Remove one entry, then clear the history (both confirmed).
-		// A double click arms the confirmation and goes no further.
 		await page.getByRole("button", { name: "Remove clip.mkv from History" }).dblclick();
 		await page.waitForTimeout(500);
 		check(await clipRow.isVisible(), "a double click removed a History entry without confirmation");
-		// Arming another confirmation disarms the first: one at a time.
 		await page.getByRole("button", { name: "Clear history" }).click();
 		check((await page.getByRole("button", { name: "Delete", exact: true }).count()) === 0, "two confirmations armed at once");
 		await page.getByRole("button", { name: "Remove clip.mkv from History" }).click();
-		// The confirm button ignores a click within 400 ms of appearing.
 		await page.waitForTimeout(500);
 		await page.getByRole("button", { name: "Delete", exact: true }).click();
 		await clipRow.waitFor({ state: "hidden", timeout: 10_000 });
 		check(await showRow.isVisible(), "removing one entry removed another");
-		// Focus moves to the next row's remove button, not to the page.
 		await waitUntil(
 			() => page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(n: string): string | null } | null } }).document.activeElement?.getAttribute("aria-label") === "Remove show from History"),
 			5_000,
@@ -189,7 +159,6 @@ async function main(): Promise<void> {
 		await page.getByRole("button", { name: "Clear history" }).click();
 		await page.getByText("Nothing here yet.").waitFor({ timeout: 10_000 });
 
-		// 8. Incognito on: a lookup adds nothing, and the empty History says why.
 		await page.evaluate(() => globalThis.localStorage.setItem("mw-incognito", "on"));
 		await page.getByRole("button", { name: "Back" }).click();
 		await paste(page, clipMagnet);
@@ -204,7 +173,6 @@ async function main(): Promise<void> {
 		await shoot(page, "history-empty-incognito");
 		await page.evaluate(() => globalThis.localStorage.removeItem("mw-incognito"));
 
-		// 9. The URL picks the tab: the old `?saved` opens Saved (and reads `?library=saved` after), `?library=history` History.
 		await page.goto(`${PAGE}?saved`, { waitUntil: "domcontentloaded" });
 		await waitUntil(async () => params().get("library") === "saved", 15_000, "?saved wasn't rewritten as ?library=saved");
 		check(await selected("Saved"), "?saved didn't open the Saved tab");
@@ -212,7 +180,6 @@ async function main(): Promise<void> {
 		await tab("History").waitFor({ timeout: 15_000 });
 		await waitUntil(() => selected("History"), 10_000, "?library=history didn't open the History tab");
 
-		// 10. Home → Library (push) → History (replace): back goes home, forward to History.
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
 		await openLibrary(page);
 		const entered = await historyLength();
@@ -241,7 +208,6 @@ async function main(): Promise<void> {
 	}
 }
 
-/** Click "Library" on home until the page (hydrated) shows the Library. */
 async function openLibrary(page: Page): Promise<void> {
 	const button = page.getByRole("button", { name: "Library" });
 	await button.waitFor({ timeout: 30_000 });
@@ -271,7 +237,6 @@ async function paste(page: Page, link: string): Promise<void> {
 	await page.locator('button[aria-label="Search"]').click();
 }
 
-/** Rows in the history database (IndexedDB), read directly. */
 function historyRows(page: Page): Promise<number> {
 	return page.evaluate(async () => {
 		type Req<T> = { result: T; onsuccess: (() => void) | null; onerror: (() => void) | null; error: unknown };
@@ -293,7 +258,6 @@ function historyRows(page: Page): Promise<number> {
 	});
 }
 
-/** With LIBRARY_SCREENSHOTS: the page at both reference viewports, light and dark. */
 async function shoot(page: Page, name: string): Promise<void> {
 	if (!SHOTS) return;
 	for (const viewport of VIEWPORTS) {

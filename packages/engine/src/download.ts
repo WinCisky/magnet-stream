@@ -1,9 +1,3 @@
-// Download every piece of a torrent from one peer, with the metadata
-// already known, verifying each piece (SHA-1, or SHA-256 merkle trees for
-// v2: the piece layers are fetched from the same peer first) before handing
-// it over. A piece that fails verification is discarded and reported, never
-// delivered (docs/architecture.md §Chunk recovery › Verification).
-
 import { HashFetcher } from "./hashes.ts";
 import { BLOCK_SIZE, geometryOf, type Metainfo } from "./metainfo.ts";
 import type { PeerConnection } from "./peer-connection.ts";
@@ -11,31 +5,20 @@ import { pieceSizeOf } from "./peer-wire.ts";
 import { V2Verifier, verifierFor, type PieceVerifier } from "./verify.ts";
 
 export interface DownloadOptions {
-	/** Block requests kept in flight (default 64); refilled in batches when half are answered. */
 	pipeline?: number;
-	/** Give up after this long without any progress (default 30 s). */
 	stallTimeoutMs?: number;
-	/** Re-request a piece that failed verification this many times (default 1). */
 	retries?: number;
-	/** Only these pieces (default: all). */
 	pieces?: readonly number[];
 	signal?: AbortSignal;
-	/** How pieces are verified (default: for the torrent's version). */
 	verifier?: PieceVerifier;
-	/** A verified piece. */
 	onPiece?(piece: number, data: Uint8Array): void;
-	/** A piece that failed SHA-1 verification (its data is dropped). */
 	onCorrupt?(piece: number): void;
 }
 
 export interface DownloadResult {
-	/** Pieces verified and delivered. */
 	verified: number[];
-	/** Pieces that kept failing verification. */
 	corrupt: number[];
-	/** Pieces the peer doesn't have (or kept rejecting). */
 	missing: number[];
-	/** Payload bytes received (including discarded ones). */
 	bytes: number;
 	ms: number;
 }
@@ -80,9 +63,7 @@ export function downloadAll(conn: PeerConnection, meta: Metainfo, opts: Download
 	};
 
 	return new Promise<DownloadResult>((resolve, reject) => {
-		/** Blocks still to request. */
 		let queue: Block[] = [];
-		/** Blocks requested and not yet answered. */
 		const inflight = new Map<string, Block>();
 		const work = new Map<number, PieceWork>();
 		const rejects = new Map<number, number>();
@@ -90,7 +71,6 @@ export function downloadAll(conn: PeerConnection, meta: Metainfo, opts: Download
 		let settled = false;
 		let planned = false;
 		let stallTimer: ReturnType<typeof setTimeout> | undefined;
-		/** The connection ended; finish once pending verifications are done. */
 		let gone: Error | undefined;
 
 		const finish = (error?: Error) => {
@@ -117,7 +97,6 @@ export function downloadAll(conn: PeerConnection, meta: Metainfo, opts: Download
 			if (complete()) finish();
 			else if (gone && verifying === 0) finish(gone);
 		};
-		// v2: the piece layers of the wanted files come first.
 		let hashes: HashFetcher | undefined;
 		if (verifier instanceof V2Verifier && verifier.missingLayers(wanted).length > 0) {
 			hashes = new HashFetcher(verifier, {
@@ -182,7 +161,6 @@ export function downloadAll(conn: PeerConnection, meta: Metainfo, opts: Download
 				if (w.attempts >= retries) {
 					result.corrupt.push(piece);
 				} else {
-					// Drop the bytes and ask again.
 					work.set(piece, { buffer: new Uint8Array(w.buffer.length), received: 0, attempts: w.attempts + 1 });
 					queue.push(...blocksOf(piece));
 					fill();
@@ -198,9 +176,6 @@ export function downloadAll(conn: PeerConnection, meta: Metainfo, opts: Download
 				fill();
 			},
 			choke: () => {
-				// Without the fast extension the peer silently dropped every
-				// request in flight: ask again after the next unchoke. (With it,
-				// a reject arrives for each.)
 				if (!conn.fast) {
 					queue = [...inflight.values(), ...queue];
 					inflight.clear();
@@ -218,15 +193,12 @@ export function downloadAll(conn: PeerConnection, meta: Metainfo, opts: Download
 				w.buffer.set(data, begin);
 				w.received += data.length;
 				if (w.received === w.buffer.length) void verify(piece, w);
-				// Refill in batches (one write, so one tunnel message, per half
-				// pipeline) rather than one request per block received.
 				if (inflight.size <= pipeline / 2) fill();
 			},
 			reject: (piece, begin, length) => {
 				if (!inflight.delete(key(piece, begin))) return;
 				const n = (rejects.get(piece) ?? 0) + 1;
 				rejects.set(piece, n);
-				// Rejected while unchoked, again and again: the peer won't serve it.
 				if (!conn.peerChoking && n > 3 * blocksOf(piece).length) {
 					giveUp(piece);
 					maybeFinish();
@@ -238,7 +210,6 @@ export function downloadAll(conn: PeerConnection, meta: Metainfo, opts: Download
 			hashes: (request, data) => void hashes?.onHashes(conn, request, data),
 			hashReject: (request) => {
 				hashes?.onReject(conn, request);
-				// The only peer won't give the layers: nothing can be verified.
 				if (hashes && hashes.pending > 0) {
 					finish(new Error("the peer refused the v2 piece layers"));
 					conn.close();

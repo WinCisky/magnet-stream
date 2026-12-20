@@ -26,7 +26,6 @@ describe("signalling messages", () => {
 		expect(parseSenderSignal(json({ t: "cand", rtc: 3, c: { candidate: "", sdpMid: null, sdpMLineIndex: null } }))).not.toBeNull();
 		expect(parseSenderSignal(json({ t: "bye" }))).toEqual({ t: "bye" });
 		expect(parseReceiverSignal(json({ t: "hello", v: 2, audioTracks: true }))).toEqual({ t: "hello", v: 2, audioTracks: true });
-		// A receiver of protocol 1 said only its version: it can't pick a track (and the version check turns it down).
 		expect(parseReceiverSignal(json({ t: "hello", v: 1 }))).toEqual({ t: "hello", v: 1, audioTracks: false });
 		expect(parseReceiverSignal(json({ t: "hello", v: 2, audioTracks: "yes" }))).toBeNull();
 		expect(parseReceiverSignal(json({ t: "hello", v: 2, audioTracks: true, x: 1 }))).toBeNull();
@@ -45,7 +44,6 @@ describe("signalling messages", () => {
 		const big = json({ t: "offer", rtc: 1, sdp: SDP + "a=x\r\n".repeat(MAX_SIGNAL_CHARS / 5) });
 		expect(big.length).toBeGreaterThan(MAX_SIGNAL_CHARS);
 		expect(parseSenderSignal(big)).toBeNull();
-		// An SDP over its own cap inside a message under the message cap.
 		expect(parseSenderSignal(json({ t: "offer", rtc: 1, sdp: SDP + "x".repeat(13_000) }))).toBeNull();
 		expect(parseSenderSignal(json({ t: "cand", rtc: 1, c: { ...CAND, candidate: "candidate:" + "1".repeat(1100) } }))).toBeNull();
 	});
@@ -208,11 +206,11 @@ describe("binary frames", () => {
 
 	it("drops anything else", () => {
 		expect(parseFrame("text")).toBeNull();
-		expect(parseFrame(new Uint8Array(10))).toBeNull(); // a view, not the ArrayBuffer the channel hands out
-		expect(parseFrame(new ArrayBuffer(4))).toBeNull(); // no payload
-		expect(parseFrame(frameFor(0, 10).buffer)).toBeNull(); // read id 0
-		expect(parseFrame(new ArrayBuffer(4 + MAX_FRAME_PAYLOAD + 1))).toBeNull(); // too big
-		expect(parseFrame(frameFor(1, MAX_FRAME_PAYLOAD + 1).buffer)).toBeNull(); // one byte over the cap
+		expect(parseFrame(new Uint8Array(10))).toBeNull();
+		expect(parseFrame(new ArrayBuffer(4))).toBeNull();
+		expect(parseFrame(frameFor(0, 10).buffer)).toBeNull();
+		expect(parseFrame(new ArrayBuffer(4 + MAX_FRAME_PAYLOAD + 1))).toBeNull();
+		expect(parseFrame(frameFor(1, MAX_FRAME_PAYLOAD + 1).buffer)).toBeNull();
 		expect(parseFrame(frameFor(1, MAX_FRAME_PAYLOAD).buffer)).not.toBeNull();
 	});
 });

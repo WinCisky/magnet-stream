@@ -1,7 +1,3 @@
-// WebSocket tracker messages (M5-03): announce with offers, answers,
-// strict parsing of what a tracker sends, SDP checks, which trackers may be
-// contacted, and a failing tracker dropped after back-off.
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	MAX_SDP,
@@ -206,7 +202,6 @@ describe("which WebSocket trackers are contacted", () => {
 			"wss://localhost../",
 		];
 		for (const url of local) expect(webSocketTrackers([url]), url).toEqual([]);
-		// Public names and addresses still pass, under the same filter as web seeds.
 		expect(webSocketTrackers(["wss://tracker.openwebtorrent.example/", "wss://8.8.8.8/", "wss://[2001:4860:4860::8888]/", "wss://lan.example.org/"])).toEqual([
 			"wss://tracker.openwebtorrent.example/",
 			"wss://8.8.8.8/",
@@ -232,7 +227,6 @@ describe("which WebSocket trackers are contacted", () => {
 	});
 });
 
-/** A WebSocket double: the test opens, answers and closes it. */
 class FakeSocket implements TextSocketLike {
 	readyState = 0;
 	sent: string[] = [];
@@ -278,7 +272,6 @@ describe("one tracker's life", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(sockets[0].sent).toHaveLength(1);
 		expect(JSON.parse(sockets[0].sent[0])).toMatchObject({ event: "started", numwant: 1 });
-		// A 5 s interval is raised to the 60 s floor; the counts include us.
 		sockets[0].emit("message", JSON.stringify({ action: "announce", info_hash: bin(IH), interval: 5, complete: 1, incomplete: 1 }));
 		expect(tracker.pending).toBe(false);
 		expect(tracker.others).toBe(1);
@@ -300,7 +293,6 @@ describe("one tracker's life", () => {
 	it("sends the session's real counters with `stopped` (IMP-05)", async () => {
 		const sockets: FakeSocket[] = [];
 		const factory = () => sockets[sockets.push(new FakeSocket()) - 1];
-		// With a counters handler: the numbers now, not those of the last announce.
 		const now = { left: 1_000, uploaded: 5_000, downloaded: 9_000 };
 		const a = new WsTracker({ url: "wss://a.example/", infoHash: IH, peerId: ME, factory });
 		a.start({ ...handlers(), prepare: async () => ({ left: 2_000, uploaded: 10, downloaded: 20, offers: [] }), counters: () => now });
@@ -308,7 +300,6 @@ describe("one tracker's life", () => {
 		await tick();
 		a.stop();
 		expect(JSON.parse(sockets[0].sent.at(-1)!)).toMatchObject({ event: "stopped", left: 1_000, uploaded: 5_000, downloaded: 9_000 });
-		// Without one (or if it throws): those of the last announce, never zeros.
 		const b = new WsTracker({ url: "wss://b.example/", infoHash: IH, peerId: ME, factory });
 		b.start({
 			...handlers(),
@@ -321,7 +312,6 @@ describe("one tracker's life", () => {
 		await tick();
 		b.stop();
 		expect(JSON.parse(sockets[1].sent.at(-1)!)).toMatchObject({ event: "stopped", left: 2_000, uploaded: 10, downloaded: 20 });
-		// `left` stays out while unknown (no metadata yet).
 		const c = new WsTracker({ url: "wss://c.example/", infoHash: IH, peerId: ME, factory });
 		c.start({ ...handlers(), counters: () => ({ uploaded: 3, downloaded: 4 }) });
 		sockets[2].open();
@@ -344,7 +334,6 @@ describe("one tracker's life", () => {
 			sockets[0].close();
 			expect(ended).toHaveBeenCalledTimes(1);
 			expect(tracker.connected).toBe(false);
-			// Reconnected after the back-off, then refused by the tracker.
 			await vi.advanceTimersByTimeAsync(5_000);
 			sockets[1].open();
 			sockets[1].emit("message", JSON.stringify({ "failure reason": "no" }));
@@ -377,7 +366,6 @@ describe("one tracker's life", () => {
 		const tracker = new WsTracker({ url: "wss://t.example/", infoHash: IH, peerId: ME, factory: () => sockets[sockets.push(new FakeSocket()) - 1] });
 		const h = handlers();
 		tracker.start(h);
-		// Refused: the tracker's failure counts like a close.
 		sockets[0].open();
 		sockets[0].emit("message", JSON.stringify({ "failure reason": "no" }));
 		expect(sockets).toHaveLength(1);
@@ -385,7 +373,6 @@ describe("one tracker's life", () => {
 		expect(sockets).toHaveLength(1);
 		await vi.advanceTimersByTimeAsync(1);
 		expect(sockets).toHaveLength(2);
-		// Never opens: the open timeout, then 10 s, 20 s, 40 s.
 		let elapsed = 0;
 		while (!tracker.dropped && elapsed < 600_000) {
 			await vi.advanceTimersByTimeAsync(1_000);
@@ -396,7 +383,6 @@ describe("one tracker's life", () => {
 		expect(sockets).toHaveLength(MAX_TRACKER_FAILURES);
 		expect(tracker.active).toBe(false);
 		expect(tracker.pending).toBe(false);
-		// Dropped for the session: start() does nothing.
 		tracker.start(h);
 		expect(sockets).toHaveLength(MAX_TRACKER_FAILURES);
 	});

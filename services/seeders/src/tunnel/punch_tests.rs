@@ -1,19 +1,11 @@
-//! Hole punching through the VPS tunnel gateway (M4-05, BEP 55): a fake
-//! relay introduces the client to a seed behind a simulated NAT, the client
-//! sends a uTP `open` to the address the relay gave, and the whole torrent
-//! is downloaded and checked; both connections of a simultaneous open
-//! coming up leave one working tunnel.
-
 use super::*;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::oneshot;
 
-/// The id the relay wants for ut_holepunch, and the one the client wants.
 const RELAY_HP: u8 = 7;
 const CLIENT_HP: u8 = 3;
 const RELAY_ID: [u8; 20] = *b"-RL0001-holepunchrly";
 
-/// BEP 55 message: msg_type, addr_type, addr, port, err_code.
 fn holepunch(kind: u8, addr: SocketAddr, err: u32) -> Vec<u8> {
     let mut out = vec![kind];
     match addr {
@@ -40,19 +32,12 @@ fn parse_holepunch(m: &[u8]) -> (u8, SocketAddr, u32) {
     (m[0], SocketAddr::from((ip, port)), err)
 }
 
-/// One extended message (BEP 10) as a peer-wire message.
 fn extended(id: u8, payload: &[u8]) -> Vec<u8> {
     let mut body = vec![id];
     body.extend_from_slice(payload);
     wire(crate::peerwire::id::EXTENDED, &body)
 }
 
-/// A NAT in front of `host`, for one remote: the host reaches `remote` by
-/// sending to `inside`; everything leaves from `public`, after `delay`.
-/// With `filter` (a port-restricted cone NAT), a datagram reaching `public`
-/// gets in only from `remote` and only once the host has sent to it; the
-/// others are dropped and counted. `first_in` fires when the first datagram
-/// reaches `public`.
 struct Nat {
     public: SocketAddr,
     inside: SocketAddr,
@@ -109,9 +94,6 @@ async fn nat(remote: SocketAddr, host: SocketAddr, delay: Duration, filter: bool
     nat
 }
 
-/// The seed behind the NAT: it accepts uTP connections (only what its NAT
-/// lets in reaches it) and, told to, connects to `inside` (the gateway as
-/// it sees it). Every connection serves the whole torrent.
 async fn natted_seed(content: Arc<Vec<u8>>) -> UtpSocket {
     let socket = UtpSocket::bind("127.0.0.1:0".parse().unwrap(), SocketConfig::default())
         .await
@@ -125,10 +107,6 @@ async fn natted_seed(content: Arc<Vec<u8>>) -> UtpSocket {
     socket
 }
 
-/// A relay (a peer connected to the client, which also knows the seed): it
-/// answers a rendezvous for `target` with `connect` both ways (to the seed
-/// through `notify`, with the gateway's announced address) and any other
-/// with an error, NoSuchPeer (BEP 55).
 async fn relay_peer(
     target: SocketAddr,
     gateway: SocketAddr,
@@ -176,7 +154,6 @@ async fn relay_peer(
     addr
 }
 
-/// The BEP 55 messages the relay sent on `conn` (client's id).
 fn holepunches(t: &Client, conn: u16) -> Vec<(u8, SocketAddr, u32)> {
     messages(&t.data(conn))
         .into_iter()
@@ -185,8 +162,6 @@ fn holepunches(t: &Client, conn: u16) -> Vec<(u8, SocketAddr, u32)> {
         .collect()
 }
 
-/// Connect to the relay through the tunnel (TCP), advertise ut_holepunch
-/// and send a rendezvous for `target`: the relay's answer.
 async fn rendezvous(
     t: &mut Client,
     relay: SocketAddr,
@@ -226,8 +201,6 @@ async fn a_seed_behind_nat_is_reached_through_a_relay() {
 
     let (tx, rx) = oneshot::channel();
     let relay = relay_peer(behind.public, gateway, tx).await;
-    // The seed connects (BEP 55: "each peer initiates a uTP connection")
-    // only once our first SYN has died at its NAT: the punch is needed.
     let dropped = behind.dropped.clone();
     let inside = behind.inside;
     let seed_connected = Arc::new(AtomicBool::new(false));
@@ -264,12 +237,10 @@ async fn a_seed_behind_nat_is_reached_through_a_relay() {
         "our first SYN died at the NAT"
     );
     download(&mut t, 2, &content).await;
-    // One tunnel: the seed's SYN went to the open, not to the listener.
     assert!(!t.frames.iter().any(|f| matches!(f, Frame::Accept { .. })));
     t.close().await;
 }
 
-/// The seed's content, as `content()` (a fresh `Arc` for the task).
 fn content_for_seed() -> Arc<Vec<u8>> {
     content()
 }
@@ -293,10 +264,6 @@ async fn a_rendezvous_for_a_peer_the_relay_does_not_know_gets_an_error() {
 
 #[tokio::test]
 async fn when_both_connections_of_a_simultaneous_open_come_up_the_one_the_seed_kept_is_used() {
-    // The two SYNs cross on a 50 ms link, and so do the two ST_STATEs: each
-    // side completes its own connect first and drops the other connection
-    // (the multiplexer's simultaneous open, M4-04b). The gateway must use
-    // the connection the seed answers on, not the one it completed first.
     let content = content();
     let (tracker, seen) = recording_tracker().await;
     let server = inbound_server(|s| {
@@ -317,7 +284,6 @@ async fn when_both_connections_of_a_simultaneous_open_come_up_the_one_the_seed_k
     .await;
     let (first_in, inside) = (link.first_in.clone(), link.inside);
     tokio::spawn(async move {
-        // The gateway's SYN is on the wire: connect now, so the SYNs cross.
         first_in.notified().await;
         if let Ok(stream) = seed_socket.connect(inside).await {
             let _ = seed(stream, content_for_seed(), true).await;

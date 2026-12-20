@@ -1,10 +1,3 @@
-// The Cast controller (U4-05): the host of the machine. A recording fake
-// adapter and fake timers check the command mapping (adapter calls, the
-// page's player, timers, diagnostics) and that every way a cast fails gives
-// playback back to the page at the receiver's last known position. One
-// test runs the real adapter against the fake Cast SDK and TV of
-// test-fakes.ts.
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCastAdapter, type AdapterEvent, type CastAdapter } from "./adapter";
 import { createCastController, type CastDiagEvent, type CastFile } from "./controller";
@@ -16,7 +9,6 @@ afterEach(() => vi.useRealTimers());
 
 type Call = { type: string } & Record<string, unknown>;
 
-/** An adapter that records its calls; `emit` plays the SDK and the receiver. `sync`: answers inside the call (the controller must queue it). */
 function fakeAdapter(options: { syncFailConnect?: boolean } = {}, log: string[] = []) {
 	const calls: Call[] = [];
 	const record = (call: Call) => {
@@ -58,7 +50,6 @@ const DEVICE = "Living Room TV";
 
 function setup(options: { syncFailConnect?: boolean } = {}) {
 	vi.useFakeTimers();
-	/** Adapter and host calls, in order. */
 	const log: string[] = [];
 	const fake = fakeAdapter(options, log);
 	const host: Call[] = [];
@@ -90,14 +81,12 @@ function setup(options: { syncFailConnect?: boolean } = {}) {
 
 type Setup = ReturnType<typeof setup>;
 
-/** Available, then a cast started at 12 s, playing, at 1.5×. */
 function casting(s: Setup) {
 	s.controller.setFile(s.file);
 	s.fake.emit({ type: "devices", available: true });
 	s.controller.send({ type: "cast", at: 12_000, playing: true, rate: 1.5 });
 }
 
-/** …and the receiver plays it (a status at 20 s of 60 s). */
 function playing(s: Setup) {
 	casting(s);
 	s.fake.emit({ type: "sessionStarting", cast: 1, device: s.device });
@@ -117,12 +106,10 @@ describe("cast controller: the adapter only for a file that can be cast", () => 
 		expect(s.made()).toBe(1);
 		expect(s.of("setCastable")).toEqual([{ type: "setCastable", value: true }]);
 		expect(s.controller.state.ctx).toMatchObject({ fileKey: "file-1", canCast: true });
-		// No device yet: no button.
 		expect(castView(s.controller.state).button).toBe("hidden");
 		s.fake.emit({ type: "devices", available: true });
 		expect(castView(s.controller.state).button).toBe("idle");
 
-		// The verdict changes for the same file: the adapter stops watching, the button goes.
 		s.controller.setFile({ ...s.file, format: null });
 		expect(s.made()).toBe(1);
 		expect(s.of("setCastable").at(-1)).toEqual({ type: "setCastable", value: false });
@@ -147,7 +134,6 @@ describe("cast controller: a cast from start to stop", () => {
 	it("maps the machine's commands to the adapter, the page's player and the timers", () => {
 		const s = setup();
 		casting(s);
-		// Inside the call (the click): the page's player pauses, then the picker opens.
 		expect(s.host).toEqual([{ type: "pauseLocal" }]);
 		expect(s.of("connect")).toEqual([{ type: "connect", cast: 1 }]);
 		expect(castView(s.controller.state)).toMatchObject({ button: "connecting", line: { text: "Connecting…", tail: null, kind: "progress" }, menu: { action: "Cancel" } });
@@ -156,7 +142,6 @@ describe("cast controller: a cast from start to stop", () => {
 		s.fake.emit({ type: "sessionStarting", cast: 1, device: s.device });
 		expect(castView(s.controller.state).line).toEqual({ text: `Connecting to ${DEVICE}…`, tail: null, kind: "progress" });
 		s.fake.emit({ type: "sessionStarted", cast: 1, device: s.device });
-		// The load carries the page's bytes and the container.
 		const [load] = s.of("load");
 		expect(load).toMatchObject({ at: 12_000, play: true, rate: 1.5, seq: 1, format: "mp4" });
 		expect(load.source).toBe(s.source);
@@ -166,7 +151,6 @@ describe("cast controller: a cast from start to stop", () => {
 		expect(s.controller.state.name).toBe("playing");
 		expect(castView(s.controller.state).frame).toEqual({ title: `Playing on ${DEVICE}`, detail: null, spinner: false });
 
-		// The page's controls drive the receiver.
 		s.controller.send({ type: "pause" });
 		s.controller.send({ type: "seek", at: 45_000 });
 		s.controller.send({ type: "rate", rate: 2 });
@@ -179,7 +163,6 @@ describe("cast controller: a cast from start to stop", () => {
 		]);
 		expect(s.host).toEqual([{ type: "pauseLocal" }]);
 
-		// Stop: the page plays on at once, from the seek asked for.
 		s.controller.send({ type: "stop" });
 		expect(s.of("disconnect")).toEqual([{ type: "disconnect", cast: 1 }]);
 		expect(s.host.at(-1)).toEqual({ type: "resumeLocal", at: 45_000, play: true, file: "current" });
@@ -197,8 +180,6 @@ describe("cast controller: a cast from start to stop", () => {
 		expect(s.log).toEqual(["adapter.setCastable", "host.pauseLocal", "adapter.connect", "adapter.disconnect", "host.resumeLocal"]);
 		expect(s.host).toEqual([{ type: "pauseLocal" }, { type: "resumeLocal", at: 12_000, play: true, file: "current" }]);
 		expect(s.controller.state).toMatchObject({ name: "error", ctx: { error: "connect_failed", timer: { name: "error" } } });
-		// Only the error timer: the connect timer of the step that asked for the session was started
-		// before the answer was processed (and cancelled by it), not after it.
 		expect(vi.getTimerCount()).toBe(1);
 		vi.advanceTimersByTime(ERROR_TIMEOUT_MS);
 		expect(s.controller.state.name).toBe("available");
@@ -287,7 +268,6 @@ describe("cast controller: every failure gives playback back here, at the positi
 			at: 33_000,
 			run: (s) => {
 				playing(s);
-				// Lost (its status timer), rejoined without the media, loaded again, lost for good.
 				vi.advanceTimersByTime(STATUS_TIMEOUT_MS);
 				expect(s.of("rejoin")).toEqual([{ type: "rejoin", cast: 1 }]);
 				s.fake.emit({ type: "sessionStarted", cast: 1, device: s.device });
@@ -329,7 +309,6 @@ describe("cast controller: every failure gives playback back here, at the positi
 			expect(view.button).toBe("hidden");
 			expect(view.remote).toBe(false);
 			if (c.code === "session_ended") {
-				// Ended from the TV or Chrome's Cast menu: counted apart, not as a failure.
 				expect(s.diag).toContainEqual({ type: "endedElsewhere" });
 				expect(s.diag.filter((d) => d.type === "failed" || d.type === "fallback" || d.type === "stopped")).toEqual([]);
 			} else {
@@ -339,10 +318,8 @@ describe("cast controller: every failure gives playback back here, at the positi
 
 			vi.advanceTimersByTime(ERROR_TIMEOUT_MS);
 			expect(castView(s.controller.state).line).toBeNull();
-			// A refused file can't be cast again; any other can.
 			expect(castView(s.controller.state).button).toBe(c.code === "unsupported" ? "hidden" : "idle");
 			expect(vi.getTimerCount()).toBe(0);
-			// No device name in what the diagnostics get.
 			expect(JSON.stringify(s.diag)).not.toContain(DEVICE);
 		});
 	}
@@ -352,7 +329,6 @@ describe("cast controller: every failure gives playback back here, at the positi
 		playing(s);
 		s.fake.emit({ type: "receiverGone", cast: 1 });
 		expect(castView(s.controller.state).frame).toEqual({ title: `Playing on ${DEVICE}`, detail: "Reconnecting…", spinner: true });
-		// The media was intact: its status brings it back, with no new load.
 		s.fake.emit({ type: "mediaStatus", cast: 1, state: "playing", at: 21_000, duration: 60_000, ack: 1 });
 		expect(s.controller.state.name).toBe("playing");
 		expect(s.of("load")).toHaveLength(1);
@@ -373,7 +349,6 @@ describe("cast controller: subscribers", () => {
 		s.controller.send({ type: "cast", at: 0, playing: false, rate: 1 });
 		expect(seen.at(-1)).toBe("connecting");
 		expect(seen).toContain("available");
-		// The state handed over is the controller's.
 		const last: { state: unknown } = { state: null };
 		const off2 = s.controller.subscribe((state) => (last.state = state));
 		s.fake.emit({ type: "sessionStarted", cast: 1, device: s.device });
@@ -383,7 +358,6 @@ describe("cast controller: subscribers", () => {
 		s.controller.send({ type: "stop" });
 		expect(seen.at(-1)).toBe("loading");
 		expect(other.at(-1)).toBe("disconnecting");
-		// An ignored event changes nothing and tells nobody.
 		const count = other.length;
 		s.controller.send({ type: "pause" });
 		expect(other).toHaveLength(count);
@@ -471,7 +445,6 @@ describe("cast controller with the real adapter and a fake TV", () => {
 		controller.send({ type: "audio", audio: { index: 0, lang: "ita", codec: "ac3" } });
 		await vi.advanceTimersByTimeAsync(50);
 		expect(tv.media.audioTracks!.map((t) => t.enabled)).toEqual([true, false]);
-		// The viewer pauses and seeks with the TV's remote: the page follows at once.
 		const receiver = tv.session!.receiver!;
 		expect(receiver.local({ t: "pause" })).toBe(true);
 		await vi.advanceTimersByTimeAsync(20);

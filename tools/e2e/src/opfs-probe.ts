@@ -1,15 +1,7 @@
-// What the browser e2e sessions look at in the site's OPFS piece store
-// (docs/storage.md), from a page of the site: a torrent's files, verified
-// pieces and record; a leftover as a killed tab leaves it; and the start
-// sweep of ephemeral torrents (OQ-13 revised), which the site reports on
-// the root element (`data-sweep="deleted kept"`) once it is over.
-
 import type { Page } from "playwright-core";
 
-/** A torrent in the pieces directory: its file names, verified pieces, and whether its record says ephemeral. */
 export function pieceStore(page: Page, infoHash: string): Promise<{ names: string[]; pieces: number[]; ephemeral: boolean }> {
 	return page.evaluate(async (ih) => {
-		// Browser-side code: the DOM types aren't loaded here.
 		type Dir = {
 			getDirectoryHandle(name: string): Promise<Dir>;
 			getFileHandle(name: string): Promise<{ getFile(): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; text(): Promise<string> }> }>;
@@ -30,13 +22,11 @@ export function pieceStore(page: Page, infoHash: string): Promise<{ names: strin
 			}
 			if (names.includes(`${ih}.json`)) ephemeral = (JSON.parse(await (await (await dir.getFileHandle(`${ih}.json`)).getFile()).text()) as { ephemeral?: unknown }).ephemeral === true;
 		} catch {
-			// No pieces directory.
 		}
 		return { names: names.filter((n) => n.startsWith(ih)).sort(), pieces, ephemeral };
 	}, infoHash);
 }
 
-/** What a tab killed with an ephemeral video open leaves in OPFS: one piece, its map and its record. */
 export function plantLeftover(page: Page, infoHash: string): Promise<void> {
 	return page.evaluate(async (ih) => {
 		type Writable = { write(data: Uint8Array | string): Promise<void>; close(): Promise<void> };
@@ -66,7 +56,6 @@ export function plantLeftover(page: Page, infoHash: string): Promise<void> {
 	}, infoHash);
 }
 
-/** Wait for the page's start sweep to be over: the ephemeral torrents it deleted, and those it left (held, in use). */
 export async function sweepResult(page: Page, timeoutMs = 15_000): Promise<{ deleted: number; kept: number }> {
 	const root = page.locator("html[data-sweep]");
 	await root.waitFor({ state: "attached", timeout: timeoutMs });
@@ -76,11 +65,6 @@ export async function sweepResult(page: Page, timeoutMs = 15_000): Promise<{ del
 	return { deleted: Number(m[1]), kept: Number(m[2]) };
 }
 
-/**
- * A saved (not ephemeral) one-file torrent as the library keeps it, with only
- * the pieces in `have` stored: a partial video in the Saved list without a
- * download. `pieces` pieces of `pieceLength` bytes.
- */
 export function plantSaved(
 	page: Page,
 	infoHash: string,

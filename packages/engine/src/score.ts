@@ -1,34 +1,19 @@
-// Live peer score. The weights for reachability, seed, unchoke delay,
-// throughput, recency and consecutive failures are the ones in
-// apps/web/src/lib/torrent/swarm.ts `score` (no randomness: ties break by
-// address age in the caller, so tests are deterministic). Bitfield, `reqq`
-// and rejects are the extra live facts docs/architecture.md §Connection
-// management names; the swarm used them to filter, the engine scores them.
-
-/** A recent block (swarm.ts `WARM_MS`). */
 export const WARM_MS = 30_000;
 
 export interface ScoreFacts {
-	/** We completed a handshake with it. */
 	reachable: boolean;
 	seed: boolean;
-	/** Ms from connect to the first unchoke, once it has unchoked. */
 	unchokeMs: number | null;
-	/** Bytes/second, 0 if it has not delivered. */
 	rate: number;
-	/** Blocks it has delivered to us. */
 	blocks: number;
-	/** When the last block arrived (0: never). */
 	lastBlockAt: number;
 	consecutiveFailures: number;
-	/** Pieces it has, and the torrent's piece count (0 before metadata). */
 	pieces: number;
 	pieceCount: number;
 	reqq: number;
 	rejects: number;
 }
 
-/** Higher is better. */
 export function connectionScore(facts: ScoreFacts, now: number): number {
 	let s = 0;
 	if (facts.reachable) s += 2;

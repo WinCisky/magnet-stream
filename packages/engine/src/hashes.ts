@@ -1,16 +1,3 @@
-// Fetch v2 piece layers (BEP 52 `hash request` → `hashes`) from peers that
-// set the v2 bit, for the files whose pieces we want. Each answer is
-// checked up to the file's pieces root (V2Verifier.acceptHashes); a peer
-// that rejects, goes silent or sends hashes that don't chain up is not
-// asked for that file again, and another peer is.
-//
-// `fetch` asks for any other hashes once (M3-02: the leaf hashes of a
-// failed piece, to find which blocks were wrong), trying up to 3 peers
-// until one answer passes the caller's check.
-//
-// Like the metadata fetcher it owns no connection: the session forwards
-// `hashes`, `hashReject` and `close` events.
-
 import type { MetainfoFile } from "./metainfo.ts";
 import type { PeerConnection } from "./peer-connection.ts";
 import type { HashRequest } from "./peer-wire.ts";
@@ -25,13 +12,10 @@ interface Job {
 }
 
 export interface HashFetcherOptions {
-	/** Give up on a peer's answer after this long (default 10 s). */
 	timeoutMs?: number;
-	/** A file's layer was validated (its pieces can now be verified). */
 	onLayer?(file: MetainfoFile): void;
 }
 
-/** A one-shot request (`fetch`). */
 interface Query {
 	request: HashRequest;
 	accept: (hashes: Uint8Array) => Promise<boolean>;
@@ -42,9 +26,7 @@ interface Query {
 	settled: boolean;
 }
 
-/** Peers asked at most per `fetch`. */
 const FETCH_TRIES = 3;
-/** One-shot requests in flight at most (each is a failed piece's investigation). */
 const MAX_QUERIES = 16;
 
 const keyOf = (r: HashRequest) => `${hexOf(r.piecesRoot)}:${r.baseLayer}:${r.index}:${r.length}`;
@@ -55,7 +37,6 @@ export class HashFetcher {
 	private readonly opts: HashFetcherOptions;
 	private readonly conns = new Set<PeerConnection>();
 	private readonly jobs = new Map<string, Job>();
-	/** (conn, pieces root) pairs that failed: never retried. */
 	private readonly refused = new WeakMap<PeerConnection, Set<string>>();
 	private readonly queries = new Map<string, Query>();
 	private stopped = false;
@@ -65,7 +46,6 @@ export class HashFetcher {
 		this.opts = options;
 	}
 
-	/** Ask for the layers of these files (no-op for those known or pending). */
 	want(files: Iterable<MetainfoFile>): void {
 		for (const file of files) {
 			for (const request of this.verifier.layerRequests(file)) {
@@ -76,7 +56,6 @@ export class HashFetcher {
 		this.assign();
 	}
 
-	/** A connection that may answer (it must have set the v2 bit). */
 	offer(conn: PeerConnection): void {
 		if (!conn.v2 || conn.closed || this.conns.has(conn)) return;
 		this.conns.add(conn);
@@ -87,11 +66,6 @@ export class HashFetcher {
 		return this.jobs.size;
 	}
 
-	/**
-	 * Ask a v2 peer for `request` once; the answer is returned when `accept`
-	 * takes it, else the next peer is asked (up to 3). Undefined if no peer
-	 * gave an acceptable answer.
-	 */
 	fetch(request: HashRequest, accept: (hashes: Uint8Array) => Promise<boolean>): Promise<Uint8Array | undefined> {
 		const key = keyOf(request);
 		if (this.stopped || this.queries.has(key) || this.queries.size >= MAX_QUERIES) return Promise.resolve(undefined);

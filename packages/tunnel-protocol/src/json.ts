@@ -1,7 +1,3 @@
-// JSON form of frames (byte fields as lowercase hex), used by the fixtures
-// in ../fixtures so other implementations (e.g. the Rust gateway) can
-// check themselves against the same vectors.
-
 import type { PeerAddress } from "./address.ts";
 import type { Frame } from "./codec.ts";
 

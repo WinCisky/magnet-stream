@@ -1,15 +1,3 @@
-// The page's handle on the session worker: one lookup, then recoveries
-// that the engine's deadline picker runs in the worker (verified pieces come
-// back, seeks and playback positions go there). Several recoveries can
-// share the session (the video, a subtitle file): each one holds it with
-// `acquire()`. When the last one completes, the WebSockets close at once;
-// when the last one is stopped (the user switched file), they close after a
-// short grace so a quick switch keeps its peers. A later want reopens them.
-//
-// WebRTC peers (M5-03): the worker has no RTCPeerConnection, so the page
-// makes the ones the engine asks for and hands their data channels over
-// (rtc-host.ts); the ICE servers come from PUBLIC_WEBRTC_ICE_SERVERS.
-
 import type { Metainfo } from "@magnet-stream/engine/metainfo";
 import { ESCALATION, GATEWAY_URL, SEEDERS_API_URL, type TorrentFile, type TorrentMetadata } from "$lib/magnet/api";
 import SessionWorker from "./session.worker.ts?worker&inline";
@@ -33,11 +21,9 @@ export interface LookupResult {
 	metadata: TorrentMetadata;
 	meta: Metainfo;
 	seeders: number;
-	/** Where the verified info dict came from. */
 	source: MetadataOrigin;
 }
 
-/** The lookup gave up; the session stays open, and `retry()` carries on where it stopped. */
 export class LookupFailedError extends Error {
 	readonly reason: LookupFailure;
 	readonly progress: LookupProgress;
@@ -51,33 +37,24 @@ export class LookupFailedError extends Error {
 
 type Files = { listing: SessionListing; info: Uint8Array; source: MetadataOrigin };
 
-/** Sockets stay open this long after the last recovery stopped without completing. */
 export const IDLE_GRACE_MS = 15_000;
 
 export type RecoveryProgress = Omit<Extract<WorkerMessage, { type: "progress" }>, "type" | "id">;
 
 export interface RecoveryCallbacks {
-	/** A verified piece (its bytes are the page's now). `stored`: saved in OPFS by the worker. */
 	onPiece(piece: number, data: Uint8Array, stored: boolean): void;
-	/** Pieces couldn't be saved (the quota, say): they are kept in memory only. */
 	onStoreError?(code: StoreErrorCode): void;
 	onProgress?(progress: RecoveryProgress): void;
-	/** Every piece is verified. */
 	onDone?(): void;
 }
 
-/** A recovery running in the session worker. */
 export interface TunnelRecoveryHandle {
-	/** The viewer jumped to `byte` (into the range): requests outside the new window are cancelled. */
 	seek(byte: number): void;
-	/** Playback reached `byte`: the window follows. */
 	setPosition(byte: number): void;
-	/** A verified piece was lost from storage: fetch it again. */
 	lost(piece: number): void;
 	stop(): void;
 }
 
-/** The WebRTC peers' ICE servers (null: WebRTC off; the build checked the value). */
 const ICE_SERVERS = (() => {
 	try {
 		return resolveIceServers(import.meta.env.PUBLIC_WEBRTC_ICE_SERVERS);
@@ -86,15 +63,12 @@ const ICE_SERVERS = (() => {
 	}
 })();
 
-/** A read of a stored piece waits this long for the worker. */
 const READ_TIMEOUT_MS = 15_000;
 const RELEASE_TIMEOUT_MS = 2_000;
 
 export class PageSession {
-	/** Sessions open in this page (the library asks them to let go of files before a delete). */
 	private static readonly open = new Set<PageSession>();
 
-	/** Every session closes the store files it isn't writing to. */
 	static async releaseStores(): Promise<void> {
 		await Promise.all([...PageSession.open].map((s) => s.release()));
 	}
@@ -104,19 +78,14 @@ export class PageSession {
 	private readonly recoveries = new Map<number, RecoveryCallbacks>();
 	private nextId = 1;
 	private peerCount = 0;
-	/** The lookup the page waits on (lookup() or retry()). */
 	private files: { resolve(result: Files): void; reject(error: Error): void } | undefined;
-	/** The verified listing, once the worker sent it (a later retry resolves at once). */
 	private known: Files | undefined;
-	/** The session failed for good (worker error, closed): no retry. */
 	private broken: Error | undefined;
 	private lastDiag: SessionDiag | undefined;
 	private lastHealth: SwarmHealth | undefined;
 	private lookupProgress: LookupProgress | undefined;
 	private closed = false;
-	/** While the lookup waits: peers found, tried, connected (no addresses). */
 	onLookupProgress: ((progress: LookupProgress) => void) | undefined;
-	/** The session's counters for the diagnostics, every few seconds. */
 	onDiag: ((diag: SessionDiag) => void) | undefined;
 	private holders = 0;
 	private stats = { upgrades: 0, messages: 0 };
@@ -124,7 +93,6 @@ export class PageSession {
 	private baselineTaken = false;
 	private idleTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly unshare: () => void;
-	/** The session's RTCPeerConnections (undefined: no WebRTC peers in this browser or build). */
 	private readonly rtc: RtcHost | undefined;
 
 	constructor() {
@@ -133,7 +101,6 @@ export class PageSession {
 		this.worker.onmessage = (event: MessageEvent) => this.onMessage(event.data);
 		const ice = ICE_SERVERS;
 		this.rtc = ice && canTransferDataChannels() ? new RtcHost({ iceServers: ice, post: (message, transfer) => this.post(message, transfer) }) : undefined;
-		// "Share with peers" changed: the running session follows at once.
 		this.unshare = onShareChange((enabled) => this.post({ type: "upload", enabled }));
 		this.worker.onerror = (event) => {
 			const err = event as ErrorEvent;
@@ -142,14 +109,6 @@ export class PageSession {
 		};
 	}
 
-	/**
-	 * Parse the magnet in the worker, open the tunnel, and return the file
-	 * list. One /peers request. `capMs`: the lookup's hard cap (default 120 s).
-	 * A LookupFailedError leaves the session open for `retry()`.
-	 * `torrent`: the bytes of the .torrent file `magnet` was made from
-	 * (readTorrentFile), transferred to the worker: the file list is known
-	 * at once.
-	 */
 	lookup(
 		magnet: string,
 		opts: { gateway?: string; seeders?: string; capMs?: number; escalation?: EscalationStart; torrent?: ArrayBuffer } = {},
@@ -173,39 +132,29 @@ export class PageSession {
 		return done;
 	}
 
-	/**
-	 * Look again after a failed lookup, in the same session: the WebSockets
-	 * already open and the peer book are reused (failed addresses keep their
-	 * back-off), and the cap counts from now.
-	 */
 	retry(): Promise<LookupResult> {
 		const done = this.waitFiles();
 		if (!this.known) this.post({ type: "retry" });
 		return done;
 	}
 
-	/** Whether `retry()` can still work (the worker is alive). */
 	get retryable(): boolean {
 		return !this.closed && !this.broken;
 	}
 
-	/** The session's counters for the diagnostics, as last reported. */
 	get diag(): SessionDiag | undefined {
 		return this.lastDiag;
 	}
 
-	/** The session on a thin swarm (escalation, a rate under the bitrate), as last reported while recovering. */
 	get health(): SwarmHealth | undefined {
 		return this.lastHealth;
 	}
 
-	/** The lookup's progress, as last reported. */
 	get progress(): LookupProgress | undefined {
 		return this.lookupProgress;
 	}
 
 	private waitFiles(): Promise<LookupResult> {
-		// A lookup still waiting is replaced (its caller gave up on it).
 		this.files?.reject(new Error("lookup replaced"));
 		this.files = undefined;
 		const files = new Promise<Files>((resolve, reject) => {
@@ -233,11 +182,6 @@ export class PageSession {
 		else files.resolve(result);
 	}
 
-	/**
-	 * Recover torrent bytes [range.offset, range.offset + range.size) in the
-	 * worker, from `position` (bytes into the range). `have`: pieces already
-	 * stored, not fetched again.
-	 */
 	recover(
 		range: { offset: number; size: number },
 		opts: { position?: number; have?: readonly number[]; save?: boolean },
@@ -272,16 +216,10 @@ export class PageSession {
 		};
 	}
 
-	/**
-	 * The video's average bitrate (bytes per second), once the player knows
-	 * it: the picker's window and the socket threshold follow it. Values
-	 * out of range are dropped (see session-protocol.ts).
-	 */
 	setBitrate(bytesPerSecond: number): void {
 		this.post({ type: "bitrate", bytesPerSecond });
 	}
 
-	/** A piece stored in OPFS, read by the worker (undefined: not stored, or the session is gone). */
 	readPiece(piece: number): Promise<Uint8Array | undefined> {
 		if (this.closed) return Promise.resolve(undefined);
 		const req = this.nextId++;
@@ -297,7 +235,6 @@ export class PageSession {
 		});
 	}
 
-	/** Ask the worker to close the store files if it isn't saving (a delete needs them). */
 	release(): Promise<void> {
 		if (this.closed) return Promise.resolve();
 		const req = this.nextId++;
@@ -313,10 +250,6 @@ export class PageSession {
 		});
 	}
 
-	/**
-	 * Hold the session for one recovery. The returned release says whether
-	 * that recovery completed (sockets close now) or stopped (after a grace).
-	 */
 	acquire(): (completed: boolean) => void {
 		this.holders++;
 		this.clearIdle();
@@ -332,21 +265,14 @@ export class PageSession {
 		};
 	}
 
-	/** Upgrades attempted and messages sent by this session's tunnel so far. */
 	get tunnelStats(): { upgrades: number; messages: number } {
 		return { ...this.stats };
 	}
 
-	/** Peers the session knows, and how many delivered data. */
 	get peerStats(): { known: number; delivered: number } {
 		return { ...this.peers };
 	}
 
-	/**
-	 * Where a recovery starts counting the tunnel's cost: the first one is
-	 * charged from zero (the lookup's upgrade and messages are its own),
-	 * later ones (a subtitle file, another file) from the current totals.
-	 */
 	baseline(): { upgrades: number; messages: number } {
 		if (this.baselineTaken) return this.tunnelStats;
 		this.baselineTaken = true;
@@ -358,7 +284,6 @@ export class PageSession {
 		this.idleTimer = undefined;
 	}
 
-	/** Drop the session (leaving the page). */
 	close(): void {
 		if (this.closed) return;
 		this.clearIdle();
@@ -399,7 +324,6 @@ export class PageSession {
 			this.lookupProgress = msg.progress;
 			this.settle(new LookupFailedError(msg.message, msg.reason, msg.progress));
 		} else if (msg.type === "error") {
-			// Before the file list: the magnet couldn't be read, nothing to retry.
 			if (!this.known) {
 				this.broken = new Error(msg.message);
 				this.settle(this.broken);

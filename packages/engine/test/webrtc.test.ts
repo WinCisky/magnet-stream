@@ -1,8 +1,3 @@
-// WebRTC peers (M5-03): the BitTorrent handshake over a data channel, the
-// transport after it, and the bounds of the WebRTC side (offers per
-// announce, connections, incoming offers, banned peers), with channel,
-// provider and tracker doubles.
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	RtcTransport,
@@ -40,7 +35,6 @@ describe("handshake over a data channel", () => {
 		theirs.readyState = "open";
 		await tick();
 		expect(got[0]).toEqual(encodePeerHandshake(IH, ME));
-		// Their handshake, with the first message glued on, in two pieces.
 		const hs = encodePeerHandshake(IH, peerId(7));
 		const glued = new Uint8Array([...hs, 0, 0, 0, 1, 2]);
 		theirs.send(glued.subarray(0, 30));
@@ -117,7 +111,6 @@ describe("the transport after the handshake", () => {
 	});
 });
 
-/** A tracker WebSocket double: open at once, records what is sent. */
 class TrackerSocket implements TextSocketLike {
 	readyState = 0;
 	sent: Record<string, unknown>[] = [];
@@ -143,7 +136,6 @@ class TrackerSocket implements TextSocketLike {
 	}
 }
 
-/** RTCPeerConnections from a test: each offer or answer gets the near end of a channel pair. */
 class FakeProvider implements RtcProvider {
 	offers: { far: FakeChannel; accepted: string | undefined; closed: boolean }[] = [];
 	answers: { far: FakeChannel; closed: boolean }[] = [];
@@ -181,7 +173,6 @@ class FakeProvider implements RtcProvider {
 	}
 }
 
-/** Open both ends and play the remote peer's side of the handshake. */
 async function remoteHandshake(far: FakeChannel, near: FakeChannel | undefined, id: Uint8Array): Promise<void> {
 	far.readyState = "open";
 	near?.open();
@@ -222,7 +213,6 @@ describe("the session's WebRTC side", () => {
 		const announce = socket.sent[0] as { offers: { offer_id: string }[]; numwant: number };
 		expect(announce.offers).toHaveLength(3);
 		expect(provider.offers).toHaveLength(3);
-		// The tracker answers (2 peers besides us): offers out count as hope.
 		socket.relay({ interval: 120, complete: 1, incomplete: 2 });
 		expect(web.pending).toBe(3);
 		socket.relay({ peer_id: bin(peerId(9)), offer_id: announce.offers[1].offer_id, answer: { type: "answer", sdp: SDP } });
@@ -232,11 +222,9 @@ describe("the session's WebRTC side", () => {
 		expect(connected.map((c) => c.key)).toEqual(["rtc:1"]);
 		expect(web.size).toBe(1);
 		expect(web.stats).toMatchObject({ trackers: 1, offersSent: 3, answersReceived: 1, connected: 1 });
-		// An answer to an offer we do not have (or a second one) does nothing.
 		socket.relay({ peer_id: bin(peerId(9)), offer_id: announce.offers[1].offer_id, answer: { type: "answer", sdp: SDP } });
 		socket.relay({ peer_id: bin(peerId(3)), offer_id: bin(peerId(77)), answer: { type: "answer", sdp: SDP } });
 		expect(web.stats.answersReceived).toBe(1);
-		// The connection ends: its slot is free, its RTCPeerConnection closed.
 		connected[0].transport.close();
 		expect(web.size).toBe(0);
 		expect(provider.offers[1].closed).toBe(true);
@@ -274,7 +262,6 @@ describe("the session's WebRTC side", () => {
 		expect(answer.offer_id).toBe(bin(peerId(101)));
 		await remoteHandshake(provider.answers[0].far, provider.answers[0].far.other, peerId(1));
 		expect(connected).toHaveLength(1);
-		// The same peer again: refused. Another: answered. A third: no room.
 		offer(1);
 		offer(2);
 		await tick();
@@ -282,7 +269,6 @@ describe("the session's WebRTC side", () => {
 		await tick();
 		expect(provider.answers).toHaveLength(2);
 		expect(web.stats.refused).toBe(2);
-		// Banned (corrupt data): its peer id is refused for the session.
 		web.ban(connected[0].key);
 		connected[0].transport.close();
 		offer(1);
@@ -301,7 +287,6 @@ describe("the session's WebRTC side", () => {
 		await tick();
 		await remoteHandshake(provider.answers[0].far, provider.answers[0].far.other, peerId(1));
 		expect(connected).toHaveLength(1);
-		// It goes first, the verdict comes later.
 		connected[0].transport.close();
 		web.ban(connected[0].key);
 		offer(1, 102);
@@ -318,11 +303,9 @@ describe("the session's WebRTC side", () => {
 		await tick();
 		const announce = socket.sent[0] as { offers: { offer_id: string }[] };
 		expect(provider.offers).toHaveLength(4);
-		// One is answered before the tracker goes: its connection is being set up.
 		socket.relay({ peer_id: bin(peerId(5)), offer_id: announce.offers[2].offer_id, answer: { type: "answer", sdp: SDP } });
 		socket.readyState = 3;
 		socket.emit("close");
-		// At once, not after offerTimeoutMs: the three unanswered ones are closed.
 		expect(provider.offers.map((o) => o.closed)).toEqual([true, true, false, true]);
 		expect(web.pending).toBe(1);
 		web.stop();
@@ -332,7 +315,6 @@ describe("the session's WebRTC side", () => {
 		const { socket, provider, web } = setup({ offersPerAnnounce: 3 });
 		web.start();
 		socket.open();
-		// The socket goes before the offers are ready.
 		socket.readyState = 3;
 		socket.emit("close");
 		await tick();

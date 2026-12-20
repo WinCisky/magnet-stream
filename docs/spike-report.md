@@ -199,7 +199,7 @@ plan.** Reasons:
   free-plan cap; the VPS gateway (M4) remains the fallback for swarms
   Cloudflare cannot reach.
 
-Recorded in `implementation-plan.json` (`resolved_decisions` OQ-02, OQ-03).
+Recorded as resolved decisions OQ-02 and OQ-03.
 
 Follow-ups for M2 (from OQ-03):
 

@@ -35,7 +35,6 @@ const KEY = "file-1";
 const REST: readonly StateName[] = ["unavailable", "available"];
 const PLAYBACK: readonly StateName[] = ["playing", "paused", "buffering", "ended"];
 
-/** An event as tests write it: an adapter event without `cast` belongs to the current cast. */
 type Loose<E> = E extends { cast: number } ? Omit<E, "cast"> & { cast?: number } : E;
 type TestEvent = Loose<CastEvent>;
 
@@ -44,7 +43,6 @@ function withCast(s: CastState, e: TestEvent): CastEvent {
 	return (sessionEvent && (e as { cast?: number }).cast === undefined ? { ...e, cast: s.ctx.castId } : e) as CastEvent;
 }
 
-/** `step`, with the current cast filled in. */
 function act(s: CastState, e: TestEvent) {
 	return step(s, withCast(s, e));
 }
@@ -59,7 +57,6 @@ function run(state: CastState, ...events: TestEvent[]): { state: CastState; comm
 	return { state, commands };
 }
 
-/** The timeout of the timer `state` has armed. */
 function fire(state: CastState): CastEvent {
 	const timer = state.ctx.timer;
 	if (!timer) throw new Error(`no timer armed in ${state.name}`);
@@ -74,7 +71,6 @@ const CAST: CastEvent = { type: "cast", at: 42_000, playing: true, rate: 1 };
 const STARTED: TestEvent = { type: "sessionStarted", device: TV };
 const GONE: TestEvent = { type: "receiverGone" };
 
-/** A state reached from the initial one by real events (so every state tested is reachable). */
 function reach(name: StateName, init: CastInit = {}): CastState {
 	const base = initialState({ key: KEY, canCast: true, devices: name !== "unavailable", ...init });
 	switch (name) {
@@ -88,7 +84,7 @@ function reach(name: StateName, init: CastInit = {}): CastState {
 		case "playing":
 		case "buffering":
 			return run(base, CAST, STARTED, status(name, 50_000)).state;
-		case "paused": // paused on the receiver itself
+		case "paused":
 			return run(base, CAST, STARTED, status("playing", 49_000), status("paused", 50_000)).state;
 		case "ended":
 			return run(base, CAST, STARTED, status("playing", 50_000), status("ended", DURATION)).state;
@@ -174,7 +170,6 @@ describe("device labels", () => {
 		expect(deviceLabel("")).toBeNull();
 		expect(deviceLabel(" \u0000\ufeff ")).toBeNull();
 		expect(deviceLabel(42)).toBeNull();
-		// Soft hyphen, combining grapheme joiner, Hangul fillers, Mongolian vowel separator, annotation marks, tags.
 		expect(deviceName(deviceLabel("A\u00adB\u034fC\u115fD\u1160E\u3164F\uffa0G\u180eH\ufff9I\ufffaJ\ufffbK\u{e0001}L\u{e0041}M\u{e007f}N"))).toBe("A B C D E F G H I J K L M N");
 		expect(deviceLabel("\u3164\u115f\u{e0020}")).toBeNull();
 		expect(deviceName(null)).toBeNull();
@@ -207,7 +202,6 @@ describe("starting a cast", () => {
 		const r = step(s, CAST);
 		expect(r.state).toBe(s);
 		expect(r.commands).toEqual([]);
-		// Nor without a device.
 		const u = initialState({ key: KEY, canCast: true });
 		expect(step(u, CAST).state).toBe(u);
 	});
@@ -220,11 +214,9 @@ describe("starting a cast", () => {
 		expect(back.ctx).toMatchObject({ canCast: true, rejected: true });
 		expect(canStartCast(back)).toBe(false);
 		expect(step(back, CAST).state).toBe(back);
-		// The same file again (say, the player made anew): still refused.
 		const same = run(back, { type: "format", key: KEY, canCast: true }).state;
 		expect(canStartCast(same)).toBe(false);
 		expect(step(same, CAST).state).toBe(same);
-		// Another file: the refusal is gone.
 		const next = run(same, { type: "format", key: "file-2", canCast: true }).state;
 		expect(canStartCast(next)).toBe(true);
 		expect(step(next, CAST).state.name).toBe("connecting");
@@ -248,7 +240,7 @@ describe("starting a cast", () => {
 		expect(r1.commands).toEqual([{ type: "startTimer", timer: "connect", ms: 200, id: 2 }]);
 		const r2 = act(r1.state, { type: "sessionStarted", device: null });
 		expect(r2.state.name).toBe("loading");
-		expect(r2.state.ctx.device).toBe(TV); // kept from the pick
+		expect(r2.state.ctx.device).toBe(TV);
 		expect(r2.commands).toEqual([
 			{ type: "cancelTimer", timer: "connect" },
 			{ type: "load", at: 42_000, play: true, rate: 1, audio: null, seq: 1 },
@@ -259,7 +251,6 @@ describe("starting a cast", () => {
 	it("what the viewer does while connecting goes into the load", () => {
 		const r = run(reach("connecting"), { type: "pause" }, { type: "seek", at: 90_000 }, { type: "rate", rate: 1.5 }, STARTED);
 		expect(r.commands).toContainEqual({ type: "load", at: 90_000, play: false, rate: 1.5, audio: null, seq: 1 });
-		// Nothing was sent before the session existed.
 		expect(types(r.commands).filter((t) => ["play", "pause", "seek", "setRate"].includes(t))).toEqual([]);
 	});
 
@@ -312,7 +303,6 @@ describe("timeouts", () => {
 			}
 			const r = step(s, fire(s));
 			expect(r.state.name).toBe(after[name]);
-			// The fired timer is not cancelled again; the next state's timer is armed with its configured time.
 			expect(r.commands).not.toContainEqual({ type: "cancelTimer", timer });
 			const next = TIMER_OF[r.state.name];
 			const starts = r.commands.filter((c) => c.type === "startTimer");
@@ -359,7 +349,7 @@ describe("timeouts", () => {
 
 describe("statuses from before the load", () => {
 	it("while loading, a status older than the load changes nothing", () => {
-		const s = reach("loading"); // load seq 1
+		const s = reach("loading");
 		const r = act(s, status("playing", 300_000, { ack: 0 }));
 		expect(r.state).toBe(s);
 		expect(r.commands).toEqual([]);
@@ -369,7 +359,7 @@ describe("statuses from before the load", () => {
 	});
 
 	it("after a reload on a rejoin, the old media's statuses don't count as loaded", () => {
-		const reloading = run(reach("reconnecting"), STARTED).state; // load seq 2
+		const reloading = run(reach("reconnecting"), STARTED).state;
 		expect(reloading.ctx.loadSeq).toBe(2);
 		const r = act(reloading, status("playing", 300_000, { ack: 1 }));
 		expect(r.state).toBe(reloading);
@@ -408,7 +398,7 @@ describe("the receiver's `loading` status", () => {
 	it("while playing, moves no position and doesn't feed the watchdog", () => {
 		const s = reach("playing");
 		const r = act(s, status("loading", 0, { ack: 5 }));
-		expect(r.state.name).toBe("buffering"); // waiting, as asked to play
+		expect(r.state.name).toBe("buffering");
 		expect(r.commands).toEqual([]);
 		expect(r.state.ctx.position).toBe(50_000);
 		expect(r.state.ctx.timer).toEqual(s.ctx.timer);
@@ -431,7 +421,7 @@ describe("the receiver's `loading` status", () => {
 describe("adapter events of another cast are dropped", () => {
 	it("(A) a late sessionEnded of the previous cast doesn't fail the next one", () => {
 		const prev = run(reach("playing"), { type: "stop" });
-		const back = run(prev.state, fire(prev.state)).state; // the session never confirmed its end
+		const back = run(prev.state, fire(prev.state)).state;
 		const next = run(back, CAST).state;
 		expect(next.ctx.castId).toBe(2);
 		const late = { type: "sessionEnded", cast: 1 } as const;
@@ -439,7 +429,6 @@ describe("adapter events of another cast are dropped", () => {
 		const r = step(next, late);
 		expect(r.state).toBe(next);
 		expect(r.commands).toEqual([]);
-		// This cast's own end still counts.
 		expect(act(next, { type: "sessionEnded" }).state.name).toBe("error");
 	});
 
@@ -476,7 +465,7 @@ describe("adapter events of another cast are dropped", () => {
 		expect(playing.name).toBe("playing");
 		expect(playing.ctx.position).toBe(43_000);
 		expect(step(playing, { type: "receiverGone", cast: 1 }).state).toBe(playing);
-		expect(step(playing, { type: "receiverGone", cast: 3 }).state).toBe(playing); // nor a cast to come
+		expect(step(playing, { type: "receiverGone", cast: 3 }).state).toBe(playing);
 	});
 
 	it("an adapter event without a valid cast number is malformed", () => {
@@ -538,12 +527,11 @@ describe("rejoin once, then fall back", () => {
 	});
 
 	it("a rate not applied before the session was lost is sent again when the media is back", () => {
-		const s = run(reach("playing"), { type: "rate", rate: 2 }, GONE).state; // setRate seq 2, never acknowledged
+		const s = run(reach("playing"), { type: "rate", rate: 2 }, GONE).state;
 		const r = act(s, status("playing", 52_000, { ack: 1, rate: 1 }));
 		expect(r.state.name).toBe("playing");
 		expect(r.commands).toContainEqual({ type: "setRate", rate: 2, seq: 3 });
 		expect(r.state.ctx.rate).toBe(2);
-		// Applied before the loss: nothing to send, the receiver's rate in force is taken.
 		const applied = act(s, status("playing", 52_000, { ack: 2, rate: 1.75 }));
 		expect(types(applied.commands)).toEqual(["cancelTimer", "startTimer"]);
 		expect(applied.state.ctx.rate).toBe(1.75);
@@ -625,11 +613,10 @@ describe("the position carried to the page", () => {
 		const sent = act(s, { type: "seek", at: 300_000 });
 		expect(sent.commands).toEqual([{ type: "seek", at: 300_000, seq: 2 }]);
 		s = sent.state;
-		s = run(s, status("playing", 51_000, { ack: 1 })).state; // in flight before the seek
+		s = run(s, status("playing", 51_000, { ack: 1 })).state;
 		expect(s.ctx.position).toBe(300_000);
 		const lostNow = run(s, GONE, GONE);
 		expect(lostNow.commands).toContainEqual({ type: "resumeLocal", at: 300_000, play: true, file: "current" });
-		// Once the receiver reports the seek applied, its positions count again.
 		s = run(s, status("playing", 301_000, { ack: 2 })).state;
 		expect(s.ctx.position).toBe(301_000);
 	});
@@ -708,7 +695,7 @@ describe("what was asked while loading is sent with the first status", () => {
 	it("pause, seek and rate", () => {
 		const s = run(reach("loading"), { type: "pause" }, { type: "seek", at: 120_000 }, { type: "rate", rate: 2 }).state;
 		const r = act(s, status("playing", 42_000));
-		expect(r.state.name).toBe("paused"); // what was asked; the receiver's report follows
+		expect(r.state.name).toBe("paused");
 		expect(r.commands).toEqual([
 			{ type: "cancelTimer", timer: "load" },
 			{ type: "seek", at: 120_000, seq: 2 },
@@ -748,7 +735,7 @@ describe("controls while the media plays on the receiver", () => {
 		const stale = act(r.state, status("playing", 51_000, { ack: 1 }));
 		expect(stale.state.name).toBe("paused");
 		expect(stale.state.ctx.playing).toBe(false);
-		expect(stale.state.ctx.position).toBe(51_000); // no seek pending: the position counts
+		expect(stale.state.ctx.position).toBe(51_000);
 		const applied = act(stale.state, status("paused", 51_200, { ack: 2 }));
 		expect(applied.state.name).toBe("paused");
 
@@ -759,7 +746,7 @@ describe("controls while the media plays on the receiver", () => {
 	});
 
 	it("a seek from ended leaves ended at once, and an older ended status doesn't bring it back", () => {
-		const s = reach("ended"); // seq 1, paused at the end
+		const s = reach("ended");
 		const r = act(s, { type: "seek", at: 100_000 });
 		expect(r.state.name).toBe("paused");
 		expect(r.commands).toEqual([{ type: "seek", at: 100_000, seq: 2 }]);
@@ -767,12 +754,10 @@ describe("controls while the media plays on the receiver", () => {
 		expect(stale.state.name).toBe("paused");
 		expect(stale.state.ctx.position).toBe(100_000);
 		expect(act(stale.state, status("paused", 100_000, { ack: 2 })).state.name).toBe("paused");
-		// Asked to play first: waiting for data at the new place.
 		const playing = run(s, { type: "play" }, { type: "seek", at: 100_000 }).state;
 		expect(playing.name).toBe("playing");
 		const fromEnd = run(s, { type: "seek", at: 1_000 }, { type: "play" }).state;
 		expect(fromEnd.name).toBe("playing");
-		// A rejoin that finds the media at the end sends the seek asked meanwhile, and leaves ended.
 		const back = run(reach("ended"), GONE, { type: "seek", at: 100_000 }, { type: "play" });
 		const after = act(back.state, status("ended", DURATION));
 		expect(after.state.name).toBe("buffering");
@@ -801,12 +786,11 @@ describe("controls while the media plays on the receiver", () => {
 	it("the rate in force follows the receiver's report, once it has applied what was asked", () => {
 		let s = run(reach("playing"), status("playing", 50_000, { rate: 2 })).state;
 		expect(s.ctx.rate).toBe(2);
-		s = run(s, { type: "rate", rate: 3 }).state; // seq 2
+		s = run(s, { type: "rate", rate: 3 }).state;
 		s = run(s, status("playing", 50_500, { ack: 1, rate: 2 })).state;
 		expect(s.ctx.rate).toBe(3);
-		s = run(s, status("playing", 51_000, { ack: 2, rate: 2.5 })).state; // the receiver clamped it
+		s = run(s, status("playing", 51_000, { ack: 2, rate: 2.5 })).state;
 		expect(s.ctx.rate).toBe(2.5);
-		// At load: the receiver's rate is taken, unless another was asked meanwhile.
 		expect(run(reach("loading"), status("playing", 42_000, { rate: 1.5 })).state.ctx.rate).toBe(1.5);
 		const asked = run(reach("loading"), { type: "rate", rate: 2 }, status("playing", 42_000, { rate: 1 }));
 		expect(asked.state.ctx.rate).toBe(2);
@@ -815,11 +799,6 @@ describe("controls while the media plays on the receiver", () => {
 });
 
 describe("the transition table is exhaustive", () => {
-	// One column per event (some types in several variants; `x:` = the same
-	// adapter event from another cast). In each cell: `.` ignored (same state
-	// object, no command), `~` handled and staying, or the next state:
-	// U unavailable, A available, C connecting, L loading, P playing,
-	// Z paused, B buffering, E ended, R reconnecting, D disconnecting, X error.
 	const other = (s: CastState) => s.ctx.castId + 1;
 	const COLUMNS: { key: string; type: CastEventType; make: (s: CastState) => CastEvent }[] = [
 		{ key: "cast", type: "cast", make: () => CAST },
@@ -914,11 +893,9 @@ describe("the transition table is exhaustive", () => {
 					expect(r.commands, where).toEqual([]);
 				} else {
 					expect(r.state.name, where).toBe(cell === "~" ? name : LETTERS[cell]);
-					// Every state reached keeps exactly its own timer armed.
 					expect(r.state.ctx.timer?.name ?? null, where).toBe(TIMER_OF[r.state.name]);
 				}
 			});
-			// The machine's own table agrees on what is ignored outright.
 			for (const type of EVENT_TYPES) {
 				const allIgnored = COLUMNS.every((c, i) => c.type !== type || cells[i] === ".");
 				expect(ignores(name, type), `${name} × ${type}`).toBe(allIgnored);
@@ -960,7 +937,6 @@ describe("events are validated, states never changed in place", () => {
 		expect(validEvent({ type: "cast", at: 3, playing: "yes", rate: Number.NaN })).toEqual({ type: "cast", at: 3, playing: false, rate: 1, audio: null });
 		expect(validEvent({ type: "cast", at: 1e20, playing: true, rate: 2 })).toEqual({ type: "cast", at: MAX_POSITION_MS, playing: true, rate: 2, audio: null });
 		expect(validEvent({ type: "cast", at: 3, playing: true, rate: 1, audio: { index: 1, lang: "ita", codec: "ac3" } })).toMatchObject({ audio: { index: 1, lang: "ita", codec: "ac3" } });
-		// A malformed track is no track (the file's default), never a cast refused.
 		expect(validEvent({ type: "cast", at: 3, playing: true, rate: 1, audio: { index: -1, lang: "ita", codec: "ac3" } })).toMatchObject({ audio: null });
 		expect(validEvent({ type: "audio", audio: null })).toEqual({ type: "audio", audio: null });
 		expect(validEvent({ type: "audio", audio: { index: 0, lang: "x y", codec: null } })).toBeNull();
@@ -1000,9 +976,6 @@ describe("events are validated, states never changed in place", () => {
 	});
 });
 
-// ---------------------------------------------------------------------------
-// Random event sequences (seeded): the machine is never stuck
-
 function mulberry32(seed: number): () => number {
 	let a = seed >>> 0;
 	return () => {
@@ -1020,7 +993,6 @@ const MEDIA: readonly RemoteMediaState[] = ["loading", "playing", "paused", "buf
 function randomEvent(rand: () => number, s: CastState): CastEvent {
 	const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)];
 	const at = () => Math.floor(rand() * 7_200_000);
-	// Mostly this cast; sometimes the one before, or one to come.
 	const cast = () => (rand() < 0.85 ? s.ctx.castId : Math.max(0, s.ctx.castId + pick([-1, 1, 2])));
 	const makers: (() => unknown)[] = [
 		() => ({ type: "cast", at: at(), playing: rand() < 0.5, rate: pick([1, 1.5, 3]) }),
@@ -1048,17 +1020,12 @@ function randomEvent(rand: () => number, s: CastState): CastEvent {
 		() => ({ type: "mediaStatus", cast: cast(), state: pick(MEDIA), at: at() }),
 		() => ({ type: "loadFailed", cast: cast(), reason: rand() < 0.2 ? "unsupported" : "error" }),
 		() => ({ type: "receiverGone", cast: cast() }),
-		// The armed timer fires (often: timeouts are how a silent world moves on)…
 		() => (s.ctx.timer ? { type: "timeout", timer: s.ctx.timer.name, id: s.ctx.timer.id } : { type: "timeout", timer: pick(TIMERS), id: 1 }),
 		() => (s.ctx.timer ? { type: "timeout", timer: s.ctx.timer.name, id: s.ctx.timer.id } : { type: "stop" }),
-		// …or a stale one arrives.
 		() => ({ type: "timeout", timer: pick(TIMERS), id: Math.floor(rand() * (s.ctx.timerSeq + 1)) }),
-		// Malformed input.
 		() => pick([{ type: "nope" }, { type: "seek", at: Number.NaN }, { type: "mediaStatus", cast: s.ctx.castId, state: "x", at: 1 }, { type: "receiverGone" }, null]),
-		// Another audio track (kept last: the makers above are picked by index).
 		() => ({ type: "audio", audio: pick([null, { index: 0, lang: "ita", codec: "ac3" }, { index: 1, lang: "eng", codec: "aac" }]) }),
 	];
-	// A third of the time, what moves a cast forward from here (so the walk goes deep, not only round the rest states).
 	const forward: Record<StateName, () => unknown> = {
 		unavailable: () => ({ type: "devices", available: true }),
 		available: () => (canStartCast(s) ? makers[0]() : { type: "format", key: "file-2", canCast: true }),
@@ -1075,7 +1042,6 @@ function randomEvent(rand: () => number, s: CastState): CastEvent {
 	return (rand() < 0.35 ? forward[s.name]() : pick(makers)()) as CastEvent;
 }
 
-/** Fire only the armed timers (the world goes silent): how many until rest? */
 function drain(s: CastState): number {
 	let n = 0;
 	while (!REST.includes(s.name)) {
@@ -1092,7 +1058,6 @@ function expectedMs(ctx: CastState["ctx"], timer: TimerName): number {
 }
 
 describe("random event sequences (seeded)", () => {
-	// Exhaustive random walk: ~2 s here, over 5 s on a loaded CI runner, so it gets a long timeout.
 	it("never get stuck, keep the timers in step with the host and always give playback back at the known position", () => {
 		const rand = mulberry32(0x5eed_ca57);
 		const visited = new Set<string>();
@@ -1104,9 +1069,9 @@ describe("random event sequences (seeded)", () => {
 		const LENGTH = 250;
 		for (let runIndex = 0; runIndex < RUNS; runIndex++) {
 			let s = initialState({ key: KEY, canCast: rand() < 0.9, devices: rand() < 0.5, config: { maxRejoins: runIndex % 3 } });
-			let local = true; // the page's player has playback
+			let local = true;
 			let lastSeq = 0;
-			const host = new Map<TimerName, number>(); // the timers the host runs
+			const host = new Map<TimerName, number>();
 			for (let i = 0; i < LENGTH; i++) {
 				const event = randomEvent(rand, s);
 				const valid = validEvent(event);
@@ -1117,7 +1082,6 @@ describe("random event sequences (seeded)", () => {
 				const where = `run ${runIndex} step ${i}: ${prev.name} × ${JSON.stringify(event)} → ${s.name}`;
 
 				if (valid && fromOtherCast(prev, valid)) {
-					// Another cast's event: dropped as it is.
 					otherCastSeen.add(prev.name);
 					expect(r.state, where).toBe(prev);
 					expect(r.commands, where).toEqual([]);
@@ -1126,7 +1090,6 @@ describe("random event sequences (seeded)", () => {
 					if (valid.type === "mediaStatus" && valid.state === "loading") loadingStatusSeen.add(prev.name);
 				}
 
-				// The host fires only armed timers: a matching timeout means that timer is gone.
 				if (valid?.type === "timeout" && host.get(valid.timer) === valid.id) host.delete(valid.timer);
 				let starts = 0;
 				for (const c of r.commands) {
@@ -1134,7 +1097,7 @@ describe("random event sequences (seeded)", () => {
 						case "startTimer":
 							starts++;
 							expect(c.ms, where).toBe(expectedMs(s.ctx, c.timer));
-							host.set(c.timer, c.id); // replaces a timer of the same name; any other must have been cancelled
+							host.set(c.timer, c.id);
 							break;
 						case "cancelTimer":
 							expect(host.has(c.timer), where).toBe(true);
@@ -1148,7 +1111,6 @@ describe("random event sequences (seeded)", () => {
 							expect(local, where).toBe(false);
 							expect(c.at, where).toBe(prev.ctx.position);
 							expect(c.play, where).toBe(prev.ctx.playing);
-							// The position is the old file's exactly when the cast ended because another file was opened.
 							expect(c.file, where).toBe(valid?.type === "format" && valid.key !== prev.ctx.fileKey ? "previous" : "current");
 							local = true;
 							break;
@@ -1171,14 +1133,11 @@ describe("random event sequences (seeded)", () => {
 				}
 				expect(starts, where).toBeLessThanOrEqual(1);
 
-				// The machine's timer is the host's timer, and the state's own.
 				const armed = s.ctx.timer;
 				expect(armed?.name ?? null, where).toBe(TIMER_OF[s.name]);
 				expect([...host.entries()], where).toEqual(armed ? [[armed.name, armed.id]] : []);
 
-				// Playback is remote exactly while casting.
 				expect(local, where).toBe(!isRemote(s));
-				// The playback state shown matches the play state asked for.
 				if (PLAYBACK.includes(s.name)) expect(s.ctx.playing, where).toBe(plays(s.name));
 				if (s.name === "error" && prev.name !== "error") expect(types(r.commands), where).toContain("showError");
 				if (prev.name === "available" && !canStartCast(prev)) expect(s.name, where).not.toBe("connecting");
@@ -1187,13 +1146,11 @@ describe("random event sequences (seeded)", () => {
 				expect(s.ctx.position >= 0 && s.ctx.position <= (s.ctx.duration ?? MAX_POSITION_MS), where).toBe(true);
 				expect(JSON.stringify(r), where).not.toContain(NAME);
 
-				// Never stuck: with no more events, the timers alone bring it back to rest.
 				const n = drain(s);
 				expect(n, where).toBeLessThanOrEqual(3);
 				maxDrain = Math.max(maxDrain, n);
 			}
 		}
-		// The walk went everywhere: every state, every (state, event type) pair, another cast's events and `loading` statuses in every state.
 		expect([...statesSeen].sort()).toEqual([...STATE_NAMES].sort());
 		const missing = STATE_NAMES.flatMap((n) => EVENT_TYPES.map((t) => `${n}|${t}`)).filter((k) => !visited.has(k));
 		expect(missing).toEqual([]);
@@ -1213,7 +1170,6 @@ describe("the audio track (the receiver plays the viewer's pick where it can)", 
 		expect(r.commands).toContainEqual({ type: "load", at: 42_000, play: true, rate: 1, audio: ENG, seq: 1 });
 		r = run(r.state, status("playing", 43_000), GONE, STARTED);
 		expect(r.commands.filter((c) => c.type === "load")).toEqual([{ type: "load", at: 43_000, play: true, rate: 1, audio: ENG, seq: 2 }]);
-		// A cast without one: the file's default.
 		expect(run(base(), CAST, STARTED).commands).toContainEqual({ type: "load", at: 42_000, play: true, rate: 1, audio: null, seq: 1 });
 	});
 
@@ -1230,7 +1186,6 @@ describe("the audio track (the receiver plays the viewer's pick where it can)", 
 		r = run(r.state, status("playing", 42_000));
 		expect(r.commands).toContainEqual({ type: "setAudio", audio: ITA, seq: s.ctx.seq + 1 });
 		expect(run(r.state, status("playing", 43_000)).commands.filter((c) => c.type === "setAudio")).toEqual([]);
-		// At rest a pick changes nothing: the next cast carries it.
 		expect(step(base(), { type: "audio", audio: ITA }).state).toEqual(base());
 	});
 
@@ -1252,7 +1207,6 @@ describe("the receiver's own controls (the TV's remote)", () => {
 		expect(r.state.name).toBe("paused");
 		expect(r.state.ctx).toMatchObject({ playing: false, position: 90_000 });
 		expect(r.commands.filter((c) => c.type !== "startTimer" && c.type !== "cancelTimer")).toEqual([]);
-		// Played again on the TV, then sought back while playing (seeking: buffering).
 		r = run(r.state, status("playing", 90_500, { ack }), status("buffering", 30_000, { ack }));
 		expect(r.state.name).toBe("buffering");
 		expect(r.state.ctx).toMatchObject({ playing: true, position: 30_000 });

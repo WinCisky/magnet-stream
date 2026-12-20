@@ -1,5 +1,3 @@
-//! A scriptable fake BitTorrent peer on 127.0.0.1, for tests.
-
 use crate::bencode::{self, Value};
 use crate::peerwire::{self, HANDSHAKE_LEN};
 use std::net::SocketAddr;
@@ -28,7 +26,6 @@ pub struct FakePeer {
     pub reqq: Option<u32>,
     pub metadata: Option<Vec<u8>>,
     pub corrupt_metadata: bool,
-    /// ut_metadata requests for the first block (one per fetch), shared by clones.
     pub metadata_fetches: Arc<AtomicUsize>,
 }
 
@@ -173,7 +170,6 @@ async fn serve(mut stream: TcpStream, peer: FakePeer) -> std::io::Result<()> {
     }
 }
 
-/// A syntactically valid single-file info dict with `num_pieces` pieces.
 pub fn fake_info_dict(num_pieces: usize) -> Vec<u8> {
     let pieces: Vec<u8> = (0..num_pieces * 20).map(|i| (i % 251) as u8).collect();
     bencode::encode(&Value::Dict(vec![
@@ -184,7 +180,6 @@ pub fn fake_info_dict(num_pieces: usize) -> Vec<u8> {
     ]))
 }
 
-/// A minimal v2-only info dict (BEP 52): one file in a `file tree`.
 pub fn fake_v2_info_dict() -> Vec<u8> {
     let root = vec![7u8; 32];
     let file = Value::Dict(vec![(

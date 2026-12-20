@@ -16,7 +16,6 @@ describe("webGpuFlickers", () => {
 	});
 });
 
-/** "strf", size 40, then a BITMAPINFOHEADER whose biCompression is `tag`. */
 function strf(tag: string): Uint8Array {
 	const b = new Uint8Array(48);
 	b.set([0x73, 0x74, 0x72, 0x66, 40, 0, 0, 0, 40, 0, 0, 0]);
@@ -44,7 +43,7 @@ describe("fixAviFourcc", () => {
 		fixAviFourcc(late, 2 * 1024 * 1024);
 		expect(tagOf(late)).toBe("xvid");
 		const audio = strf("xvid");
-		audio[8] = 18; // a WAVEFORMATEX, not a BITMAPINFOHEADER
+		audio[8] = 18;
 		fixAviFourcc(audio, 0);
 		expect(tagOf(audio)).toBe("xvid");
 	});
@@ -59,9 +58,9 @@ describe("normalizeSubtitle", () => {
 	});
 
 	it("reads Windows-1252 and UTF-16 files", () => {
-		const latin1 = Uint8Array.from([0x50, 0x65, 0x72, 0x63, 0x68, 0xe9, 0x20, 0x70, 0x69, 0xf9]); // "Perché più"
+		const latin1 = Uint8Array.from([0x50, 0x65, 0x72, 0x63, 0x68, 0xe9, 0x20, 0x70, 0x69, 0xf9]);
 		expect(text(normalizeSubtitle(latin1))).toBe("Perché più\n\n");
-		const utf16 = Uint8Array.from([0xff, 0xfe, 0x43, 0x00, 0xe0, 0x00]); // "Cà"
+		const utf16 = Uint8Array.from([0xff, 0xfe, 0x43, 0x00, 0xe0, 0x00]);
 		expect(text(normalizeSubtitle(utf16))).toBe("Cà\n\n");
 		expect(text(normalizeSubtitle(new TextEncoder().encode("già\n")))).toBe("già\n\n");
 	});

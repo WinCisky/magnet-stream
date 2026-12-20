@@ -1,29 +1,16 @@
-//! The handshake gate (docs/tunnel-protocol.md › How the info-hash is bound
-//! to a connection): the gateway writes the 68-byte BitTorrent handshake on
-//! the client's behalf and relays nothing, either way, until the remote's
-//! bytes are a valid handshake for the same info-hash. Pure function over
-//! the bytes read so far, so it is tested without sockets.
-
 use super::codec::fail_reason;
 use crate::peerwire::{HANDSHAKE_LEN, PROTOCOL};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gate {
-    /// A valid prefix so far: read more.
     NeedMore,
-    /// A valid handshake for the info-hash; `buf[HANDSHAKE_LEN..]` is
-    /// peer-wire stream that came with it.
     Accepted {
         reserved: [u8; 8],
         peer_id: [u8; 20],
     },
-    /// Not a BitTorrent handshake for this torrent: the `failed` reason.
     Rejected(u8),
 }
 
-/// Judge the remote's first bytes. Fails as soon as a byte departs from the
-/// protocol string (an HTTP or SSH banner fails on its first byte), and
-/// checks the info-hash once all 68 bytes are in.
 pub fn check(buf: &[u8], info_hash: &[u8; 20]) -> Gate {
     let prefix_len = 1 + PROTOCOL.len();
     let seen = buf.len().min(prefix_len);
@@ -46,27 +33,18 @@ pub fn check(buf: &[u8], info_hash: &[u8; 20]) -> Gate {
     Gate::Accepted { reserved, peer_id }
 }
 
-/// The inbound side of the gate (an announced session, docs/tunnel-protocol.md
-/// › Announce and inbound connections): the remote speaks first, and its
-/// handshake must name an info-hash a session announces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Inbound {
     NeedMore,
-    /// `buf[HANDSHAKE_LEN..]` is peer-wire stream that came with it.
     Accepted {
         info_hash: [u8; 20],
         reserved: [u8; 8],
         peer_id: [u8; 20],
     },
-    /// Not a BitTorrent handshake: closed without a reply.
     NotBitTorrent,
-    /// A handshake for an info-hash no session announces: closed without a reply.
     NoSession,
 }
 
-/// Judge an inbound remote's first bytes: the protocol string byte by byte,
-/// then the info-hash against `announced` as soon as its 20 bytes are in
-/// (before the peer id), then the whole 68 bytes.
 pub fn check_inbound(buf: &[u8], announced: impl Fn(&[u8; 20]) -> bool) -> Inbound {
     let prefix_len = 1 + PROTOCOL.len();
     let seen = buf.len().min(prefix_len);

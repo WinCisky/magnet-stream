@@ -1,24 +1,15 @@
-// A BEP 3 HTTP tracker for tests (compact answers, IPv4): remembers who
-// announced each info-hash and answers with the others. `stopped` removes
-// the announcer. Every announce is recorded, so tests can check what a
-// gateway announced, and when.
-
 import http from "node:http";
 
 export interface TrackerAnnounce {
-	/** Info-hash, lowercase hex. */
 	infoHash: string;
-	/** `ip:port` the announcer says it listens on (the request's source IP). */
 	peer: string;
 	port: number;
 	left: number;
-	/** `started`, `stopped`, `completed`, or `` for a regular announce. */
 	event: string;
 	at: number;
 }
 
 export interface FakeTracker {
-	/** `http://<host>:<port>/announce` (host 127.0.0.1 by default) */
 	url: string;
 	announces: TrackerAnnounce[];
 	close(): Promise<void>;
@@ -26,9 +17,7 @@ export interface FakeTracker {
 
 export interface FakeTrackerOptions {
 	port?: number;
-	/** Announce interval it answers, in seconds (default 60). */
 	interval?: number;
-	/** IPv4 address to listen on (default 127.0.0.1; the uTP interop e2e uses a host-only Docker bridge). */
 	host?: string;
 }
 
@@ -88,7 +77,6 @@ export function startFakeTracker(opts: FakeTrackerOptions = {}): Promise<FakeTra
 	});
 }
 
-/** Percent-decoded bytes (the info-hash is binary). */
 function percentBytes(text: string): Uint8Array | undefined {
 	const out: number[] = [];
 	for (let i = 0; i < text.length; i++) {

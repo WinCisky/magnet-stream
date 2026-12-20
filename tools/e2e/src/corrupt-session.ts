@@ -1,16 +1,3 @@
-// Hermetic end-to-end test of a swarm with a peer that corrupts (M3-02,
-// docs/architecture.md §Chunk recovery › Verification): two honest fake
-// peers and one that serves corrupted blocks, the gateway under `wrangler
-// dev`, and the engine's connection manager downloading the whole torrent.
-// Every piece handed over must be the source's bytes; the corrupting peer
-// is banned after two failed pieces and never dialled again (even when
-// named again); the honest peers, which shared mixed pieces with it, keep
-// their standing. Run once for a v1 torrent and once for a v2 one.
-//
-//   npm run e2e:corrupt -w tools/e2e
-//   E2E_GATEWAY_URL=http://127.0.0.1:8787 npm run e2e:corrupt -w tools/e2e   (a running wrangler dev with ALLOW_PRIVATE_PEERS=1)
-//   E2E_GATEWAY=vps npm run e2e:corrupt -w tools/e2e   (through the VPS gateway, services/seeders, instead of wrangler dev)
-
 import { ConnectionManager, parseInfoDict } from "@magnet-stream/engine";
 import { makeTorrent, startFakePeer, type FakePeer, type FakeTorrent } from "@magnet-stream/fake-peer";
 import { gatewayKind, startGateway, type WranglerDev } from "@magnet-stream/harness";
@@ -23,7 +10,6 @@ let failed = false;
 
 async function scenario(base: string, label: string, torrent: FakeTorrent): Promise<void> {
 	const meta = await parseInfoDict(torrent.info, torrent.infoHashHex);
-	// A shallow queue spreads each piece over several peers: mixed pieces.
 	const [honestA, honestB, corrupt] = await Promise.all([
 		startFakePeer({ torrent, reqq: 8 }),
 		startFakePeer({ torrent, reqq: 8 }),
@@ -41,7 +27,6 @@ async function scenario(base: string, label: string, torrent: FakeTorrent): Prom
 			const expected = torrent.data.subarray(piece * meta.pieceLength, piece * meta.pieceLength + data.length);
 			if (!Buffer.from(data).equals(Buffer.from(expected))) mismatched++;
 			delivered++;
-			// Once banned, a peer naming it again (as pex would) must not bring it back.
 			if (!renamed && mgr.book.isBanned(corrupt.addr)) {
 				renamed = true;
 				mgr.addPeers([corrupt.addr], "pex");

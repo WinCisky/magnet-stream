@@ -1,46 +1,26 @@
-// The three numbers every delivery phase is judged on (docs/architecture.md
-// §Risks, open questions and delivery; docs/measurements.md):
-//
-//   1. seconds from pasting the magnet to the first verified piece
-//      (the lookup, then from opening the video; the time spent choosing a
-//      file is not counted), for videos not saved before;
-//   2. sustained MB/s: bytes received over the time spent recovering;
-//   3. billed Cloudflare requests per GB: (WebSocket upgrades + messages
-//      sent / 20) per 10^9 bytes received.
-//
-// Units are decimal (MB = 10^6 bytes, GB = 10^9 bytes). Computed in the
-// browser from the diagnostics records; nothing is sent anywhere.
-
 import type { RecoveryRecord } from "./records";
 
-/** Durable Object WebSocket billing: 20 incoming messages are 1 request. */
 export const MESSAGES_PER_REQUEST = 20;
-/** Budget agreed for M2 (decision OQ-19): at most 40 billed requests per GB. */
 export const REQUESTS_PER_GB_BUDGET = 40;
 const MB = 1e6;
 const GB = 1e9;
 
 export interface PhaseMetrics {
-	/** Recoveries that contributed to at least one number. */
 	recoveries: number;
 	firstPieceSeconds: { median: number | null; p90: number | null; n: number };
 	sustainedMBps: number | null;
 	billedRequestsPerGB: number | null;
-	/** Billed requests and bytes behind the per-GB figure. */
 	billed: { requests: number; upgrades: number; messages: number; bytes: number };
 	budgetPerGB: number;
-	/** null without data. */
 	withinBudget: boolean | null;
 }
 
-/** ms from paste to the first verified piece, or null if unknown or resumed. */
 export function firstPieceMs(r: RecoveryRecord): number | null {
 	const first = r.milestones.firstPiece;
 	if (first === null || r.traits.freshStart !== true) return null;
 	return (r.lookupMs ?? 0) + first;
 }
 
-/** Billed requests charged to one recovery (null without tunnel counters). */
 export function billedRequests(r: RecoveryRecord): number | null {
 	if (!r.tunnel) return null;
 	return r.tunnel.upgrades + r.tunnel.messages / MESSAGES_PER_REQUEST;
@@ -72,11 +52,6 @@ export function phaseMetrics(recoveries: readonly RecoveryRecord[]): PhaseMetric
 	};
 }
 
-/**
- * One row for the real-world table of docs/measurements.md, from one
- * recovery. Anonymous: rounded sizes, no hash, name, magnet or address.
- * Columns: date | build | file size | peers (known / delivered) | first piece s | MB/s | requests/GB | outcome
- */
 export function measurementRow(r: RecoveryRecord, build: string): string {
 	const first = firstPieceMs(r);
 	const mbps = r.transfer.recoveringMs > 0 ? r.transfer.bytes / MB / (r.transfer.recoveringMs / 1000) : null;

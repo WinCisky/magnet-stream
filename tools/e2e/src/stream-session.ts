@@ -1,26 +1,3 @@
-// Streaming service worker and native playback (M3-05): an MP4 recovered
-// through the tunnel plays in a plain <video> over /stream/<ih>/<file>,
-// a seek to data not recovered yet moves the recovery there and playback
-// resumes, the worker answers ranges (206), plain requests (200),
-// unsatisfiable ranges (416) and invalid targets (404), and the download
-// link (the same URL, `?download=1`) saves the same bytes. The page is cross-origin isolated on its first
-// load from the server's headers, and the streaming worker is the only one.
-//
-// Player integration (M3-06): the native player is chosen from the file's
-// codecs (VP9 in MP4), playback starts only with ~10 s verified and resumes
-// after the seek only with 5 s verified, the picker's window follows the
-// video's bitrate, and the page requests nothing outside the site, the
-// gateway and the discovery service.
-//
-//   chromium (system or CHROMIUM_PATH) + a paced fake peer + /peers stub + wrangler dev + the site's production build
-//
-// The video is tools/e2e/fixtures/clip-vp9.mp4 with its samples spread
-// apart (mp4-spread.ts): 40 s of VP9 (which every
-// Chromium build decodes, Playwright's included) in MP4, index at the end,
-// made with
-//   ffmpeg -f lavfi -i testsrc2=size=320x180:rate=24:duration=40 -c:v libvpx-vp9 -b:v 200k -g 48 \
-//     -deadline good -cpu-used 4 -pix_fmt yuv420p -map_metadata -1 -fflags +bitexact -flags:v +bitexact -f mp4 clip-vp9.mp4
-
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
@@ -33,7 +10,6 @@ import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, ty
 
 const FIXTURE = new URL("../fixtures/clip-vp9.mp4", import.meta.url);
 const DURATION_S = 40;
-/** Where the seek lands (seconds): ArrowRight skips 10 s, three times from the first seconds. */
 const SKIPS = 3;
 
 const chromiumPath = findChromium();
@@ -47,7 +23,6 @@ let site: Server | undefined;
 let siteDir: string | undefined;
 let failed = false;
 
-// Browser-side code runs in page.evaluate: these are the few DOM shapes it uses.
 type Video = { currentTime: number; paused: boolean; readyState: number; src: string; error: { code: number } | null };
 type Win = {
 	crossOriginIsolated: boolean;
@@ -62,15 +37,10 @@ type Win = {
 };
 
 async function main(): Promise<void> {
-	// 16 KiB between samples: about 16 MiB, so a seek of 30 s is a jump of
-	// about 12 MiB and gets its own range request (mp4-spread.ts).
 	const content = spreadSamples(new Uint8Array(readFileSync(FIXTURE)), 16 * 1024);
 	const torrent = makeTorrent({ content, name: "clip.mp4", pieceLength: 256 * 1024 });
 	const sha = createHash("sha256").update(content).digest("hex");
-	// One 16 KiB block every 20 ms: about 20 s for the whole file, so a seek
-	// soon after playback starts lands on data not recovered yet.
 	const peer = await startFakePeer({ torrent, blockGapMs: 20 });
-	// The speed checks (step 7) swap in a slower peer for their own recovery.
 	let peers = [peer.addr];
 	const stub = await startPeersStub(() => peers);
 	try {
@@ -102,7 +72,6 @@ async function main(): Promise<void> {
 			streamed.push({ status: res.status(), range: res.request().headers()["range"] ?? null, contentRange: h["content-range"] ?? null, type: h["content-type"] ?? null, ranges: h["accept-ranges"] ?? null });
 		});
 
-		// 1. Isolated on the first load, from the headers alone; the streaming worker takes control.
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
 		check(await page.evaluate(() => (globalThis as unknown as Win).crossOriginIsolated), "the page isn't cross-origin isolated on its first load");
 		await waitUntil(() => page.evaluate(() => (globalThis as unknown as Win).navigator.serviceWorker.controller !== null), 10_000, "the streaming worker never took control");
@@ -113,25 +82,19 @@ async function main(): Promise<void> {
 		check(workers.controller.endsWith("/stream-sw.js"), `controlled by ${workers.controller}`);
 		check(workers.all.length === 1 && workers.all[0].endsWith("/stream-sw.js"), `service workers: ${workers.all.join(" ")}`);
 
-		// 2. Open the MP4: the native player plays it from /stream/.
 		const box = page.locator('textarea[aria-label="Magnet link"]');
 		await box.waitFor({ timeout: 30_000 });
 		await box.click();
 		await page.keyboard.insertText(torrent.magnet);
 		await page.locator('button[aria-label="Search"]').click();
 		const openedAt = Date.now();
-		// The progress block keeps its height from the first snapshot (the piece count is known and the
-		// piece map is drawn: the player page opens after the file list) to complete (design §5.4, U3-02):
-		// its height is polled every ~200 ms from there on, and max - min must stay within 0.5 px.
 		await page.locator('[data-testid="progress-block"] [aria-label^="Piece map"]').waitFor({ state: "attached", timeout: 60_000 });
 		const watcher = watchBlockHeight(page);
-		// The speed tag (design §5.4, U3-03): every change it goes through, recorded in the page.
 		await page.evaluate(watchTag);
 		const video = page.locator('video[src^="/stream/"]');
 		await video.waitFor({ state: "attached", timeout: 60_000 });
 		const src = await video.getAttribute("src");
 		check(src === `/stream/${torrent.infoHashHex}/0`, `video src ${src}`);
-		// The big play button in the middle of the picture.
 		await page.locator('button.size-16[aria-label="Play"]').click();
 		try {
 			await waitUntil(async () => (await state(page)).time > 1, 60_000, "the native player never played");
@@ -147,8 +110,6 @@ async function main(): Promise<void> {
 		check((await region.getAttribute("data-player")) === "native", `player: ${await region.getAttribute("data-player")}`);
 		const startHold = ((await region.getAttribute("data-buffered")) ?? "").split(" ")[0];
 		check(/^start:(end|\d+\.\d)$/.test(startHold) && (startHold === "start:end" || Number(startHold.slice(6)) >= 9.9), `start hold: ${startHold}`);
-		// The player's download control (design §6) is there before the file is complete:
-		// aria-disabled (not disabled: it stays focusable), with its tooltip, and no link target yet.
 		const downloadLink = page.getByRole("link", { name: "Download clip.mp4" });
 		check((await downloadLink.getAttribute("aria-disabled")) === "true", "the download control isn't aria-disabled before the file is complete");
 		check((await downloadLink.getAttribute("href")) === null, "the pending download control already has a link target");
@@ -158,9 +119,7 @@ async function main(): Promise<void> {
 		const tooltip = (await page.getByRole("tooltip").first().innerText()).trim();
 		check(/^Available when fully downloaded · \d{1,3} %$/.test(tooltip), `the pending download tooltip: ${tooltip}`);
 		check((await page.getByRole("button", { name: "Search another magnet" }).count()) === 0, "the player page still has the search button");
-		// The tooltip lives inside the player frame (the only thing shown in full screen).
 		check((await page.locator('[aria-label="Video player"] [role="tooltip"]').count()) === 1, "the download tooltip isn't portaled into the player frame");
-		// Keyboard: it is focusable too (not `disabled`), and focus shows the tooltip.
 		await page.mouse.move(2, 2);
 		await page.getByRole("tooltip").waitFor({ state: "hidden", timeout: 5_000 });
 		await downloadLink.focus();
@@ -169,15 +128,11 @@ async function main(): Promise<void> {
 		check((await downloadLink.evaluate((el) => el === el.ownerDocument.activeElement)), "the pending download control can't be focused with the keyboard");
 		await page.getByRole("tooltip").waitFor({ timeout: 5_000 });
 		await downloadLink.blur();
-		// 3. Seek ahead, past what's recovered: the read moves the recovery there, playback resumes.
 		const before = await percent(page);
 		const from = (await state(page)).time;
 		for (let i = 0; i < SKIPS; i++) await page.keyboard.press("ArrowRight");
 		const target = Math.min(DURATION_S - 4, from + SKIPS * 10);
 		const seekedAt = Date.now();
-		// The worker is stopped while the seek's range waits for its pieces (as
-		// the browser may do to an idle worker, or an update replacing it): the
-		// response breaks, and playback carries on without an error.
 		await new Promise((r) => setTimeout(r, 1_000));
 		const cdp = await context.newCDPSession(page);
 		await cdp.send("ServiceWorker.enable");
@@ -189,14 +144,12 @@ async function main(): Promise<void> {
 		const resumeMs = Date.now() - seekedAt;
 		const resumes = ((await region.getAttribute("data-buffered")) ?? "").split(" ").filter((h) => h.startsWith("resume:"));
 		check(resumes.length >= 1 && resumes.every((h) => h === "resume:end" || Number(h.slice(7)) >= 4.9), `resume holds: ${resumes.join(" ")}`);
-		// The picker's window: 30 s at the video's bitrate (its size over its 40 s).
 		const bitrate = Math.round(torrent.totalLength / DURATION_S);
 		const windowLine = page.getByTestId("playback-window");
 		await waitUntil(async () => Number(await windowLine.getAttribute("data-bitrate")) > 0, 10_000, "the bitrate never reached the recovery");
 		const windowBytes = Number(await windowLine.getAttribute("data-window-bytes"));
 		check(Math.abs(windowBytes - 30 * bitrate) <= 30 * bitrate * 0.02, `window ${windowBytes} B, expected about ${30 * bitrate} B (30 s at ${bitrate} B/s)`);
 
-		// 4. Ranges from the worker, as the player asked them.
 		const partial = streamed.filter((r) => r.status === 206);
 		check(partial.length >= 2, `expected range responses, got ${JSON.stringify(streamed)}`);
 		for (const r of partial) {
@@ -209,9 +162,6 @@ async function main(): Promise<void> {
 		check(spread <= 0.5, `the progress block's height changed at ${DESKTOP.width}x${DESKTOP.height}: ${Math.min(...polled)} to ${Math.max(...polled)} px over ${polled.length} samples`);
 		mobile.push({ when: "complete", height: await blockHeightAt(page, MOBILE) });
 		check(mobile.every((h) => h.height > 0 && Math.abs(h.height - mobile[0].height) <= 0.5), `the progress block's height changed at ${MOBILE.width}x${MOBILE.height}: ${mobile.map((h) => `${h.when} ${h.height}`).join(", ")}`);
-		// A healthy swarm: the fake peer is about twice as fast as the video needs, so the tag turns
-		// green-ish (level ≥ 0.6, ratio ≥ 1.2: some margin under the ~1.9 measured) before the file
-		// completes, then "Complete"; on line 1 of the progress block.
 		const tag = page.locator('[data-testid="progress-block"] [data-testid="progress-headline"] [data-testid="speed-tag"]');
 		await page.locator('[data-testid="speed-tag"][data-state="complete"]').waitFor({ timeout: 5_000 });
 		const tags = await tagLog(page);
@@ -222,7 +172,6 @@ async function main(): Promise<void> {
 		check(tags.at(-1)?.state === "complete" && tags.at(-1)?.level === 1, `the tag at the end: ${JSON.stringify(tags.at(-1))}`);
 		check((await tag.count()) === 1, "the speed tag isn't on line 1 of the progress block");
 		check((await tag.getByRole("button").innerText()).trim() === "Complete", `the complete tag reads ${await tag.getByRole("button").innerText()}`);
-		// To the right of the percent on desktop, under it (centred) on mobile.
 		const tagBesides = await tagPlacement(page);
 		await page.setViewportSize(MOBILE);
 		await new Promise((r) => setTimeout(r, 300));
@@ -232,7 +181,6 @@ async function main(): Promise<void> {
 		check(tagUnder === "under", `at ${MOBILE.width}x${MOBILE.height} the tag is ${tagUnder} the percent`);
 		const tagSummary = `tag: ${rated.length} rate samples, highest level ${Math.max(...rated.map((t) => t.level)).toFixed(2)} (ratio ${Math.max(...rated.map((t) => t.ratio)).toFixed(2)}), then complete`;
 
-		// 5. The worker's answers, from the page.
 		const ih = torrent.infoHashHex;
 		const size = torrent.totalLength;
 		const answers = await page.evaluate(
@@ -271,8 +219,6 @@ async function main(): Promise<void> {
 		check(answers.disposition === `attachment; filename="clip.mp4"; filename*=UTF-8''clip.mp4`, `download disposition: ${answers.disposition}`);
 		for (const k of ["invalidHash", "shortHash", "badIndex", "notOpen", "otherTorrent"] as const) check(answers[k] === 404, `${k}: ${answers[k]}, expected 404`);
 
-		// 6. The download control, enabled now, saves the same bytes (the controls are shown by moving over the player).
-		// The bar hides itself 2.5 s after the pointer last moved over the player while it plays: show it again right before the click.
 		await waitUntil(
 			async () => {
 				await region.hover();
@@ -289,13 +235,9 @@ async function main(): Promise<void> {
 		const savedSha = saved ? createHash("sha256").update(readFileSync(saved)).digest("hex") : "";
 		check(download.suggestedFilename() === "clip.mp4", `download named ${download.suggestedFilename()}`);
 		check(savedSha === sha, "the downloaded file differs from the video");
-		// A second press while the first save's frame is alive starts nothing more.
 		await downloadLink.dispatchEvent("click");
 		await downloadLink.dispatchEvent("click");
 		check((await page.locator('iframe[hidden][src^="/stream/"]').count()) <= 1, "pressing Download again started another save");
-		// 7. Playback speed, on a fresh recovery (its own browsing session) from a
-		// slower peer (about 50 s for the file): the picker's window is reported
-		// throughout the checks.
 		const slow = await startFakePeer({ torrent, blockGapMs: 50 });
 		peers = [slow.addr];
 		try {
@@ -321,10 +263,8 @@ async function main(): Promise<void> {
 const DESKTOP = { width: 1280, height: 720 };
 const MOBILE = { width: 375, height: 667 };
 
-/** A state of the tag and when it began (page clock, ms). */
 type TagSample = { state: string; level: number; ratio: number; escalation: string; at: number };
 
-/** In the page: records each new state of the speed tag (state, level, ratio, escalation) in `__tagLog`. */
 function watchTag(): void {
 	type El = { getAttribute(n: string): string | null };
 	const w = globalThis as unknown as {
@@ -348,7 +288,6 @@ async function tagLog(page: Page): Promise<TagSample[]> {
 	return page.evaluate(() => (globalThis as unknown as { __tagLog?: TagSample[] }).__tagLog ?? []);
 }
 
-/** Where the speed tag sits relative to the "% recovered" text: "right" (same line), "under" (centred below it) or what it is. */
 async function tagPlacement(page: Page): Promise<string> {
 	const line = page.getByTestId("progress-headline");
 	const p = await line.locator("p").first().boundingBox();
@@ -360,15 +299,10 @@ async function tagPlacement(page: Page): Promise<string> {
 	return `elsewhere (${JSON.stringify(t)} vs ${JSON.stringify(p)})`;
 }
 
-/** The progress block's height in px (-1: not there). */
 async function blockHeight(page: Page): Promise<number> {
 	return (await page.getByTestId("progress-block").boundingBox())?.height ?? -1;
 }
 
-/**
- * Polls the block's height (~200 ms) until stopped. `pause()` / `resume()` bracket a viewport change;
- * a sample that overlaps one (it started or ended in a different epoch) is dropped.
- */
 function watchBlockHeight(page: Page): { pause(): void; resume(): void; stop(): Promise<number[]> } {
 	const heights: number[] = [];
 	let epoch = 0;
@@ -399,7 +333,6 @@ function watchBlockHeight(page: Page): { pause(): void; resume(): void; stop(): 
 	};
 }
 
-/** The same at another viewport, then back to the current one (the text refreshes about once a second). */
 async function blockHeightAt(page: Page, size: { width: number; height: number }, watcher?: { pause(): void; resume(): void }): Promise<number> {
 	const before = page.viewportSize() ?? DESKTOP;
 	watcher?.pause();
@@ -419,7 +352,6 @@ async function state(page: Page): Promise<{ time: number; paused: boolean; error
 	});
 }
 
-/** "37.5% recovered" on the video page (0 until shown). */
 async function percent(page: Page): Promise<number> {
 	const text = await page
 		.locator("p", { hasText: "recovered" })
@@ -453,18 +385,6 @@ main()
 	})
 	.finally(() => process.exit(failed ? 1 : 0));
 
-/**
- * 7. Playback speed (UX-04, design §6.2) in a new browsing session: a
- * fresh recovery, so the picker reports its window while the checks run.
- * Before the first play: Shift+> twice → 1.5×, then ⚙ › Speed › preset 3
- * (the desktop sub-menu), then at 375×667 the panel in place of the list
- * (preset 2, back row), then in full screen. The menu and the panel stay
- * inside the player frame. The <video> follows with its pitch kept, the
- * rate is kept in sessionStorage, the picker's window (30 s at the
- * bitrate) grows with it, and playback starts at that rate and keeps it
- * across a seek. `-- --speed-screenshots <dir>` saves the open panel at
- * 1920×1080, 375×667 and in full screen.
- */
 async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bitrate: number): Promise<string> {
 	type RateVideo = { playbackRate: number; defaultPlaybackRate: number; preservesPitch: boolean; currentTime: number };
 	type RateWin = {
@@ -477,7 +397,6 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 	const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
 	const page = await context.newPage();
 	const shoot = async (name: string) => {
-		// After the buttons' 150 ms transition.
 		if (shots) await page.waitForTimeout(400).then(() => page.screenshot({ path: join(shots, name) }));
 	};
 	try {
@@ -499,7 +418,6 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 		const focused = () => page.evaluate(() => (globalThis as unknown as RateWin).document.activeElement?.tagName ?? "none");
 		const windowLine = page.getByTestId("playback-window");
 		const windows: string[] = [];
-		/** The picker's window and the bitrate it was given follow the rate (within 2 %). */
 		const windowAt = async (rate: number, timeoutMs = 15_000) => {
 			let last = "";
 			const ok = await waitUntil(
@@ -524,7 +442,6 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 			check(m.kept === String(rate), `speed after ${how}: sessionStorage has ${m.kept}`);
 			check((await region.getAttribute("data-rate")) === String(rate), `speed after ${how}: the player reports ${await region.getAttribute("data-rate")}`);
 		};
-		/** The open menus lie inside the player frame (design §6.1; in full screen nothing else shows). */
 		const inFrame = async (where: string) => {
 			const frameBox = await region.boundingBox();
 			const menus = page.locator('[data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"]');
@@ -534,7 +451,6 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 				check(ok, `${where}: a settings menu lies outside the player frame: ${JSON.stringify(b)} in ${JSON.stringify(frameBox)}`);
 			}
 		};
-		/** Below `sm`, out of full screen, the frame (about 190 px tall) can't hold the menu's 44 px rows: it opens over the page, whole in the viewport. */
 		const inViewport = async (where: string) => {
 			const size = page.viewportSize();
 			const menus = page.locator('[data-slot="dropdown-menu-content"]');
@@ -546,16 +462,13 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 			}
 		};
 
-		// The bitrate is known once the browser read the index: 1×.
 		await windowAt(1, 40_000);
 		check((await media()).rate === 1, "speed: not 1× at first");
-		// Keyboard, anywhere on the page: Shift+> twice.
 		await page.keyboard.press("Shift+Period");
 		await page.keyboard.press("Shift+Period");
 		await atRate(1.5, "Shift+> twice");
 		await windowAt(1.5);
 
-		// ⚙ › Speed (a sub-menu on desktop) › preset 3.
 		await region.hover();
 		await page.getByRole("button", { name: "Settings" }).click();
 		const speedRow = page.getByRole("menuitem", { name: /^Speed/ });
@@ -572,23 +485,19 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 		check((await page.getByRole("button", { name: "Faster" }).isDisabled()) && !(await page.getByRole("button", { name: "Slower" }).isDisabled()), "+ isn't disabled at 3× (or − is)");
 		await inFrame("1920x1080");
 		await shoot("speed-panel-1920x1080.png");
-		// The slider's arrows: one step of 0.05 down.
 		await page.locator('[data-testid="playback-speed"] [role="slider"]').focus();
 		await page.keyboard.press("ArrowLeft");
 		await atRate(2.95, "← on the slider");
 		check((await page.getByRole("radio", { name: "3", exact: true }).getAttribute("aria-checked")) === "false", "preset 3 still highlighted at 2.95×");
-		// + to the end disables it: focus goes to the slider, not to the page.
 		await page.getByRole("button", { name: "Faster" }).click();
 		await atRate(3, "+ to 3×");
 		check((await focused()) !== "BODY", "focus fell to the page when + reached 3×");
-		// Back: to the Speed row, focused.
 		await page.getByRole("menuitem", { name: "Back to settings" }).click();
 		await panel.waitFor({ state: "detached", timeout: 5_000 });
 		check((await speedRow.evaluate((el) => el === el.ownerDocument.activeElement)), "Back didn't focus the Speed row");
 		await page.keyboard.press("Escape");
 		await speedRow.waitFor({ state: "detached", timeout: 5_000 });
 
-		// Mobile: the panel replaces the list, with a back row.
 		await page.setViewportSize({ width: 375, height: 667 });
 		await region.hover();
 		await page.getByRole("button", { name: "Settings" }).click();
@@ -606,7 +515,6 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 		await page.keyboard.press("Escape");
 		await page.setViewportSize({ width: 1920, height: 1080 });
 
-		// Full screen: the menus stay in the frame (the only thing shown).
 		await page.mouse.move(5, 5);
 		await page.keyboard.press("f");
 		await waitUntil(() => page.evaluate(() => (globalThis as unknown as RateWin).document.fullscreenElement !== null), 5_000, "speed: full screen didn't start");
@@ -619,7 +527,6 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 		await page.keyboard.press("Escape");
 		await page.evaluate(() => (globalThis as unknown as RateWin).document.exitFullscreen());
 
-		// Playback starts at that rate, and a seek keeps it.
 		await region.hover();
 		await page.locator('button.size-16[aria-label="Play"]').click();
 		await waitUntil(async () => (await media()).time > 1, 60_000, "speed: the native player never played");

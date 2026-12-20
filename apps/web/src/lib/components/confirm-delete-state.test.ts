@@ -1,6 +1,3 @@
-// ConfirmDelete's logic (U2-04): arming, the timeout, the guard against a
-// double click or a held key, disabled, and one armed confirmation per page.
-
 import { describe, expect, it } from "vitest";
 import { CONFIRM_GUARD_MS, CONFIRM_MS, ConfirmGroup, ConfirmState, type ConfirmClock, type ConfirmPhase } from "./confirm-delete-state";
 
@@ -63,7 +60,6 @@ describe("ConfirmState", () => {
 		let release!: () => void;
 		const running = state.confirm(() => new Promise<void>((ok) => (release = ok)));
 		expect(state.phase).toBe("working");
-		// The timeout no longer applies while working.
 		advance(CONFIRM_MS);
 		expect(state.phase).toBe("working");
 		release();
@@ -96,7 +92,6 @@ describe("ConfirmState", () => {
 		expect(group.armed).toBe(b.state);
 		b.state.destroy();
 		expect(group.armed).toBeNull();
-		// Another group is independent.
 		const c = setup();
 		c.state.ask(false);
 		expect(c.state.phase).toBe("confirm");

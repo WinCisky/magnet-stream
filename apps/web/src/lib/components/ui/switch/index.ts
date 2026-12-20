@@ -4,6 +4,5 @@ export { switchThumbClass, switchTrackClass } from "./switch-classes.js";
 
 export {
 	Root,
-	//
 	Root as Switch,
 };

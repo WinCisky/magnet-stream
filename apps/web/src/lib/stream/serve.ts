@@ -1,25 +1,15 @@
-// How the streaming service worker answers one request, apart from where
-// the bytes come from (sw.ts asks the pages; tests hand in a fake). An
-// invalid path is answered 404 before anything is asked of a page, so no
-// store is ever touched for it.
-
 import { MAX_READ } from "./protocol.ts";
 import { parseStreamPath, planResponse, type StreamTarget } from "./http.ts";
 
-/** An open file of a page, as the worker sees it. */
 export interface FileLink {
 	size: number;
 	name: string;
-	/** Up to `length` bytes at `offset`, waiting for missing pieces; empty past the end. Rejects if the file went away. */
 	read(offset: number, length: number): Promise<Uint8Array>;
-	/** The response is over: the page may forget this request. */
 	close(): void;
 }
 
-/** Find the file a page has open (null: no page has it). */
 export type FindFile = (target: StreamTarget) => Promise<FileLink | null>;
 
-/** How much each pull asks of the page. */
 const CHUNK = 256 * 1024;
 
 const plain = (status: number, text: string, extra: Record<string, string> = {}) =>
@@ -48,7 +38,6 @@ export async function serveStream(request: Request, scopePath: string, find: Fin
 	return new Response(body(link, plan.start, plan.end), { status: plan.status, headers: plan.headers });
 }
 
-/** The bytes [start, end) as they're pulled: nothing is read ahead of what the browser takes. */
 function body(link: FileLink, start: number, end: number): ReadableStream<Uint8Array> {
 	let at = start;
 	let done = false;
@@ -74,7 +63,6 @@ function body(link: FileLink, start: number, end: number): ReadableStream<Uint8A
 					return;
 				}
 				if (bytes.length === 0 || bytes.length > end - at) {
-					// The file is shorter than it said, or the page sent too much.
 					finish();
 					controller.error(new Error("stream ended early"));
 					return;
