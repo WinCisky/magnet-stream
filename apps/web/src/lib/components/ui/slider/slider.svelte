@@ -6,9 +6,13 @@
 		ref = $bindable(null),
 		value = $bindable(),
 		orientation = "horizontal",
+		variant = "default",
 		class: className,
 		...restProps
-	}: WithoutChildrenOrChild<SliderPrimitive.RootProps> = $props();
+	}: WithoutChildrenOrChild<SliderPrimitive.RootProps> & {
+		/** `player`: on the player's control bar, the seek bar's look (white on translucent white). */
+		variant?: "default" | "player";
+	} = $props();
 </script>
 
 <SliderPrimitive.Root
@@ -27,13 +31,15 @@
 			data-slot="slider-track"
 			data-orientation={orientation}
 			class={cn(
-				"bg-muted rounded-full data-horizontal:h-1.5 data-horizontal:w-full data-vertical:h-full data-vertical:w-1.5 relative grow overflow-hidden data-horizontal:w-full data-vertical:h-full"
+				variant === "player" ? "bg-white/20" : "bg-muted",
+				"rounded-full data-horizontal:h-1.5 data-horizontal:w-full data-vertical:h-full data-vertical:w-1.5 relative grow overflow-hidden data-horizontal:w-full data-vertical:h-full"
 			)}
 		>
 			<SliderPrimitive.Range
 				data-slot="slider-range"
 				class={cn(
-					"bg-primary absolute select-none data-horizontal:h-full data-vertical:w-full"
+					variant === "player" ? "bg-white" : "bg-primary",
+					"absolute select-none data-horizontal:h-full data-vertical:w-full"
 				)}
 			/>
 		</span>
@@ -41,7 +47,10 @@
 			<SliderPrimitive.Thumb
 				data-slot="slider-thumb"
 				index={thumb.index}
-				class="border-primary ring-ring/50 size-4 rounded-full border bg-white shadow-sm transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden block shrink-0 select-none disabled:pointer-events-none disabled:opacity-50"
+				class={cn(
+					"rounded-full bg-white shadow-sm transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden block shrink-0 select-none disabled:pointer-events-none disabled:opacity-50",
+					variant === "player" ? "size-3 ring-white/30" : "border-primary ring-ring/50 size-4 border"
+				)}
 			/>
 		{/each}
 	{/snippet}

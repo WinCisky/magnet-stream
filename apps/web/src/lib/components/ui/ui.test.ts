@@ -25,6 +25,16 @@ describe("ui primitives", () => {
 		expect(body).toContain('aria-valuenow="1.25"');
 	});
 
+	it("Slider's player variant has the seek bar's look", () => {
+		const player = render(Slider, { props: { type: "single", value: 0.5, min: 0, max: 1, variant: "player" } }).body;
+		expect(player).toContain("bg-white/20");
+		expect(player).not.toContain("bg-muted");
+		expect(player).not.toContain("bg-primary");
+		const plain = render(Slider, { props: { type: "single", value: 0.5, min: 0, max: 1 } }).body;
+		expect(plain).toContain("bg-muted");
+		expect(plain).toContain("bg-primary");
+	});
+
 	it("Tabs and ToggleGroup render", () => {
 		expect(render(Tabs, { props: { value: "saved" } }).body).toContain('data-slot="tabs"');
 		expect(render(ToggleGroup, { props: { type: "single", value: "1" } }).body).toContain('data-slot="toggle-group"');

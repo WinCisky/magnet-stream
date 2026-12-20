@@ -12,3 +12,8 @@ paths = [
   '''^gitleaks$''',
   '''apps/web/public/libmedia/''',
 ]
+# Exact values that are not secrets (any one of these or of the paths above suffices).
+regexes = [
+  # RFC 6455's sample Sec-WebSocket-Key (base64 of "the sample nonce"), used by the gateway tests.
+  '''^dGhlIHNhbXBsZSBub25jZQ==$''',
+]

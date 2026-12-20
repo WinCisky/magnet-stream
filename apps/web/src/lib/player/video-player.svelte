@@ -45,6 +45,7 @@
 	import { formatTime } from "./time";
 	import { cantPlayReason } from "./errors";
 	import { formatRate, loadRate, normalizeRate, rateForKey, saveRate } from "./speed";
+	import { DEFAULT_VOLUME, loadVolume, saveVolume } from "./volume";
 
 	let {
 		source,
@@ -97,6 +98,7 @@
 	let holds: string[] = $state([]);
 	let lastPointer = "mouse";
 	let wantedRate = 1;
+	let wantedVolume = DEFAULT_VOLUME;
 	let rate = $state(1);
 	let speedOpen = $state(false);
 	type SettingsPanel = "speed" | "subtitles" | "audio";
@@ -155,6 +157,10 @@
 		}
 		player?.setMuted(v === 0);
 		player?.setVolume(v);
+		if (v > 0) {
+			wantedVolume = v;
+			saveVolume(v);
+		}
 	}
 
 	onMount(() => {
@@ -162,6 +168,7 @@
 		if (!container) return;
 		const probing = new AbortController();
 		wantedRate = loadRate();
+		wantedVolume = loadVolume();
 		followRate(wantedRate);
 		const castKey = `file-${++castKeys}`;
 		const hook = castTestHook();
@@ -266,6 +273,7 @@
 		if (!nativeUrl) {
 			const libmedia = new VideoPlayer({ container, source, name, subtitles, onChange, onEvent: report });
 			libmedia.setRate(wantedRate);
+			libmedia.setVolume(wantedVolume);
 			return libmedia;
 		}
 		const native: NativePlayer = new NativePlayer({
@@ -288,6 +296,7 @@
 			},
 		});
 		native.setRate(wantedRate);
+		native.setVolume(wantedVolume);
 		return native;
 	}
 
@@ -707,6 +716,7 @@
 										min={0}
 										max={1}
 										step={0.05}
+										variant="player"
 										class={["w-20", remote && "opacity-50"]}
 										data-testid="volume"
 									/>

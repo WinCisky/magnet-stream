@@ -170,7 +170,6 @@
 		const size = s && s.fileSize > 0 ? s.fileSize : file.size;
 		const pieces = k?.states.length ?? 0;
 		const percent = k && size > 0 ? (100 * k.verifiedBytes) / size : 0;
-		const contiguous = k && size > 0 ? (100 * k.contiguousBytes) / size : 0;
 		const peers = s?.peers;
 		const errors = [s?.storageError, s?.swarmError, s?.phase === "error" ? s.message : null].filter((e): e is string => !!e);
 		return {
@@ -178,8 +177,7 @@
 			pieces: k ? `${k.verifiedPieces} / ${pieces}` : `${UNKNOWN} / ${UNKNOWN}`,
 			sizes: `${k ? formatBytesFixed(k.verifiedBytes) : UNKNOWN} of ${formatBytesFixed(size)}`,
 			eta: complete ? "complete" : `ETA ${k && k.phase === "recovering" && k.etaSeconds !== null ? formatEtaFixed(k.etaSeconds) : UNKNOWN}`,
-			playable: k ? formatBytesFixed(k.contiguousBytes) : UNKNOWN,
-			playablePercent: k ? formatPercentFixed(contiguous, complete) : UNKNOWN,
+			pieceSize: k ? formatBytesFixed(k.pieceLength) : UNKNOWN,
 			peerFields: [
 				`Peers: ${peers ? peers.active : UNKNOWN} fetching (${peers ? peers.connections : UNKNOWN} connections)`,
 				`${peers ? peers.reachable : UNKNOWN} reachable`,
@@ -372,55 +370,40 @@
 		{/if}
 	{/snippet}
 
-	<div class="text-center md:mt-6">
-		<p class="text-sm text-muted-foreground">{#if folders}<FileName name={folders} />{:else}&nbsp;{/if}</p>
-		<p class="text-lg font-medium"><FileName name={baseName} /></p>
-		<p class="text-sm text-muted-foreground tabular-nums">
-			{formatBytes(file.size)} ·
-			{#if snapshot && snapshot.states.length > 0}
-				{snapshot.states.length} pieces of {formatBytes(snapshot.pieceLength)}
-			{:else}
-				{UNKNOWN} pieces of {UNKNOWN}
-			{/if}
-		</p>
+	<div class="md:mt-6">
+		{#if playerReady}
+			<VideoPlayer
+				source={engine.stream}
+				url={nativeUrl}
+				name={baseName}
+				{available}
+				{subtitles}
+				startMs={resumeMs}
+				{download}
+				{onTime}
+				{onRate}
+				onEvent={onPlayerEvent}
+				onCast={(event) => diagnostics.cast(event)}
+			/>
+		{:else}
+			<div class="aspect-video w-full rounded-lg bg-black"></div>
+		{/if}
 	</div>
 
-	{#if playerReady}
-		<VideoPlayer
-			source={engine.stream}
-			url={nativeUrl}
-			name={baseName}
-			{available}
-			{subtitles}
-			startMs={resumeMs}
-			{download}
-			{onTime}
-			{onRate}
-			onEvent={onPlayerEvent}
-			onCast={(event) => diagnostics.cast(event)}
-		/>
-	{:else}
-		<div class="aspect-video w-full rounded-lg bg-black"></div>
-	{/if}
+	<div class="mx-auto flex w-full max-w-3xl flex-col gap-2">
+		<div class="text-center" data-testid="title-block">
+			{#if folders}<p class="text-sm text-muted-foreground"><FileName name={folders} /></p>{/if}
+			<p class="text-lg font-medium"><FileName name={baseName} /></p>
+		</div>
 
-	<div class="mx-auto flex w-full max-w-3xl flex-col gap-5">
 		<div class="flex flex-col gap-5" data-testid="progress-block">
-			<div class="flex flex-col gap-1 text-center">
-				<div class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 max-sm:flex-col" data-testid="progress-headline">
-					<p class="text-2xl font-semibold tabular-nums">
-						{view.percent}&nbsp;%
-						<span class="text-sm font-normal text-muted-foreground">recovered</span>
-					</p>
-					<SpeedTag health={textHealth} swarm={textSnapshot?.phase === "recovering" ? textSnapshot.health : null} {playbackRate} />
-				</div>
-				<p class="text-sm text-muted-foreground tabular-nums">
-					<span class="whitespace-nowrap">{view.pieces}<span class="max-sm:hidden">&nbsp;pieces</span></span>&nbsp;·{" "}
-					<span class="whitespace-nowrap">{view.sizes}</span>&nbsp;·{" "}
-					<span class="whitespace-nowrap">{view.eta}</span>
+			<div class="flex items-center justify-center gap-x-3" data-testid="progress-headline">
+				<p class="text-2xl font-semibold tabular-nums whitespace-nowrap">
+					<!-- A fixed width for "100.0", right-aligned: the line doesn't move from 0.0 to 100.0 %. -->
+					<span class="inline-block min-w-[5ch] text-right">{view.percent}</span>&nbsp;%
+					<span class="text-sm font-normal text-muted-foreground">recovered</span>
 				</p>
-				<p class="text-sm text-muted-foreground tabular-nums">
-					Playable from the start: {view.playable} ({view.playablePercent}&nbsp;%)
-				</p>
+				<SpeedTag health={textHealth} swarm={textSnapshot?.phase === "recovering" ? textSnapshot.health : null} {playbackRate} />
 			</div>
 
 			{#if snapshot && snapshot.states.length > 0}
@@ -451,6 +434,11 @@
 			</ul>
 
 			<div class="flex flex-col gap-1 text-center text-xs text-muted-foreground tabular-nums">
+				<p>
+					<span class="whitespace-nowrap">{view.pieces}<span class="max-sm:hidden">&nbsp;pieces of {view.pieceSize}</span></span>&nbsp;·{" "}
+					<span class="whitespace-nowrap">{view.sizes}</span>&nbsp;·{" "}
+					<span class="whitespace-nowrap">{view.eta}</span>
+				</p>
 				<p class="max-md:min-h-[2lh]">
 					{@render fields(view.peerFields)}
 				</p>

@@ -175,10 +175,10 @@ async function main(): Promise<void> {
 		const tagBesides = await tagPlacement(page);
 		await page.setViewportSize(MOBILE);
 		await new Promise((r) => setTimeout(r, 300));
-		const tagUnder = await tagPlacement(page);
+		const tagMobile = await tagPlacement(page);
 		await page.setViewportSize(DESKTOP);
 		check(tagBesides === "right", `at ${DESKTOP.width}x${DESKTOP.height} the tag is ${tagBesides} of the percent`);
-		check(tagUnder === "under", `at ${MOBILE.width}x${MOBILE.height} the tag is ${tagUnder} the percent`);
+		check(tagMobile === "right", `at ${MOBILE.width}x${MOBILE.height} the tag is ${tagMobile} of the percent`);
 		const tagSummary = `tag: ${rated.length} rate samples, highest level ${Math.max(...rated.map((t) => t.level)).toFixed(2)} (ratio ${Math.max(...rated.map((t) => t.ratio)).toFixed(2)}), then complete`;
 
 		const ih = torrent.infoHashHex;
@@ -535,6 +535,40 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 		await page.keyboard.press("ArrowRight");
 		await waitUntil(async () => (await media()).time >= before + 9, 10_000, "speed: the seek didn't happen");
 		await atRate(2, "a seek");
+
+		// Volume: the seek bar's look, and the level kept across a reload.
+		type VolumeWin = {
+			document: { querySelector(s: string): { volume: number } | null };
+			localStorage: { getItem(k: string): string | null };
+			getComputedStyle(el: unknown): { backgroundColor: string };
+		};
+		const volumeOf = () =>
+			page.evaluate(() => {
+				const w = globalThis as unknown as VolumeWin;
+				return { volume: w.document.querySelector('video[src^="/stream/"]')?.volume ?? -1, kept: w.localStorage.getItem("mw-volume") };
+			});
+		await region.hover();
+		const fills = await page.evaluate(() => {
+			const w = globalThis as unknown as VolumeWin;
+			const bg = (s: string) => {
+				const el = w.document.querySelector(s);
+				return el ? w.getComputedStyle(el).backgroundColor : "none";
+			};
+			return { range: bg('[data-testid="volume"] [data-slot="slider-range"]'), thumb: bg('[data-testid="volume"] [data-slot="slider-thumb"]') };
+		});
+		check(fills.range === "rgb(255, 255, 255)" && fills.thumb === "rgb(255, 255, 255)", `the volume slider isn't white like the seek bar: ${JSON.stringify(fills)}`);
+		check((await volumeOf()).volume === 1, "volume: not 1 at first");
+		await page.locator('[data-testid="volume"] [role="slider"]').focus();
+		for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowLeft");
+		const lowered = await volumeOf();
+		check(Math.abs(lowered.volume - 0.7) < 1e-9 && lowered.kept === "0.7", `volume after ← ×6: ${JSON.stringify(lowered)}, expected 0.7 kept`);
+		await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+		await box.waitFor({ timeout: 30_000 });
+		await box.click();
+		await page.keyboard.insertText(magnet);
+		await page.locator('button[aria-label="Search"]').click();
+		await page.locator('video[src^="/stream/"]').waitFor({ state: "attached", timeout: 60_000 });
+		await waitUntil(async () => Math.abs((await volumeOf()).volume - 0.7) < 1e-9, 10_000, `volume after a reload: ${JSON.stringify(await volumeOf())}, expected 0.7`);
 		return windows.join(", ");
 	} finally {
 		await context.close();

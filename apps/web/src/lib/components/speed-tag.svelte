@@ -21,8 +21,8 @@
 	let open = $state(false);
 
 	const tagState = $derived(health?.state ?? "measuring");
-	const ratioText = $derived(health?.ratio != null ? `${Math.min(99.9, health.ratio).toFixed(1)}×` : null);
-	const rateText = $derived(health?.rate != null ? formatRateFixed(health.rate) : null);
+	// Always a rate, 0.0 KB/s until one is measured: the tag never reads "Measuring…".
+	const rateText = $derived(formatRateFixed(health?.rate ?? 0));
 	const escalation = $derived(swarm && ["joining", "joined", "unavailable"].includes(swarm.escalation) ? swarm.escalation : null);
 
 	const relay = $derived.by(() => {
@@ -41,7 +41,7 @@
 		tagState === "complete"
 			? ["Complete: the whole video is recovered"]
 			: [
-					`Download: ${rateText ?? "measuring…"}`,
+					`Download: ${rateText}`,
 					`Needed: ${health?.needed != null ? formatRateFixed(health.needed) : "— (reading the video)"}${speed}`,
 					...(relay ? [relay] : []),
 				],
@@ -54,13 +54,7 @@
 		if (health.level < 0.75) return "Download about as fast as the video";
 		return "Download faster than the video";
 	});
-	const label = $derived(
-		tagState === "complete"
-			? "Download complete"
-			: tagState === "measuring" || !rateText
-				? "Download speed: measuring"
-				: `Download speed: ${rateText.replace("\u00a0", " ")}${ratioText ? `, ${ratioText.replace("×", " times")} what the video needs` : ""}`,
-	);
+	const label = $derived(tagState === "complete" ? "Download complete" : `Download speed: ${rateText.replace("\u00a0", " ")}`);
 </script>
 
 <span
@@ -82,20 +76,15 @@
 						aria-label={label}
 						class={cn(
 							badgeVariants({ variant: "status" }),
-							"min-w-28 tabular-nums sm:min-w-40",
+							// A fixed width, left-aligned: 0.0 KB/s, 999.9 MB/s and Complete take the same room (no layout shift).
+							"w-28 justify-start tabular-nums",
 							// A 44 px tall tap target on touch (design §7): the pill stays 20 px, the hit area reaches 14 px above and below it.
 							"relative pointer-coarse:overflow-visible pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3.5 pointer-coarse:after:content-['']",
 						)}
 						style:--status-color={health?.color ?? undefined}
 					>
 						<span aria-hidden="true">
-							{#if tagState === "complete"}
-								Complete
-							{:else if tagState === "rate" && rateText}
-								{rateText}{#if ratioText}<span class="max-sm:hidden">&nbsp;·&nbsp;{ratioText}</span>{/if}
-							{:else}
-								Measuring…
-							{/if}
+							{tagState === "complete" ? "Complete" : rateText}
 						</span>
 					</button>
 				{/snippet}

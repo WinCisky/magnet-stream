@@ -34,6 +34,7 @@ window already covers it. Reads steer recovery.
 | `player/cursor.ts` | `ReadCursor`: libmedia's IO position, waiting detection, resume hold hook |
 | `player/buffering.ts` | start (10 s) / resume (5 s) thresholds, seconds ↔ bytes at the average bitrate |
 | `player/speed.ts` | playback speed: clamp to [1, 3], 0.05 grid, Shift+> / Shift+< steps, display, sessionStorage, effective bitrate |
+| `player/volume.ts` | volume: clamp to [0, 1], 0.05 grid, kept in localStorage |
 | `player/health.ts` | the speed tag's state: download rate (EMA) over the rate the video needs at the current speed, colour, hysteresis (below) |
 | `player/probe.ts`, `codecs.ts` | codecs from the MP4 `moov` / WebM `Tracks`; native verdict; libmedia wasm URLs |
 | `player/tracks.ts`, `webvtt.ts`, `quirks.ts` | track labels, subtitle conversion, AVI fourcc and subtitle encoding fixes |
@@ -257,6 +258,12 @@ rate the player reports back (`data-rate` on the frame, for tests).
 - **Kept** for the browser session: `sessionStorage["mw-playback-rate"]`,
   read once the player mounts. Untrusted: a plain decimal number, clamped
   and rounded; anything else is 1×.
+- **Volume** (`player/volume.ts`): the level set with the slider is kept
+  across videos, tabs and reloads in `localStorage["mw-volume"]`, read
+  once the player mounts and applied to every player made (the libmedia
+  fallback included). Untrusted: a plain decimal in (0, 1], on the 0.05
+  grid; anything else is 1. Dragging to 0 mutes and is not kept (the last
+  audible level comes back); mute itself (button, `m`) is not kept.
 - **Controls**: Settings ⚙ › Speed (a sub-menu on desktop; below 640 px the
   panel replaces the list, with a back row), `components/playback-speed.svelte`:
   slider (arrow keys), − / +, presets 1, 1.25, 1.5, 2, 3.
@@ -320,10 +327,12 @@ shown.
     the first 2 s of rate samples (`WARMUP_MS`), or while the bitrate is
     unknown (the player hasn't read the container); `rate`; `complete`
     (green) once every piece of the file is verified.
-- **The tag**: a `Badge` `status` pill (tint and dot from
-  `--status-color`), minimum width and `tabular-nums`, text refreshed with
-  the progress text (≤ 1/s, at once on a change of state or relay):
-  "Measuring…", "2.1 MB/s" plus "· 1.4×" from `sm` up, "Complete". It is
+- **The tag**: a `Badge` `status` (a dot coloured by `--status-color`,
+  no fill), a fixed width, left-aligned, and `tabular-nums`, text refreshed
+  with the progress text (≤ 1/s, at once on a change of state or relay):
+  always the download rate ("0.0 KB/s" until one is measured, then
+  "2.1 MB/s"; the dot stays neutral while `measuring`), "Complete" once the
+  file is recovered. The ratio (×) is not shown. It is
   a button that opens its tooltip (hover or focus; a tap or Enter toggles
   it): the rate, the rate needed (with the speed when ≠ 1×) and the relay
   server while it matters: "…: asking the relay server to join…" (slow
@@ -332,8 +341,8 @@ shown.
   join". The live region (`role="status"`) is only a visually hidden
   summary of the band (slower than / about as fast as / faster than the
   video, complete): the button and its changing name sit outside it, so
-  no number is announced. On mobile the tag sits under the percent,
-  centred.
+  no number is announced. The tag sits right of "NN.N % recovered" at
+  every width.
 - For tests: `data-testid="speed-tag"`, `data-state`, `data-level` (two
   decimals), `data-ratio`, `data-escalation` (joining | joined |
   unavailable | none); the tooltip is `data-testid="speed-tag-detail"`.
@@ -364,7 +373,7 @@ the native player reloads (above).
   touch (`pointer: coarse`).
   - From `sm` up: play/pause, Back and Forward 10 s (as ← and →; the
     receiver's position while casting), mute and the volume `Slider`
-    (both `aria-disabled` while casting, with the tooltip "Volume is set
+    (variant `player`; both `aria-disabled` while casting, with the tooltip "Volume is set
     on the TV"), the time, then Cast, Download, Subtitles (when there are
     tracks), Audio (when more than one), Settings ⚙, Full screen.
   - Below `sm`: play/pause, the time, Cast, Download, ⚙, Full screen. No

@@ -414,6 +414,7 @@ export class VideoPlayer implements MediaPlayer {
 				enableWorker: true,
 			});
 			this.player = player;
+			if (this.state.muted || this.state.volume !== 1) player.setVolume(this.state.muted ? 0 : this.state.volume);
 			unclampRate(player, () => this.rate);
 			if (this.rate !== 1) this.setRate(this.rate);
 			this.listen(player);

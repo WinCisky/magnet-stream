@@ -98,9 +98,9 @@ features open, and lists the inconsistencies found so far.
 | `Button` | `default` (the primary action, one per screen), `outline` (top bar, secondary actions), `ghost` (row actions, inline actions), `destructive` (the confirm step of a delete only) | Sizes: `sm` with a label, `icon-sm` icon-only, `sm-collapse` (a labelled top-bar button that is `sm` from `sm` up and `icon-sm` below it, its label in `max-sm:sr-only`). Nothing else outside the player. It keeps an `aria-label`. |
 | `Input` / `Textarea` | default | Search and filter fields use `Input` with a leading search icon. 44 px tall on touch (`pointer: coarse`), 36 px otherwise. |
 | `Switch` (new) | default | Every on/off preference or filter: preferences menu, "Complete only". There are no bare checkboxes. |
-| `Slider` (new) | default | The playback speed and volume. |
+| `Slider` (new) | `default` (the speed, in menus), `player` (volume, on the player's control bar: the seek bar's white on `white/20`, a 12 px white thumb) | The playback speed and volume. |
 | `Tabs` (new) | default (underline or segmented, one style app-wide) | Saved / History. |
-| `Badge` (new) | `secondary` (Saved ✓), `dashed` (Partial · NN %), `outline` (Current, the file playing, in the file tree), `status` (speed tag) | Replaces the hand-rolled spans of `saved-badge.svelte`. |
+| `Badge` (new) | `secondary` (Saved ✓), `dashed` (Partial · NN %), `outline` (Current, the file playing, in the file tree), `status` (speed tag: a coloured dot, no fill) | Replaces the hand-rolled spans of `saved-badge.svelte`. |
 | `DropdownMenu` | default; checkbox, radio and switch items | Every menu: theme, diagnostics, preferences, audio, subtitles, player settings. |
 | `Tooltip` (new) | default | Disabled controls explain why (the download button). Detail on the speed tag. It is never the only place where information lives on mobile: a tap opens the tooltip there. Inside the player frame (dark whatever the theme) tooltips look as they do on the page in the dark theme, and stay inside the frame. |
 | `Dialog` | one style: border, `rounded-lg`, header with title, subtitle and close `ghost icon-sm` | "Other videos". Use bits-ui `Dialog` or the native `<dialog>` with this exact anatomy, not both. |
@@ -128,7 +128,7 @@ features open, and lists the inconsistencies found so far.
   - page tools sit on the right
   - labelled top-bar buttons collapse to icons on mobile, the same way everywhere (`sm-collapse`); Back is the one exception: it keeps its label
 - **Titles:** pages without a player (Library, file select) have a
-  left-aligned `text-lg` title. The player page centres the file name over
+  left-aligned `text-lg` title. The player page centres the file name under
   the video. Home has the headline.
 - **Destructive actions** always use `ConfirmDelete`.
 - **Loading** always uses `LoaderCircle animate-spin size-4` plus a
@@ -228,19 +228,17 @@ Mobile                                 Desktop
 Mobile                                  Desktop
 +-------------------------------+       +----------------------------------------------+
 |[H] [= 12]                [o]  |       |[H] [= Other videos 12]                   [o] |
-|   Show / Season 1             |       |                 Show / Season 1              |
-|   Episode 01.mkv              |       |                 Episode 01.mkv               |
-|   1.4 GB . 702 pieces of 2 MB |       |         1.4 GB . 702 pieces of 2 MB          |
 |+-----------------------------+|       |+--------------------------------------------+|
 ||           VIDEO             ||       ||                  VIDEO                     ||
 ||> 0:12/45:00    [C][v][*][F] ||       ||> << >> vol- 0:12/45:00 [C][v][S][A][*][F]  ||
 |+-----------------------------+|       |+--------------------------------------------+|
-|  42.3 % recovered             |       |     42.3 % recovered   (* 2.1 MB/s . 1.4x)   |
-|      (* 2.1 MB/s)             |       |   296 / 702 pieces . 0.6 GB of 1.4 GB . ETA  |
-|  296 / 702 . 0.6 of 1.4 GB    |       |   Playable from the start: 210 MB (14.6 %)   |
-|  Playable from start: ...     |       |  [piece map]                                 |
-|  [piece map]                  |       |  legend . peers . details                    |
-|  legend . peers . details     |       |                                              |
+|        Show / Season 1        |       |               Show / Season 1                |
+|        Episode 01.mkv         |       |               Episode 01.mkv                 |
+|  42.3 % recovered  * 2.1 MB/s |       |        42.3 % recovered  * 2.1 MB/s          |
+|  [piece map]                  |       |  [piece map]                                 |
+|  legend                       |       |  legend                                      |
+|  296 / 702 . 0.6 of 1.4 GB    |       |  296 / 702 pieces of 2 MB . 0.6 of 1.4 GB    |
+|  peers . details              |       |  peers . playback window . requests          |
 +-------------------------------+       +----------------------------------------------+
 Controls: C cast, v download, S subtitles, A audio, * settings, F fullscreen.
 ```
@@ -249,30 +247,31 @@ Controls: C cast, v download, S subtitles, A audio, * settings, F fullscreen.
   - left: Home and "Other videos" (the count only on mobile)
   - right: the theme toggle only
   - the search button is gone, and so is the top-bar download: download lives in the player (§6)
-- **Title block:** centred, as today. Folders in `text-sm muted`, the file
-  name in `text-lg font-medium`, the size line in `text-sm muted`. It is
-  always three lines, with `—` until the piece count is known.
+- **Order:** the video first (under the top bar), then the title block,
+  then the progress block.
+- **Title block:** under the video, centred. Folders in `text-sm muted`
+  (only when the file is in a folder), the file name in `text-lg
+  font-medium`. The size and piece count are in the progress block only.
 - **Progress block** (`max-w-3xl`, centred, fixed height):
-  1. "NN.N % recovered" (the percent always has one decimal), with the
-     **speed tag** on the same line to the right. On mobile the line
-     wraps under the percent, still centred.
-  2. "verified / total pieces · X of Y · ETA m:ss". Every field is always
-     present. While complete it reads "· complete". The rate is not in
-     this line: it is in the tag.
-  3. "Playable from the start: X (N.N %)".
-  4. The piece map, then the legend.
-  5. The details lines (peers, playback window, requests), each always
-     rendered. Errors (storage, swarm) take the last line in
-     `text-destructive` and replace no other line.
-- **Speed tag:** a `Badge` `status` pill with a coloured dot.
+  1. "NN.N % recovered" (the percent always has one decimal, in a
+     fixed-width box sized for "100.0", right-aligned), with the **speed
+     tag** on the same line to the right, at every width.
+  2. The piece map, then the legend.
+  3. The details lines (`text-xs muted`), each always rendered:
+     "verified / total pieces of P · X of Y · ETA m:ss" (every field
+     always present, "pieces of P" from `sm` up; while complete it reads
+     "· complete"; the rate is not in this line: it is in the tag), peers,
+     playback window, requests. Errors (storage, swarm) take the last line
+     in `text-destructive` and replace no other line.
+- **Speed tag:** a `Badge` `status`: a coloured dot and the text, no fill.
 
   | state | text |
   |---|---|
-  | Measuring | "Measuring…" (neutral) |
-  | rate | "2.1 MB/s", plus "· 1.4×" (the ratio) on desktop |
+  | Measuring | the rate so far, "0.0 KB/s" until there is one (neutral dot) |
+  | rate | "2.1 MB/s" (no ratio) |
   | Complete | "Complete" (green) |
 
-  - It has a fixed minimum width, so changes in the number don't move it.
+  - It has a fixed width, text left-aligned, so changes in the number don't move it.
   - The tooltip (tap on mobile) shows the rate, the rate needed at the
     current speed, and the relay server status ("asking the relay server
     to join…", "relay joined · N peers").
