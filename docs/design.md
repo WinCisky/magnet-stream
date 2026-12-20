@@ -42,7 +42,7 @@ features open, and lists the inconsistencies found so far.
   scroll, nothing clipped, nothing overlapping.
 - `sm` (640 px) is the only breakpoint for layout changes such as label
   to icon, or row to column. `md` only adds vertical room, as in the
-  `md:mt-6` under the top bar.
+  `md:mt-3` under the top bar.
 - The page width is `PAGE_WIDTH` from `page-shell.svelte`
   (`mx-auto w-full max-w-5xl px-4`). Narrow content (the home prompt,
   progress text) uses `max-w-2xl` or `max-w-3xl`, centred.
@@ -100,9 +100,9 @@ features open, and lists the inconsistencies found so far.
 | `Switch` (new) | default | Every on/off preference or filter: preferences menu, "Complete only". There are no bare checkboxes. |
 | `Slider` (new) | `default` (the speed, in menus), `player` (volume, on the player's control bar: the seek bar's white on `white/20`, a 12 px white thumb) | The playback speed and volume. |
 | `Tabs` (new) | default (underline or segmented, one style app-wide) | Saved / History. |
-| `Badge` (new) | `secondary` (Saved ✓), `dashed` (Partial · NN %), `outline` (Current, the file playing, in the file tree), `status` (speed tag: a coloured dot, no fill) | Replaces the hand-rolled spans of `saved-badge.svelte`. |
+| `Badge` (new) | `secondary` (Saved ✓), `dashed` (Partial · NN %), `outline` (Current, the file playing, in the file tree) | Replaces the hand-rolled spans of `saved-badge.svelte`. |
 | `DropdownMenu` | default; checkbox, radio and switch items | Every menu: theme, diagnostics, preferences, audio, subtitles, player settings. |
-| `Tooltip` (new) | default | Disabled controls explain why (the download button). Detail on the speed tag. It is never the only place where information lives on mobile: a tap opens the tooltip there. Inside the player frame (dark whatever the theme) tooltips look as they do on the page in the dark theme, and stay inside the frame. |
+| `Tooltip` (new) | default | Disabled controls explain why (the download button). It is never the only place where information lives on mobile: a tap opens the tooltip there. Inside the player frame (dark whatever the theme) tooltips look as they do on the page in the dark theme, and stay inside the frame. |
 | `Dialog` | one style: border, `rounded-lg`, header with title, subtitle and close `ghost icon-sm` | "Other videos". Use bits-ui `Dialog` or the native `<dialog>` with this exact anatomy, not both. |
 
 ### 4.2 Composites (`src/lib/components/`)
@@ -263,7 +263,10 @@ Controls: C cast, v download, S subtitles, A audio, * settings, F fullscreen.
      "· complete"; the rate is not in this line: it is in the tag), peers,
      playback window, requests. Errors (storage, swarm) take the last line
      in `text-destructive` and replace no other line.
-- **Speed tag:** a `Badge` `status`: a coloured dot and the text, no fill.
+- **Speed tag:** plain text, not a control: a coloured dot and the rate,
+  inside the "NN.N % recovered" line after "recovered", with the same
+  font size (`text-sm`), colour (`muted-foreground`), baseline and
+  spacing as "recovered".
 
   | state | text |
   |---|---|
@@ -272,9 +275,7 @@ Controls: C cast, v download, S subtitles, A audio, * settings, F fullscreen.
   | Complete | "Complete" (green) |
 
   - It has a fixed width, text left-aligned, so changes in the number don't move it.
-  - The tooltip (tap on mobile) shows the rate, the rate needed at the
-    current speed, and the relay server status ("asking the relay server
-    to join…", "relay joined · N peers").
+  - No tooltip and no other detail: the rate and the dot's colour only.
 - Nothing else on the page shows "slower than the video". The tag's colour
   is the signal.
 

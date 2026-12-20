@@ -171,7 +171,7 @@ async function main(): Promise<void> {
 		check(greenAt >= 0 && greenAt < completeAt, `the tag never went green before complete: ${JSON.stringify(tags)}`);
 		check(tags.at(-1)?.state === "complete" && tags.at(-1)?.level === 1, `the tag at the end: ${JSON.stringify(tags.at(-1))}`);
 		check((await tag.count()) === 1, "the speed tag isn't on line 1 of the progress block");
-		check((await tag.getByRole("button").innerText()).trim() === "Complete", `the complete tag reads ${await tag.getByRole("button").innerText()}`);
+		check((await tag.innerText()).trim() === "Complete", `the complete tag reads ${await tag.innerText()}`);
 		const tagBesides = await tagPlacement(page);
 		await page.setViewportSize(MOBILE);
 		await new Promise((r) => setTimeout(r, 300));
@@ -290,13 +290,21 @@ async function tagLog(page: Page): Promise<TagSample[]> {
 
 async function tagPlacement(page: Page): Promise<string> {
 	const line = page.getByTestId("progress-headline");
-	const p = await line.locator("p").first().boundingBox();
-	const t = await line.getByTestId("speed-tag").boundingBox();
-	if (!p || !t) return "missing";
-	const centre = (b: { x: number; width: number }) => b.x + b.width / 2;
-	if (t.x >= p.x + p.width && Math.abs(t.y + t.height / 2 - (p.y + p.height / 2)) <= p.height / 2) return "right";
-	if (t.y >= p.y + p.height - 1 && Math.abs(centre(t) - centre(p)) <= 2) return "under";
-	return `elsewhere (${JSON.stringify(t)} vs ${JSON.stringify(p)})`;
+	const word = line.getByText("recovered", { exact: true });
+	const speed = line.getByTestId("speed-tag");
+	const r = await word.boundingBox();
+	const t = await speed.boundingBox();
+	if (!r || !t) return "missing";
+	type Styled = { ownerDocument: { defaultView: { getComputedStyle(e: unknown): { fontSize: string; color: string } } } };
+	const look = (el: unknown) => {
+		const c = (el as Styled).ownerDocument.defaultView.getComputedStyle(el);
+		return `${c.fontSize} ${c.color}`;
+	};
+	const [wordLook, speedLook] = [await word.evaluate(look), await speed.evaluate(look)];
+	if (wordLook !== speedLook) return `styled differently (${speedLook} vs ${wordLook})`;
+	// Same font size, so the same baseline means the same vertical centre (the speed's box is taller only by its line-height).
+	if (t.x >= r.x + r.width && Math.abs(t.y + t.height / 2 - (r.y + r.height / 2)) <= 1) return "right";
+	return `elsewhere (${JSON.stringify(t)} vs ${JSON.stringify(r)})`;
 }
 
 async function blockHeight(page: Page): Promise<number> {

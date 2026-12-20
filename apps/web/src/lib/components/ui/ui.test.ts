@@ -47,14 +47,11 @@ describe("ui primitives", () => {
 		expect(DropdownMenuSwitchItem).toBeTypeOf("function");
 	});
 
-	it("Badge variants, status takes its colour from --status-color", () => {
-		for (const variant of ["default", "secondary", "outline", "dashed", "destructive", "status"] as const) {
+	it("Badge variants", () => {
+		for (const variant of ["default", "secondary", "outline", "dashed", "destructive"] as const) {
 			expect(render(Badge, { props: { variant } }).body).toContain('data-slot="badge"');
 		}
 		expect(badgeVariants({ variant: "dashed" })).toContain("border-dashed");
-		const status = badgeVariants({ variant: "status" });
-		expect(status).toContain("--status-color");
-		expect(status).toContain("text-foreground");
 	});
 
 	it("the menu's switch rows share the Switch look", () => {

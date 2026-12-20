@@ -111,15 +111,9 @@ async function main(): Promise<void> {
 			console.log(`tag: ${await tagAt()}\nPAGE:\n`, (await page.locator("body").innerText()).slice(0, 2000));
 			throw e;
 		}
-		await tag.getByRole("button").hover();
-		const detail = page.getByTestId("speed-tag-detail");
-		await detail.waitFor({ timeout: 5_000 });
-		const shown = (await detail.innerText()).replace(/\s+/g, " ");
-		check(/Download: \d+\.\d (KB|MB)\/s/.test(shown) && /Needed: \d+\.\d (KB|MB)\/s/.test(shown), `the tag's detail lacks the rates: ${shown}`);
-		check(/Relay joined · 1 peer\b/.test(shown), `the tag's detail lacks the relay: ${shown}`);
-		const name = (await tag.getByRole("button").getAttribute("aria-label")) ?? "";
-		check(/^Download speed: \d+\.\d (KB|MB)\/s/.test(name), `the tag's accessible name: ${name}`);
-		await page.mouse.move(2, 2);
+		const shown = (await tag.innerText()).replace(/\s+/g, " ").trim();
+		check(/^\d+\.\d (KB|MB)\/s$/.test(shown), `the speed reads "${shown}", expected a rate`);
+		check((await tag.locator("button").count()) === 0, "the speed is a button again (it is plain text, with no details)");
 		check((await page.getByTestId("below-bitrate").count()) === 0 && (await page.getByRole("button", { name: "Keep buffering" }).count()) === 0, "the old slower-than-the-video alert is still there");
 		await complete(page, 180_000);
 		await page.locator('[data-testid="speed-tag"][data-state="complete"]').waitFor({ timeout: 5_000 });

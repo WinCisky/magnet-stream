@@ -35,6 +35,7 @@ window already covers it. Reads steer recovery.
 | `player/buffering.ts` | start (10 s) / resume (5 s) thresholds, seconds ↔ bytes at the average bitrate |
 | `player/speed.ts` | playback speed: clamp to [1, 3], 0.05 grid, Shift+> / Shift+< steps, display, sessionStorage, effective bitrate |
 | `player/volume.ts` | volume: clamp to [0, 1], 0.05 grid, kept in localStorage |
+| `player/wake-lock.ts` | keeps the screen awake while the video plays on the page (Screen Wake Lock) |
 | `player/health.ts` | the speed tag's state: download rate (EMA) over the rate the video needs at the current speed, colour, hysteresis (below) |
 | `player/probe.ts`, `codecs.ts` | codecs from the MP4 `moov` / WebM `Tracks`; native verdict; libmedia wasm URLs |
 | `player/tracks.ts`, `webvtt.ts`, `quirks.ts` | track labels, subtitle conversion, AVI fourcc and subtitle encoding fixes |
@@ -258,6 +259,13 @@ rate the player reports back (`data-rate` on the frame, for tests).
 - **Kept** for the browser session: `sessionStorage["mw-playback-rate"]`,
   read once the player mounts. Untrusted: a plain decimal number, clamped
   and rounded; anything else is 1×.
+- **Screen awake** (`player/wake-lock.ts`): while the video plays on the
+  page (not paused, ended, failed or cast) the player holds a `screen` wake
+  lock, so the display doesn't sleep. libmedia draws on a canvas, so without
+  it the browser sees no playing video. The browser drops the lock when the
+  page is hidden; it is asked for again when the page shows. A refused
+  request (no API, battery saver, policy) changes nothing else and is not
+  retried until the next play or the page showing again.
 - **Volume** (`player/volume.ts`): the level set with the slider is kept
   across videos, tabs and reloads in `localStorage["mw-volume"]`, read
   once the player mounts and applied to every player made (the libmedia
@@ -287,12 +295,12 @@ rate the player reports back (`data-rate` on the frame, for tests).
   `averageBitrate × rate`, capped at the engine's `MAX_BITRATE`, to
   `engine.setBitrate` on `loaded` and on every change: the picker's window
   (30 s of playback) and the socket threshold grow with the rate. Its
-  `playbackRate` state is what the speed tag (UX-03) reads. The start /
+  `playbackRate` state is what the speed tag's colour (UX-03) is computed from. The start /
   resume holds stay in video seconds.
 - **Detail line**: "Playback window X · video N Mbit/s" shows the video's
   own bitrate (`averageBitrate`); at a speed other than 1× it adds
-  "· needed N Mbit/s at 1.5×" from `sm` up (on mobile the speed tag's
-  detail has the needed rate, and the line stays one line). Its
+  "· needed N Mbit/s at 1.5×" from `sm` up (on mobile it is left out, so
+  the line stays one line). Its
   `data-bitrate` stays the effective bitrate the engine was given (the
   e2e compare it).
 
@@ -327,25 +335,20 @@ shown.
     the first 2 s of rate samples (`WARMUP_MS`), or while the bitrate is
     unknown (the player hasn't read the container); `rate`; `complete`
     (green) once every piece of the file is verified.
-- **The tag**: a `Badge` `status` (a dot coloured by `--status-color`,
-  no fill), a fixed width, left-aligned, and `tabular-nums`, text refreshed
-  with the progress text (≤ 1/s, at once on a change of state or relay):
-  always the download rate ("0.0 KB/s" until one is measured, then
-  "2.1 MB/s"; the dot stays neutral while `measuring`), "Complete" once the
-  file is recovered. The ratio (×) is not shown. It is
-  a button that opens its tooltip (hover or focus; a tap or Enter toggles
-  it): the rate, the rate needed (with the speed when ≠ 1×) and the relay
-  server while it matters: "…: asking the relay server to join…" (slow
-  download or few peers), "Relay joined · 1 peer" / "· N peers" ("·
-  waiting for peers" while none came in), "The relay server couldn't
-  join". The live region (`role="status"`) is only a visually hidden
-  summary of the band (slower than / about as fast as / faster than the
-  video, complete): the button and its changing name sit outside it, so
-  no number is announced. The tag sits right of "NN.N % recovered" at
-  every width.
+- **The tag**: plain text inside the "NN.N % recovered" line, after
+  "recovered" (same size, colour, baseline and spacing): a dot coloured by
+  the health (neutral while `measuring`) and the download rate, in a
+  fixed-width, left-aligned box with `tabular-nums`, refreshed with the
+  progress text (≤ 1/s, at once on a change of state). Always a rate
+  ("0.0 KB/s" until one is measured, then "2.1 MB/s"), "Complete" once the
+  file is recovered. No ratio, no tooltip, not a control: the rate needed
+  and the relay server's state are not shown on the page. The live region
+  (`role="status"`) is only a visually hidden summary of the band (slower
+  than / about as fast as / faster than the video, complete), so no number
+  is announced.
 - For tests: `data-testid="speed-tag"`, `data-state`, `data-level` (two
   decimals), `data-ratio`, `data-escalation` (joining | joined |
-  unavailable | none); the tooltip is `data-testid="speed-tag-detail"`.
+  unavailable | none).
 
 ## Streaming service worker
 
@@ -876,18 +879,18 @@ Known limitations (not changed):
   375×667 and in full screen). The speed tag: green-ish (level ≥ 0.6,
   ratio ≥ 1.2; the peak is logged) before the file completes (the fake
   peer is about twice the video's bitrate), then "Complete", on line 1 of
-  the progress block, to the right of the percent at 1280×720 and under
-  it at 375×667.
+  the progress block, right of "recovered" with its font size, colour and
+  baseline at 1280×720 and at 375×667.
 - `e2e:few` (`few-seeders-session.ts`): with only a NATed seed slower than
   the video, the tag reflects the escalation (`data-escalation` joined;
   "joining" lasts milliseconds on loopback and is only reported), goes red
-  (ratio < 0.8, judged only from 15 s after its first rate on), its
-  detail reads the rates and "Relay joined · 1 peer", then "Complete".
+  (ratio < 0.8, judged only from 15 s after its first rate on), reads a
+  plain rate (no button), then "Complete".
 - `e2e:layout` (`tools/e2e/src/layout/`, docs/design.md): the
-  player's states (loading, playing, complete, can't play, the speed tag
-  and Download tooltips, ⚙ and its speed panel, subtitles, the cast
+  player's states (loading, playing, complete, can't play, the Download
+  tooltip, ⚙ and its speed panel, subtitles, the cast
   states) at 375×667 (touch) and 1920×1080, light and dark: every control
   reachable at its centre and, on touch, 44 × 44 px (the seek bar by its
-  `::before`, the speed tag by its `::after`); at 375 the ⚙ menu over the
+  `::before`); at 375 the ⚙ menu over the
   page with its "Subtitles · …" row and the Subtitles panel; no text
   clipped or covered.

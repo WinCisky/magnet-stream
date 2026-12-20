@@ -370,7 +370,7 @@
 		{/if}
 	{/snippet}
 
-	<div class="md:mt-6">
+	<div class="md:mt-3">
 		{#if playerReady}
 			<VideoPlayer
 				source={engine.stream}
@@ -398,12 +398,12 @@
 
 		<div class="flex flex-col gap-5" data-testid="progress-block">
 			<div class="flex items-center justify-center gap-x-3" data-testid="progress-headline">
+				<!-- One line of text: the speed shares the baseline, size, colour and spacing of "recovered". The percent has a fixed width for "100.0", right-aligned: the line doesn't move from 0.0 to 100.0 %. -->
 				<p class="text-2xl font-semibold tabular-nums whitespace-nowrap">
-					<!-- A fixed width for "100.0", right-aligned: the line doesn't move from 0.0 to 100.0 %. -->
 					<span class="inline-block min-w-[5ch] text-right">{view.percent}</span>&nbsp;%
 					<span class="text-sm font-normal text-muted-foreground">recovered</span>
+					<SpeedTag health={textHealth} swarm={textSnapshot?.phase === "recovering" ? textSnapshot.health : null} />
 				</p>
-				<SpeedTag health={textHealth} swarm={textSnapshot?.phase === "recovering" ? textSnapshot.health : null} {playbackRate} />
 			</div>
 
 			{#if snapshot && snapshot.states.length > 0}

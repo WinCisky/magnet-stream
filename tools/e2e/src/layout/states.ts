@@ -197,7 +197,6 @@ const bar = (v: Viewport, download: "a" | "link") => [
 	t("button", /^(Full screen|Exit full screen)$/),
 	...(v === "desktop" ? [t("button", "Back 10 seconds"), t("button", "Forward 10 seconds"), t("button", /^(Mute|Unmute)$/), t("slider root", "Volume")] : []),
 ];
-const SPEED_TAG = t("button", /^Download (speed|complete)/);
 const MENU_HOME = (name: string) => [t("menuitem", name)];
 
 export const STATES: LayoutState[] = [
@@ -376,7 +375,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "player-loading",
 		area: "player",
-		expect: () => [...PLAYER_TOP, t("button", "Play"), SPEED_TAG],
+		expect: () => [...PLAYER_TOP, t("button", "Play")],
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.stalled);
 			await speedTag(page, "measuring").waitFor({ timeout: 10_000 });
@@ -386,7 +385,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "player-playing",
 		area: "player",
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "link"), SPEED_TAG],
+		expect: (v) => [...PLAYER_TOP, ...bar(v, "link")],
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.paced);
 			await play(page);
@@ -397,7 +396,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "player-complete",
 		area: "player",
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "a"), SPEED_TAG],
+		expect: (v) => [...PLAYER_TOP, ...bar(v, "a")],
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.fast);
 			await complete(page);
@@ -409,29 +408,11 @@ export const STATES: LayoutState[] = [
 	{
 		name: "player-error",
 		area: "player",
-		expect: () => [...PLAYER_TOP, t("a", /^Download Broken\.Video/), SPEED_TAG],
+		expect: () => [...PLAYER_TOP, t("a", /^Download Broken\.Video/)],
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.broken);
 			await page.getByText("This video can't be played here").waitFor({ timeout: 90_000 });
 			await complete(page);
-		},
-	},
-	{
-		name: "speed-tag-tooltip",
-		area: "player",
-		overlay: true,
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "link"), SPEED_TAG],
-		enter: async (page, env) => {
-			await video(page, env, env.fixtures.magnets.paced);
-			await speedTag(page, "rate").waitFor({ timeout: 60_000 });
-		},
-		refresh: async (page, env) => {
-			if (await page.getByTestId("speed-tag-detail").isVisible()) return;
-			const tag = speedTag(page).locator("button");
-			await tag.scrollIntoViewIfNeeded();
-			if (env.viewport === "mobile") await tag.tap();
-			else await tag.click();
-			await page.getByTestId("speed-tag-detail").waitFor({ timeout: 3_000 });
 		},
 	},
 	{

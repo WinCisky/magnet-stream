@@ -56,6 +56,31 @@ async function main(): Promise<void> {
 
 		if (process.env.E2E_DEBUG) await page.addInitScript(() => globalThis.localStorage.setItem("mw-debug", "1"));
 		await page.addInitScript(() => globalThis.localStorage.setItem("mw-save-pieces", "on"));
+		// A recording Screen Wake Lock: what the page asks for, whatever headless Chromium would grant.
+		await page.addInitScript(() => {
+			type Sentinel = { released: boolean; release(): Promise<void>; addEventListener(t: string, l: () => void): void };
+			const w = globalThis as unknown as { __wake: { requests: number; held: number }; navigator: object };
+			w.__wake = { requests: 0, held: 0 };
+			Object.defineProperty(w.navigator, "wakeLock", {
+				configurable: true,
+				value: {
+					request: async (): Promise<Sentinel> => {
+						w.__wake.requests++;
+						w.__wake.held++;
+						const s: Sentinel = {
+							released: false,
+							release: async () => {
+								if (s.released) return;
+								s.released = true;
+								w.__wake.held--;
+							},
+							addEventListener: () => {},
+						};
+						return s;
+					},
+				},
+			});
+		});
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
 		const box = page.locator('textarea[aria-label="Magnet link"]');
 		await box.waitFor({ timeout: 30_000 });
@@ -78,6 +103,14 @@ async function main(): Promise<void> {
 		const startHold = ((await region.getAttribute("data-buffered")) ?? "").split(" ")[0];
 		check(startHold === "start:end" || (startHold.startsWith("start:") && Number(startHold.slice(6)) >= 9.9), `start hold: ${startHold}`);
 		check(!(await page.locator('[aria-label="Video player"] video[src^="/stream/"]').count()), "Matroska went to the native player");
+		const wake = () => page.evaluate(() => (globalThis as unknown as { __wake: { requests: number; held: number } }).__wake);
+		await waitUntil(async () => (await wake()).held === 1, 5_000, `the screen wake lock isn't held while playing: ${JSON.stringify(await wake())}`);
+		await page.keyboard.press("k");
+		await waitUntil(async () => (await wake()).held === 0, 5_000, `the screen wake lock isn't released on pause: ${JSON.stringify(await wake())}`);
+		await page.keyboard.press("k");
+		await waitUntil(async () => (await wake()).held === 1, 5_000, `the screen wake lock isn't taken again on play: ${JSON.stringify(await wake())}`);
+		const wakeRequests = (await wake()).requests;
+		check(wakeRequests === 2, `${wakeRequests} wake lock requests for two plays`);
 		await region.hover();
 		await page.locator('button[aria-label^="Subtitles ("]').click({ timeout: 10_000 });
 		await page.getByRole("menuitemradio", { name: "English" }).click({ timeout: 10_000 });
@@ -160,7 +193,7 @@ async function main(): Promise<void> {
 		await browser.close();
 		check(foreign.length === 0, `requests outside the site and its services: ${[...new Set(foreign)].join(" ")}`);
 		console.log(
-			`libmedia: MKV playing ${startMs} ms after the paste (${startHold}), seek from ${from} s to ${target} s at ${before.toFixed(1)}% recovered resumed in ${resumeMs} ms (${resumes.join(" ")}), reopened and sought to 20 s before playing: at 22 s in ${preSeekMs} ms, window ${windowBytes} B, clock at 3× ${clock.map((c) => c.toFixed(2)).join(" / ")} s/s, ${speed}, wasm from the site: ${[...new Set(wasm)].join(" ") || "none"}`,
+			`libmedia: MKV playing ${startMs} ms after the paste (${startHold}), seek from ${from} s to ${target} s at ${before.toFixed(1)}% recovered resumed in ${resumeMs} ms (${resumes.join(" ")}), screen kept awake while playing (released on pause), reopened and sought to 20 s before playing: at 22 s in ${preSeekMs} ms, window ${windowBytes} B, clock at 3× ${clock.map((c) => c.toFixed(2)).join(" / ")} s/s, ${speed}, wasm from the site: ${[...new Set(wasm)].join(" ") || "none"}`,
 		);
 	} finally {
 		await peer.close();

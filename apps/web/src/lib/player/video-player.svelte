@@ -3,7 +3,7 @@
 </script>
 
 <script lang="ts">
-	import { onMount, tick } from "svelte";
+	import { onDestroy, onMount, tick } from "svelte";
 	import { MediaQuery } from "svelte/reactivity";
 	import PlayIcon from "@lucide/svelte/icons/play";
 	import PauseIcon from "@lucide/svelte/icons/pause";
@@ -46,6 +46,7 @@
 	import { cantPlayReason } from "./errors";
 	import { formatRate, loadRate, normalizeRate, rateForKey, saveRate } from "./speed";
 	import { DEFAULT_VOLUME, loadVolume, saveVolume } from "./volume";
+	import { ScreenWakeLock } from "./wake-lock";
 
 	let {
 		source,
@@ -118,6 +119,11 @@
 	const position = $derived(remote ? castState.ctx.position : (s?.currentMs ?? 0));
 	const shown = $derived(dragging ?? (duration > 0 ? Math.min(position / duration, 1) : 0));
 	const playing = $derived(remote ? castState.ctx.playing : s?.status === "playing");
+
+	// The screen stays awake while the video plays on this page; casting, paused, ended or failed let it sleep.
+	const wakeLock = new ScreenWakeLock();
+	$effect(() => wakeLock.set(!remote && s?.status === "playing"));
+	onDestroy(() => wakeLock.dispose());
 	const shownRate = $derived(remote ? castState.ctx.rate : rate);
 	const busy = $derived(
 		!remote && ((pressed && !s) || (s?.status === "loading" && pressed) || (playing && s?.waiting) || (pressed && s?.status === "ready")),
