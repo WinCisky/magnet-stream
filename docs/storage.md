@@ -320,3 +320,32 @@ this one what the user did).
   here is sent anywhere or logged. "Delete all" of the library doesn't
   touch the history; clearing it is `clear()` (UI: "Clear history" in the Library's History tab,
   U2-04; one entry: the row's remove).
+
+## Search plugins (localStorage, SP1-03)
+
+The search plugins the user added (`apps/web/src/lib/search/plugin-store.ts`,
+key `mw-search-plugins`). localStorage, because the home page has to know at
+once whether a plugin is on.
+
+```json
+{ "v": 1, "plugins": [{ "schema": "magnet-stream.search-plugin/1", "address": "https://…/manifest.json", "id": "…", "name": "…", "version": "…", "search": "https://…/search", "on": true }] }
+```
+
+- **A record** is the plugin's validated manifest, its URLs made absolute,
+  with the address it came from and whether it is on. The address is the key:
+  adding it again updates the record in its place and turns it on. At most 20,
+  in the order they were added. When redirects led from the address asked for
+  to another one, `askedAt` keeps the first, so that a list naming it still
+  shows the plugin as added.
+- **Trust.** Everything read back is untrusted. Each record goes through the
+  same check as a manifest from the network (`parseDocument`: address, same
+  origin, every field). One that fails is skipped, and gone at the next
+  change. Another version, a text of over 2.5 MiB or anything that isn't this
+  shape reads as no plugins.
+- **Failures.** A write that the browser refuses changes nothing and is
+  reported to the caller. Without localStorage the plugins last as long as the
+  page (`kept` is false).
+- **Tabs.** A change reaches the listeners of the other tabs through the
+  `storage` event.
+- **Privacy.** An address may hold a key: it is sent only to the plugin's own
+  host, and never logged. Search terms and results are not stored.

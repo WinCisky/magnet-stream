@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_TORRENT_FILE_SIZE } from "@magnet-stream/engine/torrent-file";
+import { MAX_RESOLVED_BYTES } from "@magnet-stream/search-plugin";
 import { MAX_PIECE, MAX_TORRENT_BYTES, parsePageMessage, parseWorkerMessage } from "./session-protocol";
 
 describe("session messages", () => {
@@ -174,6 +175,7 @@ describe("session messages", () => {
 		expect(parsePageMessage({ ...start, torrent })).toEqual({ ...start, torrent });
 		expect(parsePageMessage({ ...start, torrent, capMs: 30_000, upload: true })).toEqual({ ...start, torrent, capMs: 30_000, upload: true });
 		expect(MAX_TORRENT_BYTES).toBe(MAX_TORRENT_FILE_SIZE);
+		expect(MAX_TORRENT_BYTES).toBeGreaterThanOrEqual(MAX_RESOLVED_BYTES);
 		expect(parsePageMessage({ ...start, torrent: new ArrayBuffer(MAX_TORRENT_BYTES) })?.type).toBe("start");
 		for (const bad of [new ArrayBuffer(0), new ArrayBuffer(MAX_TORRENT_BYTES + 1), new Uint8Array(4), "d4:infode", [1, 2], null]) {
 			expect(parsePageMessage({ ...start, torrent: bad })).toBeNull();

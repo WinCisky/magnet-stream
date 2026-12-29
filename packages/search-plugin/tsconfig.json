@@ -1,0 +1,5 @@
+{
+	"//": "Runtime code: no Node or DOM types, so nothing platform-specific slips in. url.d.ts declares the one web API it needs.",
+	"extends": "../../tsconfig.base.json",
+	"include": ["src", "url.d.ts"]
+}

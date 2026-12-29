@@ -2,7 +2,7 @@ import type { Metainfo } from "@magnet-stream/engine/metainfo";
 import { ESCALATION, GATEWAY_URL, SEEDERS_API_URL, type TorrentFile, type TorrentMetadata } from "$lib/magnet/api";
 import SessionWorker from "./session.worker.ts?worker&inline";
 import type { StoreErrorCode } from "./piece-file.ts";
-import type { LookupFailure, LookupProgress } from "./lookup-wait.ts";
+import { LookupFailedError, type LookupProgress } from "./lookup-wait.ts";
 import { onShareChange, readShare } from "$lib/settings/preferences";
 import { RtcHost, canTransferDataChannels } from "./rtc-host.ts";
 import { resolveIceServers } from "./webrtc-config.ts";
@@ -22,17 +22,6 @@ export interface LookupResult {
 	meta: Metainfo;
 	seeders: number;
 	source: MetadataOrigin;
-}
-
-export class LookupFailedError extends Error {
-	readonly reason: LookupFailure;
-	readonly progress: LookupProgress;
-	constructor(message: string, reason: LookupFailure, progress: LookupProgress) {
-		super(message);
-		this.name = "LookupFailedError";
-		this.reason = reason;
-		this.progress = progress;
-	}
 }
 
 type Files = { listing: SessionListing; info: Uint8Array; source: MetadataOrigin };

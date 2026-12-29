@@ -3,32 +3,45 @@
 	import ArrowUpIcon from "@lucide/svelte/icons/arrow-up";
 	import FileUpIcon from "@lucide/svelte/icons/file-up";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
+	import PuzzleIcon from "@lucide/svelte/icons/puzzle";
 	import RotateCwIcon from "@lucide/svelte/icons/rotate-cw";
 	import { mergeProps } from "bits-ui";
 	import { Button } from "$lib/components/ui/button/index.js";
 	import * as Tooltip from "$lib/components/ui/tooltip/index.js";
+	import { isMagnet } from "$lib/flow/bar";
 	import PreferencesMenu from "./preferences-menu.svelte";
-	import type { LookupProgress } from "$lib/torrent/lookup-wait";
+	import { progressText, type LookupProgress } from "$lib/torrent/lookup-wait";
 
 	let {
 		value = $bindable(""),
 		verifying = false,
-		phase = null,
 		error = null,
 		progress = null,
+		pluginsOn,
 		onSubmit,
 		onRetry = undefined,
 		onFile = undefined,
+		onShowPlugins,
 	}: {
 		value: string;
 		verifying?: boolean;
-		phase?: "metadata" | "seeders" | null;
 		error?: string | null;
 		progress?: LookupProgress | null;
+		/** How many search plugins are on: with one or more, the box searches. Null until they have been read. */
+		pluginsOn: number | null;
 		onSubmit: () => void;
 		onRetry?: () => void;
 		onFile?: (file: File) => void;
+		onShowPlugins: () => void;
 	} = $props();
+
+	const searching = $derived(pluginsOn !== null && pluginsOn > 0);
+	const placeholder = $derived.by(() => {
+		// The page is prerendered: what it can't know yet it doesn't say, so that the words don't change under the eyes.
+		if (pluginsOn === null) return "";
+		if (searching) return "Search for a video, or paste a magnet link";
+		return onFile ? "Paste a magnet link, or drop a .torrent file here" : "Paste a magnet link: magnet:?xt=urn:btih:…";
+	});
 
 	let inputEl: HTMLTextAreaElement | null = $state(null);
 	let fileEl: HTMLInputElement | null = $state(null);
@@ -63,11 +76,7 @@
 		takeFiles(e.dataTransfer?.files);
 	}
 
-	const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-	const counts = $derived(
-		phase === "metadata" && progress && (progress.found > 0 || progress.elapsedMs >= 1_000) ? progress : null
-	);
-
+	const looking = $derived(progressText(progress));
 	const empty = $derived(!value.trim());
 	let tipOpen = $state(false);
 
@@ -85,7 +94,8 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		if (e.key === "Enter") {
+		// While composing, Enter accepts what an input method suggests.
+		if (e.key === "Enter" && !e.isComposing) {
 			e.preventDefault();
 			if (!empty) onSubmit();
 		}
@@ -112,23 +122,22 @@
 			bind:value
 			disabled={verifying}
 			onkeydown={handleKeydown}
-			placeholder={onFile ? "Paste a magnet link, or drop a .torrent file here" : "Paste a magnet link: magnet:?xt=urn:btih:…"}
-			aria-label="Magnet link"
+			{placeholder}
+			aria-label={searching ? "Search for a video" : "Magnet link"}
 			rows={2}
-			class="placeholder:text-muted-foreground field-sizing-content max-h-40 min-h-12 w-full resize-none overflow-y-auto bg-transparent px-1 text-base break-all outline-none placeholder-shown:break-normal disabled:cursor-not-allowed md:text-sm"
+			class={[
+				"placeholder:text-muted-foreground field-sizing-content max-h-40 min-h-12 w-full resize-none overflow-y-auto bg-transparent px-1 text-base outline-none placeholder-shown:break-normal disabled:cursor-not-allowed md:text-sm",
+				(!searching || isMagnet(value)) && "break-all",
+			]}
 		></textarea>
 
 		<div class="flex items-center gap-2 pointer-coarse:gap-3.5">
 			<p class="text-muted-foreground min-w-0 flex-1 truncate px-1 text-xs" aria-live="polite" data-testid="lookup-progress">
-				{#if verifying && counts}
-					<span class="max-sm:hidden">Looking for the file list… {plural(counts.found, "peer", "peers")} found · {counts.tried} tried · {counts.connected} connected</span>
-					<span class="sm:hidden">File list… {counts.found} found · {counts.tried} tried · {counts.connected} connected</span>
-				{:else if verifying && phase === "metadata"}
-					Fetching torrent metadata…
-				{:else if verifying && phase === "seeders"}
-					Looking for seeders…
+				{#if verifying}
+					<span class="max-sm:hidden">{looking.long}</span>
+					<span class="sm:hidden">{looking.short}</span>
 				{:else}
-					<kbd class="font-sans">Enter</kbd> to search
+					<kbd class="font-sans">Enter</kbd> to {searching && isMagnet(value) ? "open the magnet" : "search"}
 				{/if}
 			</p>
 			{#if onFile}
@@ -179,13 +188,19 @@
 							</Button>
 						{/snippet}
 					</Tooltip.Trigger>
-					<Tooltip.Content sideOffset={8} collisionPadding={8} role="tooltip">Paste a magnet link first</Tooltip.Content>
+					<Tooltip.Content sideOffset={8} collisionPadding={8} role="tooltip">{searching ? "Type what to search for first" : "Paste a magnet link first"}</Tooltip.Content>
 				</Tooltip.Root>
 			</Tooltip.Provider>
 		</div>
 	</div>
 
-	<PreferencesMenu />
+	<div class="flex flex-wrap items-center gap-2 pointer-coarse:gap-3.5">
+		<PreferencesMenu />
+		<Button type="button" variant="ghost" size="sm" onclick={onShowPlugins} aria-label={searching ? `Search plugins, ${pluginsOn} on` : undefined}>
+			<PuzzleIcon />
+			<span class="tabular-nums">Search plugins{searching ? ` · ${pluginsOn}` : ""}</span>
+		</Button>
+	</div>
 
 	{#if error}
 		<div class="flex flex-col items-center gap-2 px-1">

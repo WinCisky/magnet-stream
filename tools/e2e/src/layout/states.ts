@@ -2,7 +2,8 @@ import type { Locator, Page } from "playwright-core";
 import { fakeCast } from "../cast-fake.ts";
 import { plantSaved } from "../opfs-probe.ts";
 import type { Expected } from "./checks.ts";
-import type { LayoutFixtures } from "./fixtures.ts";
+import { INSTALLED_PLUGINS, LONG_PLUGIN, type LayoutFixtures } from "./fixtures.ts";
+import { PLUGINS_KEY } from "../stored-plugins.ts";
 
 export type Viewport = "mobile" | "desktop";
 
@@ -19,7 +20,7 @@ export interface StateEnv {
 
 export interface LayoutState {
 	name: string;
-	area: "home" | "library" | "select" | "player" | "cast" | "menus";
+	area: "home" | "library" | "select" | "player" | "cast" | "menus" | "plugins" | "results";
 	storage?: Record<string, string>;
 	only?: Viewport;
 	overlay?: boolean;
@@ -181,6 +182,34 @@ async function until(test: () => Promise<boolean>, timeoutMs: number): Promise<v
 	throw new Error(`a wait of ${timeoutMs} ms ran out`);
 }
 
+async function plugins(page: Page, env: StateEnv): Promise<void> {
+	await page.goto(`${env.base}?plugins`, { waitUntil: "domcontentloaded" });
+	await page.getByRole("heading", { name: "Search plugins" }).waitFor({ timeout: 30_000 });
+}
+
+async function findPlugins(page: Page, env: StateEnv, address: string): Promise<void> {
+	await plugins(page, env);
+	const field = page.getByRole("textbox", { name: "Address of a plugin or a plugin list" });
+	await field.fill(address);
+	await field.press("Enter");
+}
+
+const pluginTrash = (page: Page) => page.getByRole("button", { name: "Remove Internet Archive" });
+const WITH_PLUGINS = { [PLUGINS_KEY]: INSTALLED_PLUGINS };
+
+/** Starts the visit with the plugins of a search, so in search mode. */
+async function visit(page: Page, env: StateEnv, plugins: keyof LayoutFixtures["searches"], params: Record<string, string> = {}): Promise<void> {
+	await page.addInitScript(([key, value]) => globalThis.localStorage.setItem(key, value), [PLUGINS_KEY, env.fixtures.searches[plugins]] as const);
+	await page.goto(`${env.base}?${new URLSearchParams(params)}`, { waitUntil: "domcontentloaded" });
+}
+
+async function results(page: Page, env: StateEnv, plugins: keyof LayoutFixtures["searches"], status: string): Promise<void> {
+	await visit(page, env, plugins, { q: "night of the living dead" });
+	await page.getByTestId("search-status").getByText(status, { exact: true }).waitFor({ timeout: 15_000 });
+}
+
+const resultRow = (page: Page, title: RegExp) => page.getByRole("listitem").getByRole("button", { name: title });
+
 const savedTrash = (page: Page) => page.locator('li button[data-confirm-delete][aria-label^="Delete "]').first();
 const clearTrash = (page: Page) => page.locator('button[data-confirm-delete]', { hasText: "Clear history" });
 const diagnosticsDelete = (page: Page) => page.getByRole("menuitem", { name: "Delete diagnostics" });
@@ -189,6 +218,10 @@ const t = (kind: string, name: string | RegExp, variant?: string): Expected => (
 const HOME_TOP = [t("button", "Library"), t("button", "Diagnostics"), t("button", "Toggle theme")];
 const LIBRARY_TOP = [t("button", "Back"), t("button", "Toggle theme"), t("tab", "Saved"), t("tab", "History")];
 const PLAYER_TOP = [t("button", "Home"), t("button", "Toggle theme")];
+const PLUGINS_TOP = [t("button", "Back"), t("button", "Toggle theme"), t("input", "Address of a plugin or a plugin list"), t("button", /^Find$/)];
+const RESULTS_TOP = [t("button", "Home"), t("button", "Toggle theme"), t("searchbox", "Search for a video"), t("button", /^Search$/)];
+const RESULTS_LIST = [t("button", /^Sort: Seeders/), t("button", /^Night of the Living Dead/), t("button", /^Nosferatu/)];
+const installedRow = (name: string) => [t("button", name), t("switch", `Use ${name}`), t("button", `Remove ${name}`)];
 const bar = (v: Viewport, download: "a" | "link") => [
 	t("button", /^(Play|Pause)$/),
 	t("slider", "Seek"),
@@ -200,7 +233,7 @@ const bar = (v: Viewport, download: "a" | "link") => [
 const MENU_HOME = (name: string) => [t("menuitem", name)];
 
 export const STATES: LayoutState[] = [
-	{ name: "home-idle", area: "home", expect: () => [...HOME_TOP, t("textarea", "Magnet link"), t("button", "Open a .torrent file"), t("button", "Preferences")], enter: home },
+	{ name: "home-idle", area: "home", expect: () => [...HOME_TOP, t("textarea", "Magnet link"), t("button", "Open a .torrent file"), t("button", "Preferences"), t("button", "Search plugins")], enter: home },
 	{
 		name: "home-looking-up",
 		area: "home",
@@ -229,6 +262,89 @@ export const STATES: LayoutState[] = [
 		enter: async (page, env) => {
 			await home(page, env);
 			await menu(page, page.getByRole("button", { name: "Preferences" }));
+		},
+	},
+	{
+		name: "home-search",
+		area: "home",
+		expect: () => [...HOME_TOP, t("textarea", "Search for a video"), t("button", "Open a .torrent file"), t("button", "Preferences"), t("button", "Search plugins, 2 on")],
+		enter: async (page, env) => {
+			await visit(page, env, "films");
+			await page.getByRole("button", { name: "Search plugins, 2 on" }).waitFor({ timeout: 30_000 });
+		},
+	},
+	{
+		name: "home-search-magnet-error",
+		area: "home",
+		expect: () => [...HOME_TOP, t("textarea", "Search for a video"), t("button", "Search plugins, 2 on"), t("button", "Retry")],
+		enter: async (page, env) => {
+			await visit(page, env, "films", { magnet: env.fixtures.magnets.dead });
+			await page.getByTestId("lookup-error").waitFor({ timeout: 45_000 });
+		},
+	},
+
+	{
+		name: "results",
+		area: "results",
+		expect: () => [...RESULTS_TOP, ...RESULTS_LIST, t("button", /^Big_Buck_Bunny/), t("button", "Show more results")],
+		enter: (page, env) => results(page, env, "films", "5 results from 2 plugins"),
+	},
+	{
+		name: "results-searching",
+		area: "results",
+		expect: () => [...RESULTS_TOP, ...RESULTS_LIST],
+		enter: (page, env) => results(page, env, "slow", "5 results · 2 of 3 plugins answered · searching…"),
+	},
+	{
+		name: "results-failed-plugins",
+		area: "results",
+		expect: () => [...RESULTS_TOP, ...RESULTS_LIST, t("button", "Retry the plugins that failed")],
+		enter: (page, env) => results(page, env, "failing", "4 results · 4 of 5 plugins failed"),
+	},
+	{
+		name: "results-long-titles",
+		area: "results",
+		expect: () => [...RESULTS_TOP, t("button", /^The\.Extraordinarily\.Long/), t("button", /^WWW/), t("button", /^ليلة/)],
+		enter: (page, env) => results(page, env, "long", "3 results from 2 plugins"),
+	},
+	{
+		name: "results-none",
+		area: "results",
+		expect: () => RESULTS_TOP,
+		enter: async (page, env) => {
+			await results(page, env, "nothing", "0 results from 2 plugins");
+			await page.getByText("No results for 'night of the living dead'.").waitFor({ timeout: 5_000 });
+		},
+	},
+	{
+		name: "results-row-loading",
+		area: "results",
+		expect: () => [...RESULTS_TOP, ...RESULTS_LIST],
+		enter: async (page, env) => {
+			await results(page, env, "films", "5 results from 2 plugins");
+			await resultRow(page, /^Night of the Living Dead/).click();
+			await page.getByTestId("picked-status").filter({ hasText: /connected/ }).waitFor({ timeout: 30_000 });
+		},
+	},
+	{
+		name: "results-row-failed",
+		area: "results",
+		expect: () => [...RESULTS_TOP, ...RESULTS_LIST, t("button", /^Retry Tears of Steel/, "ghost")],
+		enter: async (page, env) => {
+			await results(page, env, "films", "5 results from 2 plugins");
+			await resultRow(page, /^Tears of Steel/).click();
+			await page.getByTestId("picked-status").filter({ hasText: "Retry to ask again." }).waitFor({ timeout: 45_000 });
+		},
+	},
+	{
+		name: "results-sort-menu",
+		area: "results",
+		overlay: true,
+		modal: true,
+		expect: () => [t("menuitemradio", "Seeders"), t("menuitemradio", "Size"), t("menuitemradio", "Newest")],
+		enter: async (page, env) => {
+			await results(page, env, "films", "5 results from 2 plugins");
+			await menu(page, page.getByRole("button", { name: /^Sort: / }));
 		},
 	},
 
@@ -350,6 +466,55 @@ export const STATES: LayoutState[] = [
 		expect: () => [...LIBRARY_TOP, t("button", "Clear history", "destructive"), t("button", /^The\.Show/)],
 		enter: (page, env) => library(page, env, "history"),
 		refresh: (page) => arm(page, clearTrash(page), page.locator("button:not([data-confirm-delete])", { hasText: "Clear history" })),
+	},
+
+	{
+		name: "plugins-empty",
+		area: "plugins",
+		expect: () => PLUGINS_TOP,
+		enter: async (page, env) => {
+			await plugins(page, env);
+			await page.getByText("No plugins yet.", { exact: false }).waitFor({ timeout: 10_000 });
+		},
+	},
+	{
+		name: "plugins-installed-long",
+		area: "plugins",
+		storage: WITH_PLUGINS,
+		expect: () => [...PLUGINS_TOP, ...installedRow("Internet Archive"), ...installedRow(LONG_PLUGIN), ...installedRow("My plugin")],
+		enter: async (page, env) => {
+			await plugins(page, env);
+			await page.getByRole("button", { name: new RegExp(`^${LONG_PLUGIN}`) }).click();
+			await page.getByText("Public-domain and freely shared films,", { exact: false }).waitFor({ timeout: 5_000 });
+		},
+	},
+	{
+		name: "plugins-list-found",
+		area: "plugins",
+		storage: WITH_PLUGINS,
+		expect: () => [...PLUGINS_TOP, t("button", "Close"), t("button", /^Add [A-Z]/), t("button", /^Added [A-Z]/), t("button", "Example Index"), ...installedRow("My plugin")],
+		enter: async (page, env) => {
+			await findPlugins(page, env, env.fixtures.plugins.list);
+			await page.getByText("'Example plugins' lists 5 plugins.", { exact: false }).first().waitFor({ timeout: 15_000 });
+		},
+	},
+	{
+		name: "plugins-error",
+		area: "plugins",
+		storage: WITH_PLUGINS,
+		expect: () => [...PLUGINS_TOP, ...installedRow("Internet Archive")],
+		enter: async (page, env) => {
+			await findPlugins(page, env, env.fixtures.plugins.nothing);
+			await page.getByText("Can't reach this address.", { exact: false }).waitFor({ timeout: 15_000 });
+		},
+	},
+	{
+		name: "plugins-remove-armed",
+		area: "plugins",
+		storage: WITH_PLUGINS,
+		expect: () => [...PLUGINS_TOP, t("button", /^Delete$/, "destructive"), t("switch", "Use Internet Archive")],
+		enter: plugins,
+		refresh: (page) => arm(page, pluginTrash(page), page.getByRole("button", { name: "Delete", exact: true })),
 	},
 
 	{

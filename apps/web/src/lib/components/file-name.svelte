@@ -4,4 +4,5 @@
 	let { name, class: className = "" }: { name: string; class?: string } = $props();
 </script>
 
-<span class="wrap-anywhere {className}">{#each nameParts(name) as part, i (i)}{part}<wbr />{/each}</span>
+<!-- bdi: a right-to-left name keeps its order, and the page its alignment. -->
+<span class="wrap-anywhere {className}"><bdi>{#each nameParts(name) as part, i (i)}{part}<wbr />{/each}</bdi></span>

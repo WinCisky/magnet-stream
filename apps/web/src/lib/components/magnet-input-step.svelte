@@ -9,23 +9,25 @@
 	let {
 		value = $bindable(""),
 		verifying = false,
-		phase = null,
 		error = null,
 		progress = null,
+		pluginsOn,
 		onSubmit,
 		onRetry = undefined,
 		onFile = undefined,
 		onShowLibrary,
+		onShowPlugins,
 	}: {
 		value: string;
 		verifying?: boolean;
-		phase?: "metadata" | "seeders" | null;
 		error?: string | null;
 		progress?: LookupProgress | null;
+		pluginsOn: number | null;
 		onSubmit: () => void;
 		onRetry?: () => void;
 		onFile?: (file: File) => void;
 		onShowLibrary: () => void;
+		onShowPlugins: () => void;
 	} = $props();
 </script>
 
@@ -43,6 +45,6 @@
 			<img src={`${import.meta.env.BASE_URL.replace(/\/?$/, "/")}favicon.svg`} alt="" class="size-8 shrink-0 sm:size-9" />
 			What do you want to watch?
 		</h1>
-		<MagnetForm bind:value {verifying} {phase} {error} {progress} {onSubmit} {onRetry} {onFile} />
+		<MagnetForm bind:value {verifying} {error} {progress} {pluginsOn} {onSubmit} {onRetry} {onFile} {onShowPlugins} />
 	</div>
 </PageShell>

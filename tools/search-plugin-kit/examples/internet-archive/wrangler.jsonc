@@ -1,0 +1,9 @@
+{
+	"$schema": "../../../../node_modules/wrangler/config-schema.json",
+	"name": "magnet-stream-search-internet-archive",
+	"main": "plugin.ts",
+	"compatibility_date": "2026-09-01",
+	"workers_dev": true,
+	// The words searched for are in the request's address: keep no log of them.
+	"observability": { "enabled": false }
+}

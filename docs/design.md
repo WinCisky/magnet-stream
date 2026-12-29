@@ -96,13 +96,13 @@ features open, and lists the inconsistencies found so far.
 | primitive | variants in use | rule |
 |---|---|---|
 | `Button` | `default` (the primary action, one per screen), `outline` (top bar, secondary actions), `ghost` (row actions, inline actions), `destructive` (the confirm step of a delete only) | Sizes: `sm` with a label, `icon-sm` icon-only, `sm-collapse` (a labelled top-bar button that is `sm` from `sm` up and `icon-sm` below it, its label in `max-sm:sr-only`). Nothing else outside the player. It keeps an `aria-label`. |
-| `Input` / `Textarea` | default | Search and filter fields use `Input` with a leading search icon. 44 px tall on touch (`pointer: coarse`), 36 px otherwise. |
-| `Switch` (new) | default | Every on/off preference or filter: preferences menu, "Complete only". There are no bare checkboxes. |
+| `Input` / `Textarea` | default | Search and filter fields use `Input` with a leading search icon; the plugin address field (§5.7) has none. A field that needs a button has it on its right, `gap-2`, on the same line at every width. 44 px tall on touch (`pointer: coarse`), 36 px otherwise. |
+| `Switch` (new) | default | Every on/off preference or filter: preferences menu, "Complete only", a search plugin. There are no bare checkboxes. |
 | `Slider` (new) | `default` (the speed, in menus), `player` (volume, on the player's control bar: the seek bar's white on `white/20`, a 12 px white thumb) | The playback speed and volume. |
 | `Tabs` (new) | default (underline or segmented, one style app-wide) | Saved / History. |
 | `Badge` (new) | `secondary` (Saved ✓), `dashed` (Partial · NN %), `outline` (Current, the file playing, in the file tree) | Replaces the hand-rolled spans of `saved-badge.svelte`. |
-| `DropdownMenu` | default; checkbox, radio and switch items | Every menu: theme, diagnostics, preferences, audio, subtitles, player settings. |
-| `Tooltip` (new) | default | Disabled controls explain why (the download button). It is never the only place where information lives on mobile: a tap opens the tooltip there. Inside the player frame (dark whatever the theme) tooltips look as they do on the page in the dark theme, and stay inside the frame. |
+| `DropdownMenu` | default; checkbox, radio and switch items | Every menu: theme, diagnostics, preferences, audio, subtitles, player settings, the order of search results. |
+| `Tooltip` (new) | default | Disabled controls explain why (the download button, the search button of an empty bar). It is never the only place where information lives on mobile: a tap opens the tooltip there. Inside the player frame (dark whatever the theme) tooltips look as they do on the page in the dark theme, and stay inside the frame. |
 | `Dialog` | one style: border, `rounded-lg`, header with title, subtitle and close `ghost icon-sm` | "Other videos". Use bits-ui `Dialog` or the native `<dialog>` with this exact anatomy, not both. |
 
 ### 4.2 Composites (`src/lib/components/`)
@@ -110,10 +110,10 @@ features open, and lists the inconsistencies found so far.
 | composite | used by | anatomy |
 |---|---|---|
 | `PageShell` (TopBar) | every page | Left: navigation (Home `outline icon-sm`, or Back `outline sm` with label) and page actions. Right: page-level tools, then the theme toggle. Height 32 px. |
-| `ListRow` (new) | Saved, History, file tree, "Other videos" | One clickable area (`hover:bg-accent rounded-md px-2 py-1.5`): line 1 is the name (`text-sm font-medium`, `FileName` truncation) with an optional badge right-aligned (at every width: a long name wraps beside the badge, the badge never takes a line of its own); line 2 is the meta (`text-xs text-muted-foreground tabular-nums`). Trailing actions are `ghost icon-sm`, vertically centred, in a fixed-width slot so rows align. The list is `divide-y rounded-md border`. |
-| `ConfirmDelete` (new, out of `saved-step`) | Saved row, "Delete all", History row, "Clear history" | Trash `ghost icon-sm` (in toolbars `ghost sm` with its label), then on click a `destructive sm` confirm for 4 s ("Delete" in rows; in toolbars it repeats the action: "Delete all", "Clear history"), then a spinner while working. Same timings everywhere; one confirm armed per page; a click within 400 ms of arming is ignored. |
-| `StatusLine` | lookup progress, errors, player status | One line of `text-xs` or `text-sm`: muted for progress, `text-destructive` for errors, with an optional spinner `size-4` on the left. Inside the player frame: white 80 %. |
-| `EmptyState` | Saved, History, no search match | One muted `text-sm` sentence, left-aligned, plus an action only if one helps. |
+| `ListRow` (new) | Saved, History, file tree, "Other videos", search results, search plugins (added, and found at an address) | One clickable area (`hover:bg-accent rounded-md px-2 py-1.5`): line 1 is the name (`text-sm font-medium`, `FileName` truncation) with an optional badge right-aligned (at every width: a long name wraps beside the badge, the badge never takes a line of its own); line 2 is the meta (`text-xs text-muted-foreground tabular-nums`). Trailing actions are `ghost icon-sm` (on the plugins page also a `Switch`, or an `outline sm` "Add", §5.7), vertically centred, in a fixed-width slot so rows align. The list is `divide-y rounded-md border`. |
+| `ConfirmDelete` (new, out of `saved-step`) | Saved row, "Delete all", History row, "Clear history", search plugin row | Trash `ghost icon-sm` (in toolbars `ghost sm` with its label), then on click a `destructive sm` confirm for 4 s ("Delete" in rows; in toolbars it repeats the action: "Delete all", "Clear history"), then a spinner while working. Same timings everywhere; one confirm armed per page; a click within 400 ms of arming is ignored. |
+| `StatusLine` | lookup progress, errors, player status, a search's progress and its failed plugins | One line of `text-xs` or `text-sm`: muted for progress, `text-destructive` for errors, with an optional spinner `size-4` on the left. Inside the player frame: white 80 %. |
+| `EmptyState` | Saved, History, no search match, no search results, no plugins | One muted `text-sm` sentence, left-aligned, plus an action only if one helps. |
 | `SpeedTag` (new) | player page | §5.4. |
 | `PlayerControls` | player | §6. |
 | `PreferencesMenu` (new) | home | §5.1. |
@@ -127,7 +127,8 @@ features open, and lists the inconsistencies found so far.
   - every navigation button sits on the left: Home `outline icon-sm`, Back `outline sm` with label
   - page tools sit on the right
   - labelled top-bar buttons collapse to icons on mobile, the same way everywhere (`sm-collapse`); Back is the one exception: it keeps its label
-- **Titles:** pages without a player (Library, file select) have a
+- **Titles:** pages without a player (Library, file select, search
+  results, search plugins) have a
   left-aligned `text-lg` title. The player page centres the file name under
   the video. Home has the headline.
 - **Destructive actions** always use `ConfirmDelete`.
@@ -175,6 +176,61 @@ Mobile (375)                         Desktop (1920, content max 1024)
 - Lookup progress and errors stay where they are: the status line inside
   the prompt, and the error with Retry under it. The error sits under the
   Preferences button so the button doesn't jump.
+
+**Two modes.** With no search plugin on, the home is as drawn above
+(*magnet mode*). With at least one on, the same box is a search bar
+(*search mode*). Nothing moves between the two: only words change.
+
+```
+Mobile (375), search mode            Desktop (1920), search mode
++-------------------------------+    +----------------------------------------------+
+|[Library] [Diag]          [o]  |    |[Library] [Diagnostics]                   [o] |
+|                               |    |                                              |
+|   * What do you want to       |    |        * What do you want to watch?          |
+|     watch?                    |    |  +----------------------------------------+  |
+| +---------------------------+ |    |  | Search for a video, or paste a magnet  |  |
+| | Search for a video, or    | |    |  | link                                   |  |
+| | paste a magnet link       | |    |  | Enter to search      [.torrent]  (^)   |  |
+| | Enter to search [^] (^)   | |    |  +----------------------------------------+  |
+| +---------------------------+ |    |  [Preferences v] [Search plugins · 2]        |
+| [Preferences v]               |    |                                              |
+|          [Search plugins · 2] |    |                                              |
++-------------------------------+    +----------------------------------------------+
+```
+
+| | magnet mode | search mode |
+|---|---|---|
+| placeholder | Paste a magnet link, or drop a .torrent file here | Search for a video, or paste a magnet link |
+| accessible name of the box | Magnet link | Search for a video |
+| hint, box empty or with a term | Enter to search | Enter to search |
+| hint, box with a magnet | Enter to search | Enter to open the magnet |
+| tooltip of the round button while the box is empty | Paste a magnet link first | Type what to search for first |
+| accessible name of the round button | Search | Search |
+| Enter, or the round button | opens the magnet | a term: the results page (§5.6); a magnet: opens it |
+
+- **"Search plugins"** is a `ghost sm` button with the `puzzle` icon, on
+  the line of "Preferences" (`gap-2`; the two wrap if they must, both
+  left-aligned). It opens the plugins page (§5.7). With plugins on it
+  reads "Search plugins · 2" (`tabular-nums`), accessible name "Search
+  plugins, 2 on". With none on it is just
+  "Search plugins".
+- **A magnet pasted in search mode** opens as in magnet mode: the progress
+  is in the box, the error with Retry is under the buttons. No plugin is
+  asked. Text that contains `magnet:?` is never sent to a plugin either: if
+  it isn't a valid magnet, the error is "Enter a valid magnet link."
+- A `?magnet=` address opened in search mode shows its progress and its
+  error here too. The magnet is in the box while it is being looked up, and
+  the box is empty afterwards: Retry doesn't need it. After a failure the
+  box holds what was typed in it before, and Retry stays until the next
+  submit, also when the two minutes of the failed session are over (it then
+  starts a new one).
+- A term longer than 200 characters isn't cut: the error is "Search with
+  at most 200 characters."
+- The mode follows the plugins at once, also when another tab changes them.
+  What is typed in the box stays.
+- **No flash:** the page is prerendered, so the placeholder is empty until
+  the plugins have been read. Then it is written once.
+- The `.torrent` button and dropping a file work in both modes.
 
 ### 5.2 Library (`?library=saved|history`)
 
@@ -288,6 +344,345 @@ Controls: C cast, v download, S subtitles, A audio, * settings, F fullscreen.
   44 px tall on touch (`pointer: coarse`, §7). A label
   (`DropdownMenu.Label`) heads a group. Switch rows and radio rows
   don't mix in one group.
+
+### 5.6 Search results (`?q=…`)
+
+```
+Mobile (375)                           Desktop (1920, content max 1024)
++-------------------------------+      +--------------------------------------------+
+|[H]                       [o]  |      |[H]                                     [o] |
+| Search results                |      | Search results                             |
+| [s night of the liv…][Search] |      | [s night of the living dead      ] [Search]|
+| 84 results · 1 of 3 plugins   |      | 84 results · 1 of 3 plugins failed         |
+| failed                        |      |                       [^v Sort: Seeders v] |
+| [^v Sort: Seeders v]          |      |+------------------------------------------+|
+|+-----------------------------+|      || Night of the Living Dead (1968) 1080p    ||
+|| Night of the Living Dead    ||      || 1.40 GB · 120 seeders · 4 leechers ·     ||
+|| (1968) 1080p                ||      || 30 May 2008 · Internet Archive           ||
+|| 1.40 GB · 120 seeders ·     ||      ||------------------------------------------||
+|| 30 May 2008 · Internet A…   ||      || Night of the Living Dead trailer     (*) ||
+||-----------------------------||      || 54.67 MB · Internet Archive, Example In… ||
+|| Another release             ||      || Looking for the file list… 12 peers      ||
+|| Internet Archive            ||      || found · 8 tried · 2 connected            ||
+|+-----------------------------+|      |+------------------------------------------+|
+| [Show 24 more results]        |      | [Show 24 more results]                     |
+| Example Index: no answer      |      | Example Index: no answer within    [Retry] |
+| within 15 seconds             |      | 15 seconds                                 |
+| [Retry]                       |      |                                            |
++-------------------------------+      +--------------------------------------------+
+(*) the spinner of the picked row. "…" in a drawing is where the drawing is
+cut: the page wraps, it doesn't clip.
+```
+
+Top to bottom:
+
+1. **Top bar:** Home (`outline icon-sm`) only, as in file select.
+2. **Title** "Search results" (`h1`, `text-lg`).
+3. **Search field:** `Input` with the search icon, holding the term,
+   accessible name "Search for a video", and a `default sm` button
+   "Search", the page's primary action. Enter does the same. A magnet
+   pasted here opens on the home page, with its progress there. With the
+   field empty the button is `aria-disabled`, with the tooltip "Type what to
+   search for first". What can't be used gets the home page's sentence
+   under the field (`text-sm text-destructive`), until the next key.
+4. **Toolbar:** the status line on the left, the sort menu on the right.
+   Below `sm` it wraps onto two lines, as the Library's does.
+5. **The list,** or an empty state.
+6. **"Show more" button,** only when there is more.
+7. **Failed plugins**, only when there are some. While there are no rows they
+   are right under the toolbar, above the empty state.
+
+**Status line** (`text-xs` muted, `tabular-nums`, polite live region).
+It is always there. "84" is the number of rows shown:
+
+| state | text |
+|---|---|
+| no results yet | spinner, "Searching… 1 of 3 plugins answered" |
+| rows shown, plugins still working | "84 results · 2 of 3 plugins answered · searching…" |
+| finished, all answered | "84 results from 3 plugins" |
+| rows shown, some failed | "84 results · 1 of 3 plugins failed", then " · searching…" while others still work |
+| finished, all failed | "No plugin answered" |
+| limit reached | "1,000 results, the most one search shows" |
+
+One of a thing is "1 result", "1 plugin", also in "1 of 1 plugin
+failed". A plugin whose results are shown but whose further page failed
+counts as failed. The words for a failure are never longer than those before
+it: the line doesn't grow, and the rows stay where they are. The list area
+stays empty while the first line shows: no skeleton rows.
+
+**Failed plugins:** one `StatusLine` each (`text-xs text-destructive`),
+"<plugin>: <what happened>" with the words of §5.8, at most three, then
+"and 2 more plugins failed". One `outline sm` "Retry" for all of them, on
+the right from `sm` up and below the lines on mobile, accessible name
+"Retry the plugins that failed". It asks only those. While it does, their
+lines go and the status line says "searching…". The button goes too, so focus
+moves to the last row, or to the title when there are no rows.
+
+**Sort menu:** a `ghost sm` button with the `arrow-up-down` icon, "Sort:
+Seeders" and a chevron. It opens a `DropdownMenu` (`align="end"`) with the
+label "Sort by" and radio items: "Seeders" (default, most first), "Size"
+(largest first), "Newest". Rows without the value go last. The choice lasts
+for the visit and isn't saved. The menu isn't shown without rows.
+
+**Rows:** `ListRow`s, with the title as the name and a meta line of
+known values, in this order, joined by " · ":
+
+| value | text |
+|---|---|
+| size | as in the Library: "1.40 GB" |
+| seeders | "120 seeders", "1 seeder", "0 seeders" |
+| leechers | "4 leechers", "1 leecher"; from `sm` up only |
+| date | day, short month, year in the browser's language: "30 May 2008". A date without a time is that day everywhere, whatever the time zone. It is when the torrent was published, not the film: the `title` says "When the torrent was published", and a screen reader hears "published" before it |
+| plugins | one: its name. Two: "Internet Archive, Example Index". More: "Internet Archive and 2 others". In the order of the plugins page |
+
+- **An unknown value is left out,** without a "—": it will never arrive.
+  The plugin's name is always there, so every row has its second line.
+- A long title wraps and is never cut, at any length.
+- Every row keeps a one-slot action column, empty until the row is picked,
+  so that picking doesn't reflow the title.
+
+**Rows never move by themselves.** The list appears when every plugin has
+answered, or 3 s after the first results. Later results wait behind the
+button below the list (`outline sm`, left-aligned):
+
+| situation | label | click |
+|---|---|---|
+| results are waiting | "Show 24 more results" | they join the list at once, in its order. If plugins have further pages, those are asked for, and what they bring waits behind the button again |
+| none waiting, further pages exist | "Show more results" | the pages are asked for and join the list when they arrive: the click was for them |
+| pages asked for, nothing waiting | spinner, "Searching…", `aria-disabled` | nothing |
+| none waiting, no further page, or 1,000 rows | not shown | |
+
+The page doesn't scroll on a click. Focus stays on the button; if the
+button goes, it moves to the last row.
+
+A plugin that fails after the list is shown adds its line below it, and the
+status line above says how many failed.
+
+**Picking a row** (a click anywhere on it) looks the torrent up. What
+happens shows **in the row**, because the top of the page can be far away:
+
+- The row takes the `current` look, and a spinner sits in its action
+  column. Under its meta line it gets a status block, `text-xs`, of a
+  fixed height: one line from `sm` up, three lines below. So the rows under
+  it move once, on the click, and not when the text changes.
+- Progress (muted): for a result that has to be resolved, "Asking
+  <plugin> for the torrent…"; then the words the home box uses ("Fetching
+  torrent metadata…", "Looking for the file list… 12 peers found · 8 tried
+  · 2 connected", and their short forms below `sm`).
+- Failure (`text-destructive`): the lookup's own sentence as on the home
+  page, or that of §5.8 for a resolve. The spinner becomes a `ghost
+  icon-sm` Retry (`rotate-cw`, accessible name "Retry <title>"). A click on the row
+  retries too. There is no Retry after "No video file was found in this
+  magnet.", nor when a plugin sent too much data or an unreadable answer:
+  asking again would give the same, and a click on the row does nothing. A
+  lookup that failed is retried on its session, without asking the plugin
+  again.
+- Picking another row cancels the first and closes its block. A second
+  click on a row that is loading does nothing.
+- On success the page goes on to the file list or the player, as from the
+  home. Back returns to the same rows at the same scroll position, with no
+  request, no status block, and focus on that row.
+
+**Empty and other states:**
+
+- No results: status line "0 results from 3 plugins", then `EmptyState`
+  "No results for '…'." If some plugins failed, their lines and Retry are
+  above it. If all failed, there is no `EmptyState`.
+- `?q=` with no plugin on, or with words that can't be searched for (a
+  magnet, over 200 characters, nothing): the home page, and the address
+  becomes the home's.
+- A reload searches again.
+
+**How long a search lasts.** The page keeps one search, with its rows and
+its place, while the file list, the player or another page shows; its
+requests go on meanwhile. It ends with:
+
+- any search submitted, also of the same words: it asks again. The same
+  words replace the address instead of adding a step to the history;
+- an address with other words: Back from a second search asks for the first
+  one again. Rows of one search never show for another;
+- an address with the same words, when the plugins that are on have changed;
+- the last plugin turned off: the results become the home page. Turning
+  others on or off changes nothing on the results until the next search,
+  but a plugin that is off or removed, also from another tab, is asked for no
+  further page, and what it still sends is dropped;
+- a reload.
+
+**Keyboard and focus:** arriving from the home page, focus goes to the title
+(`tabindex="-1"`), so a phone doesn't open its keyboard and a screen reader
+says where it is. A search from this page's field leaves the focus in it,
+except on a touch screen, where it goes to the title too. Order: Home,
+theme, field, Search, Sort, rows, "Show more", Retry. Each row is one stop
+(two when its Retry shows). A polite, `sr-only` live region repeats the
+picked row's status block, without the counts of peers, which change twice a
+second: the block is inside the row's button, where a live region isn't
+reliable.
+
+### 5.7 Search plugins (`?plugins`)
+
+```
+Mobile (375)                           Desktop (1920, content max 1024)
++-------------------------------+      +--------------------------------------------+
+|[<- Back]                 [o]  |      |[<- Back]                               [o] |
+| Search plugins                |      | Search plugins                             |
+| Plugins are made and hosted   |      | Plugins are made and hosted by others. A   |
+| by others. A plugin that is   |      | plugin that is on sees what you search for |
+| on sees what you search for   |      | and your IP address.                       |
+| and your IP address.          |      | [Address of a plugin or a plugin…]  [Find] |
+| [Address of a plugi…]  [Find] |      | 'Example plugins' lists 3 plugins. [Close] |
+| 'Example plugins' lists 3     |      |+------------------------------------------+|
+| plugins. Add the ones you     |      || Internet Archive                 [Added] ||
+| want.                 [Close] |      || ia-search.example.org                    ||
+|+-----------------------------+|      ||------------------------------------------||
+|| Example Index         [Add] ||      || Example Index                      [Add] ||
+|| index.example.org           ||      || index.example.org                        ||
+|| Freely licensed films.      ||      || Freely licensed films.                   ||
+|+-----------------------------+|      |+------------------------------------------+|
+| 2 plugins · 1 on              |      | 2 plugins · 1 on                           |
+|+-----------------------------+|      |+------------------------------------------+|
+|| Internet Archive  (on ) [x] ||      || Internet Archive               (on ) [x] ||
+|| ia-search.example.org·1.0.0 ||      || ia-search.example.org · 1.0.0            ||
+||-----------------------------||      ||------------------------------------------||
+|| My plugin         (off) [x] ||      || My plugin                      (off) [x] ||
+|| localhost:8787 · 0.1.0      ||      || localhost:8787 · 0.1.0                   ||
+|+-----------------------------+|      |+------------------------------------------+|
++-------------------------------+      +--------------------------------------------+
+```
+
+- **Top bar:** Back (`outline sm`), to the home page.
+- **Title** "Search plugins", then one `text-sm` muted sentence: "Plugins
+  are made and hosted by others. A plugin that is on sees what you search
+  for and your IP address." It is always there.
+- **Address field:** `Input` (`type="text"`, `inputmode="url"`, no
+  autocorrect or capitals), placeholder and accessible name "Address of a plugin or a
+  plugin list", and a `default sm` button "Find", the page's primary
+  action. Find only fetches: **nothing is added before a click on "Add"**.
+  Enter does the same. While the field is empty Find is `aria-disabled`,
+  with the tooltip "Type an address first".
+- An address without a scheme gets `https://`, or `http://` when its host
+  is this computer (`localhost`, `127.0.0.1`, `[::1]`).
+
+**The plugins added.** A summary line (`text-xs` muted, `tabular-nums`),
+"2 plugins · 1 on", or "2 plugins · all off: the home page takes magnet
+links only". Then the list, in the order they were added:
+
+- Name, and a meta line with the host (with its port, if it has one) and the
+  version. The rest of the address is never shown: it may hold a key.
+- Found or added, a row's host, version and description are each a line or a
+  part of the meta, and each wraps: none is cut.
+- **A click on the row shows or hides its description** (`aria-expanded`), as
+  another line of the meta. Without one it says "No description."
+- Trailing actions (two slots): a `Switch`, accessible name "Use
+  <plugin>", then `ConfirmDelete`, accessible name "Remove <plugin>". The
+  switch acts at once. A plugin is on as soon as it is added.
+- After a removal focus goes to the next row's trash button, as in the
+  Library, or to the address field when none is left.
+- **Empty:** "No plugins yet. Add one by its address to search from the
+  home page." No summary line, and not while something found is on screen.
+  The page names no plugin and no place to find them.
+- When the browser keeps nothing for the site, a `text-xs` muted line under
+  the summary says "This browser doesn't keep data for this site: plugins
+  are forgotten when you close the tab." With no plugin yet, it is above the
+  empty state: it warns before the first is added.
+
+**What was found** sits between the field and the plugins added, until it
+is closed:
+
+| the address holds | line above (`text-sm`) |
+|---|---|
+| a plugin | "1 plugin found. Check its host before you add it." |
+| a list | "'Example plugins' lists 3 plugins. Add the ones you want." |
+
+- On the line's right, a `ghost sm` "Close". Under it, a list of the same
+  `ListRow`s: name; host (and version, when it is known); description,
+  shown at once here because it helps to choose. A click on the row hides
+  or shows it; without one it says "No description.", as below.
+- "Close" moves focus to the address field. A new Find closes what was
+  found.
+- "lists N plugins" counts every entry, those that couldn't be read too.
+- The trailing action is an `outline sm` button without an icon, in a
+  two-slot column so that its three looks don't move the text: "Add"; a
+  spinner while a list's plugin is fetched; then "Added", `aria-disabled`,
+  which keeps the focus. A plugin that was already there shows "Added" from
+  the start. The accessible names carry the plugin's: "Add <plugin>", "Adding
+  <plugin>…", "Added <plugin>".
+- One plugin: "Add" closes this block, empties the field and moves focus to
+  the new row below. A list: the block stays, so that others can be added.
+- **A list's entry that leads to another host** than its row shows isn't
+  added by the first press. The row then shows the real host and the
+  version, and says so in `text-destructive` (§5.8); "Add" keeps the focus,
+  and a second press adds what was fetched. A press within 400 ms, the end of
+  a double click, does nothing.
+- A list's entry that redirects is added by where it ends. It reads "Added"
+  again when the list is opened again: the page keeps the address it asked
+  for.
+- **A list's entry that can't be added** has no button. Its reason (§5.8)
+  takes the place of the host, muted. Entries that can't even be read are
+  counted under the list: "1 entry couldn't be read."
+- **A failure on "Add"** in a list shows in that row, as a line of its meta
+  in `text-destructive`; "Add" comes back for another try. It reads as in
+  the first table of §5.8, or as the entry column for a refused address. A
+  list at an entry's address reads "There is no plugin at its address."
+- Announced politely: the line above what was found, "<plugin> added." and a
+  failure on "Add", as "<entry>: <sentence>".
+
+**Loading and errors of the address:** one `StatusLine` under the field.
+Its line is there only from the first Find on, and stays:
+
+- Loading: spinner, "Looking…"; Find is `aria-disabled` and a second press
+  does nothing. For this computer's address: "Looking… If your browser asks,
+  let this site reach apps on this device."
+- Error: `text-destructive`, `text-sm`, the sentence of §5.8. The address
+  stays in the field, which has `aria-invalid` and the error as its
+  description. No Retry button: Find is the retry. Typing clears the error.
+
+**Keyboard and focus:** the page doesn't take the focus when it opens (on a
+phone that would raise the keyboard). Order: Back, theme, field, Find,
+Close, the rows found, the rows added. In a row: the name, then its actions.
+
+### 5.8 What a plugin's failure reads
+
+The page writes these words. It never shows a plugin's own error text.
+`<plugin>` is its name.
+
+| code | for an address (§5.7), as a sentence | in a search (§5.6), after "<plugin>: " | for a picked result (§5.6) |
+|---|---|---|---|
+| `unreachable` | Can't reach this address. The server may be down, or it may not allow this site to read it. | can't be reached, or doesn't allow this site | Can't reach <plugin> for this torrent. Retry to ask again. |
+| `unreachable`, on this computer | Can't reach this address. Check that the plugin is running, and that your browser lets this site reach apps on this device. | can't be reached on this computer | as above |
+| `timeout` | No answer within 10 seconds. Try again. | no answer within 15 seconds | <plugin> gave no answer within 20 seconds. Retry to ask again. |
+| `rate_limited` with a wait | This address is busy. Try again in 30 s. | busy, try again in 30 s | <plugin> is busy. Try again in 30 s. |
+| `rate_limited` without | This address is busy. Try again later. | busy, try again later | <plugin> is busy. Try again later. |
+| `http` | This address answered with an error (404). | answered with an error (503) | <plugin> answered with an error (503). Retry to ask again. |
+| `too_large` | The answer from this address is too large. | sent too much data | <plugin> sent too much data for this torrent. |
+| `invalid` | This plugin has an error in its manifest. Its author has to fix it. | sent an answer this site can't read | <plugin> sent an answer this site can't read. |
+
+- `http` carries the status code.
+- `timeout` carries the limit that ran out, so the number is always true: an
+  address on this computer that is being added has 60 seconds, not 10.
+- The wait is a fixed text, not a countdown: "30 s" up to 90 s, then whole
+  minutes rounded up ("2 min"). Over an hour, or unreadable: the text
+  without a wait. Retry works before then.
+- `invalid` for a list reads "This plugin list has an error. Its author has
+  to fix it."
+
+**An address that is refused:**
+
+| reason | sentence | for an entry of a list |
+|---|---|---|
+| not an address | This isn't a web address. Enter one like https://plugin.example.org/manifest.json. | Can't be added: its address isn't valid. |
+| not https | The address must start with https://. Plain http works only for a plugin on this computer. | Can't be added: its address isn't https. |
+| user name or password in it | The address can't contain a user name or a password. | Can't be added: its address isn't valid. |
+| private host | This address is on a private network. Only public addresses and this computer can be used. | Can't be added: its address is on a private network. |
+| this computer, named by a list or reached by a redirect | This address leads to your own computer. Type that address yourself to use it. | Can't be added from a list: its address is on your own computer. |
+| not a plugin | There is no plugin at this address. | There is no plugin at its address. |
+| newer version | This plugin is made for a newer version of this site. | same |
+| breaks the same-origin rule | This plugin was refused: it searches on a host other than its own. | same |
+| too many installed | You have 20 plugins, the most this site keeps. Remove one first. | same |
+| storage full | The plugin wasn't added: this browser has no room left for this site's data. | same |
+| on another host than its list's row shows | (doesn't happen) | Not added yet: its address leads to another host, <host>. Press Add again to add it from there. |
+
+The first column shows as the error of the address field. "Too many" and
+"storage full" happen on "Add": for a single plugin they show there too.
 
 ## 6. Player controls
 
@@ -463,8 +858,9 @@ machine to what shows; `cast-button.svelte`, `cast-overlay.svelte`):
   only while work is happening. `prefers-reduced-motion` turns off the
   pulse animations.
 - **Text overflow:** file and torrent names go through `FileName`
-  (wrapping at separators, never clipped silently). Numbers never wrap
-  inside a value.
+  (wrapping at separators, never clipped silently). It isolates a
+  right-to-left name (`<bdi>`), which keeps its own order and stays aligned
+  with the others. Numbers never wrap inside a value.
 
 ## 8. Known inconsistencies (input for the U5 audit)
 

@@ -212,6 +212,26 @@ bottom marks where playback last read.
 - **Licenses.** libmedia is LGPL-3.0-or-later, used unmodified from npm.
   Its wasm decoders are built from [FFmpeg](https://ffmpeg.org) (LGPL).
 
+## Search plugins
+
+**Search plugins** on the home page (`?plugins`) adds plugins by address: small
+web services hosted by others, or lists of them. While one is on, the home box
+searches (`?q=…`): the page asks every plugin that is on, merges the same
+torrent into one row, and a picked row opens like a pasted magnet. A magnet
+pasted in that box still opens, and no plugin sees it. With no plugin on the
+box takes magnets only.
+
+- **Protocol:** `docs/search-plugins.md`; its limits, validators and merge are
+  in `packages/search-plugin`.
+- **Code.** `src/lib/search/`: the plugins kept (`plugin-store.ts`,
+  localStorage), the requests (`plugin-client.ts`), adding (`add-plugin.ts`), one
+  search over several plugins (`search-run.ts`, `kept-search.ts`), the words
+  (`messages.ts`, `results-view.ts`). `src/lib/flow/`: the page's addresses,
+  what the box does, the lookup and the picked result.
+- **Trust.** The browser asks a plugin directly; our gateways take no part.
+  Everything a plugin sends is validated and rebuilt, and shown as text.
+- **Try it:** `npm run stack -w tools/e2e -- --search` from the root.
+
 ## Diagnostics
 
 The page records anonymous measurements of how each part of it performs.
@@ -239,7 +259,8 @@ Nothing is ever sent anywhere. The code is in `src/lib/diagnostics/`.
     which were picked, and how subtitle file downloads went.
 - **Privacy.** There are no magnet links, file or torrent names, info-hashes
   or IP addresses. Error text is scrubbed of all of them, and sizes are
-  rounded. A torrent appears only as a hash salted with a secret that never
+  rounded. Of a search only counters are kept: no words, plugin names or
+  plugin addresses. A torrent appears only as a hash salted with a secret that never
   leaves the browser, so one torrent's recoveries can be grouped without
   revealing which torrent it is. `installId` is a random id that tells one
   browser's exports apart.

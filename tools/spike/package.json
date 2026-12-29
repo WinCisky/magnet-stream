@@ -10,7 +10,7 @@
 	"scripts": {
 		"start": "node src/cli.ts",
 		"test": "vitest run",
-		"typecheck": "tsc -p tsconfig.json && tsc -p cast/tsconfig.json"
+		"typecheck": "tsc -p tsconfig.json && tsc -p cast/tsconfig.json && tsc -p search/tsconfig.json"
 	},
 	"dependencies": {
 		"@magnet-stream/engine": "0.1.0",

@@ -7,12 +7,13 @@ export interface TorrentInput {
 
 export class TorrentInputError extends Error {}
 
-export async function readTorrentFile(file: Pick<File, "size" | "arrayBuffer">): Promise<TorrentInput> {
-	if (file.size === 0) throw new TorrentInputError("This .torrent file is empty.");
-	if (file.size > MAX_TORRENT_BYTES) throw new TorrentInputError("This .torrent file is too large.");
+export async function readTorrentFile(source: Pick<File, "size" | "arrayBuffer"> | ArrayBuffer): Promise<TorrentInput> {
+	const size = source instanceof ArrayBuffer ? source.byteLength : source.size;
+	if (size === 0) throw new TorrentInputError("This .torrent file is empty.");
+	if (size > MAX_TORRENT_BYTES) throw new TorrentInputError("This .torrent file is too large.");
 	let bytes: ArrayBuffer;
 	try {
-		bytes = await file.arrayBuffer();
+		bytes = source instanceof ArrayBuffer ? source : await source.arrayBuffer();
 	} catch {
 		throw new TorrentInputError("The file couldn't be read.");
 	}

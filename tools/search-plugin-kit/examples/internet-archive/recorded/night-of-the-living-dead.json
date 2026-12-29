@@ -1,0 +1,12 @@
+{
+	"responseHeader": { "status": 0 },
+	"response": {
+		"numFound": 257,
+		"start": 0,
+		"docs": [
+			{ "btih": "6ab794ae5513b704fb73ff2f7f874e346a337c5b", "item_size": 57328465, "publicdate": "2007-05-22T13:22:41Z", "title": "Night of the living dead Trailer" },
+			{ "btih": "c71032c2ab19a50536b1c34cdd5cad08ff4ff452", "item_size": 62255372249, "publicdate": "2009-04-15T05:49:36Z", "title": "Night of the Living Dead" },
+			{ "btih": "6bc1af23a17fd62156ab2f0e41d3c86769c2c66c", "item_size": 5003733941, "publicdate": "2007-04-23T23:34:45Z", "title": "Night of the Living Dead" }
+		]
+	}
+}

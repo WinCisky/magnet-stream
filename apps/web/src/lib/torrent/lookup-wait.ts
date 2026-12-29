@@ -59,6 +59,27 @@ export interface LookupProgress {
 	discovering: boolean;
 }
 
+/** What a lookup under way reads, its short form for a narrow page, and what a screen reader says: no counts, which change twice a second. */
+export function progressText(progress: LookupProgress | null): { long: string; short: string; said: string } {
+	const fetching = "Fetching torrent metadata…";
+	if (!progress || (progress.found === 0 && progress.elapsedMs < 1_000)) return { long: fetching, short: fetching, said: fetching };
+	const { found, tried, connected } = progress;
+	const counts = `${tried} tried · ${connected} connected`;
+	const said = "Looking for the file list…";
+	return { long: `${said} ${found} ${found === 1 ? "peer" : "peers"} found · ${counts}`, short: `File list… ${found} found · ${counts}`, said };
+}
+
+export class LookupFailedError extends Error {
+	readonly reason: LookupFailure;
+	readonly progress: LookupProgress;
+	constructor(message: string, reason: LookupFailure, progress: LookupProgress) {
+		super(message);
+		this.name = "LookupFailedError";
+		this.reason = reason;
+		this.progress = progress;
+	}
+}
+
 export function failureMessage(reason: LookupFailure, progress: LookupProgress): string {
 	if (reason === "cap") {
 		const s = Math.round(progress.elapsedMs / 1000);

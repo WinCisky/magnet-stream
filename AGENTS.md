@@ -15,14 +15,16 @@ documents in `docs/` that the area you change cites (index:
 
 | path | what |
 |---|---|
-| `apps/web` | Astro + Svelte site: player, UI, streaming service worker (`src/lib/stream/`), session worker and engine glue (`src/lib/torrent/`: RTCPeerConnections for WebRTC peers in `rtc-host.ts`/`rtc-bridge.ts`, `.torrent` input in `torrent-input.ts`), Cast sender and receiver (`src/lib/cast/`) |
+| `apps/web` | Astro + Svelte site: player, UI, streaming service worker (`src/lib/stream/`), session worker and engine glue (`src/lib/torrent/`: RTCPeerConnections for WebRTC peers in `rtc-host.ts`/`rtc-bridge.ts`, `.torrent` input in `torrent-input.ts`), Cast sender and receiver (`src/lib/cast/`), search plugins (`src/lib/search/`: store, client, search run), routes, lookup and picks of the home flow (`src/lib/flow/`) |
 | `apps/gateway` | Cloudflare Worker: tunnel Durable Object (`/v1/tunnel`) |
 | `services/seeders` | Rust VPS service: peer discovery (trackers + DHT), scouting, metadata (streamed `/peers?ih=`, `/metadata?ih=`), in-memory caches only; fallback tunnel gateway `/v1/tunnel` (`src/tunnel/`) with session announce and inbound peers, uTP (BEP 29, `src/utp/`) and hole punching (`src/tunnel/punch.rs`) |
 | `packages/tunnel-protocol` | frame codec of the browser ↔ gateway tunnel (no runtime deps) |
 | `packages/engine` | browser BitTorrent engine: tunnel client, connection manager, peer-wire, metadata, peer exchange, verified download, upload (tit-for-tat choker), escalation to the VPS gateway, BEP 55 hole punching, web seeds (BEP 19), WebSocket trackers and WebRTC peers, `.torrent` files (`torrent-file.ts`) |
+| `packages/search-plugin` | search plugin protocol (`docs/search-plugins.md`): limits, validators of manifests, lists and results, merge by info-hash |
 | `tools/fake-peer` | deterministic test torrents, a scriptable BitTorrent peer, a BEP 19 web seed, real `.torrent` bytes |
-| `tools/harness` | test helpers: free ports, swarms, `wrangler dev`, the VPS gateway (hermetic), fake HTTP and WebSocket trackers, the few-seeders stack, a WebSocket-to-TCP bridge |
-| `tools/e2e` | hermetic end-to-end tests (engine, gateways, browser sessions, uTP interop, layout); `npm run stack -w tools/e2e [-- --nat]` local stack |
+| `tools/harness` | test helpers: free ports, swarms, `wrangler dev`, the VPS gateway (hermetic), fake HTTP and WebSocket trackers, the few-seeders stack, a fake search plugin, a WebSocket-to-TCP bridge |
+| `tools/e2e` | hermetic end-to-end tests (engine, gateways, browser sessions, uTP interop, layout); `npm run stack -w tools/e2e [-- --nat \| --search]` local stack |
+| `tools/search-plugin-kit` | for plugin authors: `definePlugin` and a Node adapter, the checker, the build of the one-file kit, `examples/` (Workers) |
 | `tools/spike` | Phase 0 measurement CLI and Cast device check (`docs/spike-report.md`) |
 | `scripts/` | `check-vps-tunnel.mjs` (smoke test of a deployed VPS gateway), `env-docs.mjs` (every env var the code reads is documented in docs/operations.md; run by `npm test`), `audit-npm.mjs` |
 | `docs/` | architecture, UI design, tunnel protocol, discovery API, storage, player, measurements, operations runbook, decision records (`decisions/`) |
@@ -44,6 +46,9 @@ npm run build          # apps/web build, apps/gateway typecheck
 npm run lint | typecheck | test
 npm run fake-peer -- --port 6881 --size 8MiB --seed 1
 npm run spike -- --gateway ws://127.0.0.1:8787 --peer 127.0.0.1:6881 --bytes 64MiB
+npm run stack -w tools/e2e -- --search   # the built site on :4321 with fake search plugins and films that play
+npm run check-plugin -- <address> [--query <term>]   # checks a search plugin or a list as the site would ask it
+npm run build -w tools/search-plugin-kit   # the kit, its types and the checker as single files, in dist/
 npm run dev -w apps/gateway        # wrangler dev on :8787 (copy .dev.vars.example to .dev.vars)
 npm run dev -w apps/web            # astro dev
 npm run test:integration -w apps/gateway
@@ -68,6 +73,9 @@ Chromium):
   files, WebRTC peers.
 - `e2e:opfs`, `e2e:resume`, `e2e:library`: storage, resume after reload,
   the Library page.
+- `e2e:plugins`: the search plugins page (add from an address or a list,
+  on/off, remove; public names mapped to local fake plugins).
+- `e2e:search`: search, results and picks, with fake plugins and peers.
 - `e2e:stream`, `e2e:libmedia`, `e2e:cast`, `e2e:cast:libmedia`: playback
   (MP4 through the service worker, MKV through libmedia) and casting.
 - `e2e:layout [-- --only <regexp>]`: every screen at 375×667 (touch) and

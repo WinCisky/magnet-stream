@@ -1,7 +1,3 @@
-<script lang="ts" module>
-	export type LibraryTab = "saved" | "history";
-</script>
-
 <script lang="ts">
 	import { onMount, untrack } from "svelte";
 	import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
@@ -12,6 +8,7 @@
 	import { Switch } from "$lib/components/ui/switch/index.js";
 	import * as Tabs from "$lib/components/ui/tabs/index.js";
 	import { formatBytes } from "$lib/magnet/files";
+	import type { LibraryTab } from "$lib/flow/route";
 	import {
 		deleteAllSaved,
 		deleteSavedFile,

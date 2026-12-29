@@ -1,0 +1,30 @@
+{
+	"name": "@magnet-stream/search-plugin-kit",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "For plugin authors: a search plugin from one function, a checker, and an example (docs/search-plugins.md)",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": {
+		"build": "node src/build.ts",
+		"test": "vitest run",
+		"typecheck": "tsc -p tsconfig.json",
+		"try-archive": "node examples/internet-archive/live.ts",
+		"try-torrents-csv": "node examples/torrents-csv/live.ts"
+	},
+	"dependencies": {
+		"@magnet-stream/engine": "0.1.0",
+		"@magnet-stream/search-plugin": "0.1.0"
+	},
+	"devDependencies": {
+		"@magnet-stream/fake-peer": "0.1.0",
+		"@magnet-stream/harness": "0.1.0",
+		"@types/node": "^24.19.2",
+		"esbuild": "^0.28.2",
+		"typescript": "^6.0.3",
+		"vitest": "^5.0.2",
+		"wrangler": "^4.142.0"
+	}
+}

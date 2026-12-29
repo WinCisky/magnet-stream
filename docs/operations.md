@@ -1094,6 +1094,63 @@ iptables); packets in and nothing back → a host rule that drops. The same
 capture shows UDP (uTP) arriving. Stop it as soon as you are done: it
 shows peer addresses.
 
+### A search plugin can't be reached
+
+The user reads "Can't reach this address. The server may be down, or it may
+not allow this site to read it." when adding a plugin, or "<plugin>: can't be
+reached, or doesn't allow this site" under the results. The browser asks the
+plugin's own server directly: **our gateways and the VPS play no part**, and
+nothing about it is in their logs. A report counts it as
+`search_failed_unreachable`, without the plugin's name or address.
+
+From any machine, with the address the user added:
+
+```sh
+npm run check-plugin -- https://<plugin>/manifest.json --query sintel
+curl -i 'https://<plugin>/manifest.json'
+```
+
+| What it shows | Cause | Who fixes it |
+|---|---|---|
+| no answer, or a certificate error | the plugin's server is down | its author |
+| an answer without `Access-Control-Allow-Origin: *`, also on an error or a redirect | the browser hides it from the page. The most common case | its author (docs/search-plugins.md § 7) |
+| a redirect on the search | the page refuses it | its author |
+| all good | the user's network, an extension or a proxy blocks that host | the user: open the manifest's address in a tab |
+
+A plugin on the user's own computer has its own words ("Check that the plugin
+is running, and that your browser lets this site reach apps on this device"):
+the browser's permission for the site may have been refused (in Chrome, the
+icon left of the address), and Safari may not allow it at all
+(docs/search-plugins.md § 2).
+
+## Give the kit to plugin authors
+
+Three files, built from this repository; authors need nothing else but
+`docs/search-plugins.md`:
+
+```sh
+npm ci
+npm run build -w tools/search-plugin-kit
+ls tools/search-plugin-kit/dist
+# check-plugin.mjs  search-plugin-kit.d.mts  search-plugin-kit.mjs
+```
+
+To publish them, by hand, on the repository's page on GitHub:
+
+1. *Releases* › *Draft a new release*.
+2. *Choose a tag*: type a new one, such as `search-plugin-kit-1.0.0`, and
+   *Create new tag on publish*, on `main` (push first the code the files were
+   built from).
+3. A title, and in the description the line to read first:
+   `docs/search-plugins.md` § 14.
+4. Drag the three files onto *Attach binaries*, wait for them to be uploaded,
+   then *Publish release*.
+5. Only then add the release's address to `docs/search-plugins.md` § 14,
+   *Get the kit*: today it says to build the files.
+
+A fix is a new release with a new tag: authors keep the copy they took. The
+tag starts no deploy.
+
 ## Environment variables
 
 Every variable the code reads, by component (`scripts/env-docs.mjs`,

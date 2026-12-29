@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CONNECT_GRACE_MS, DEFAULT_LOOKUP_CAP_MS, LookupWait, MAX_LOOKUP_CAP_MS, MIN_LOOKUP_CAP_MS, clampCap, failureMessage, type LookupFacts } from "./lookup-wait";
+import { CONNECT_GRACE_MS, DEFAULT_LOOKUP_CAP_MS, LookupWait, MAX_LOOKUP_CAP_MS, MIN_LOOKUP_CAP_MS, clampCap, failureMessage, progressText, type LookupFacts } from "./lookup-wait";
 
 const nothing: LookupFacts = { discoveryDone: true, candidates: 0, dialling: 0, fetching: 0, lastConnectAt: 0, checking: false };
 
@@ -76,4 +76,12 @@ describe("LookupWait", () => {
 		expect(failureMessage("cap", { ...progress, found: 300, tried: 40, connected: 2, elapsedMs: 120_000 })).toMatch(/within 120 s \(300 peers found, 40 tried, 2 connected\)/);
 		expect(failureMessage("tunnel", progress)).toMatch(/tunnel gateway/);
 	});
+});
+
+it("progressText counts the peers, once there is something to count", () => {
+	const progress = { found: 0, tried: 0, connected: 0, elapsedMs: 0, discovering: true };
+	const fetching = "Fetching torrent metadata…";
+	for (const nothing of [null, progress, { ...progress, elapsedMs: 999 }]) expect(progressText(nothing)).toEqual({ long: fetching, short: fetching, said: fetching });
+	expect(progressText({ ...progress, elapsedMs: 1_000 }).long).toBe("Looking for the file list… 0 peers found · 0 tried · 0 connected");
+	expect(progressText({ ...progress, found: 1, tried: 1 })).toEqual({ long: "Looking for the file list… 1 peer found · 1 tried · 0 connected", short: "File list… 1 found · 1 tried · 0 connected", said: "Looking for the file list…" });
 });

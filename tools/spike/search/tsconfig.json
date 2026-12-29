@@ -1,0 +1,6 @@
+{
+	"//": "Search plugins spike (SP0-01), throw-away: run by tools/spike's typecheck. check.ts evaluates code in the page, hence the DOM types.",
+	"extends": "../../../tsconfig.base.json",
+	"compilerOptions": { "lib": ["es2023", "dom", "dom.iterable"], "types": ["node"] },
+	"include": ["*.ts"]
+}

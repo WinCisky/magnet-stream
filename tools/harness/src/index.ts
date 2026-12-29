@@ -264,3 +264,4 @@ export { startFakeTracker, type FakeTracker, type FakeTrackerOptions, type Track
 export { startFewSeedersStack, type FewSeedersStack, type FewSeedersStackOptions } from "./few-seeders.ts";
 export { startWsServer, type WsConnection, type WsServer, type WsServerOptions } from "./ws-server.ts";
 export { startFakeWsTracker, startWsTcpBridge, type FakeWsTracker, type FakeWsTrackerOptions, type WsTcpBridge, type WsTrackerAnnounce } from "./ws-tracker.ts";
+export { FAKE_RESULTS, startFakePlugin, type FakePlugin, type FakePluginOptions, type PluginFault, type PluginRequest, type PluginRoute } from "./search-plugin.ts";
