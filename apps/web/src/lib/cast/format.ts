@@ -9,12 +9,17 @@ const BY_EXTENSION: Record<string, CastFormat> = {
 	mkv: "mkv",
 	mov: "mov",
 	avi: "avi",
+	divx: "avi",
 	ts: "ts",
 	m2ts: "ts",
+	mts: "ts",
 	ogv: "ogv",
+	ogm: "ogv",
 	mpg: "mpg",
 	mpeg: "mpg",
+	vob: "mpg",
 	wmv: "wmv",
+	asf: "wmv",
 	flv: "flv",
 };
 

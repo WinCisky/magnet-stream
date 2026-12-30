@@ -1,4 +1,6 @@
-import { codecName } from "./codecs";
+import { codecLabel, codecName, hasDecoder } from "./codecs";
+import type { Undecodable } from "./errors";
+import { isImageSubtitle } from "./image-subtitles";
 
 export const MEDIA_VIDEO = 0;
 export const MEDIA_AUDIO = 1;
@@ -25,6 +27,7 @@ export interface AudioTrack {
 	codec: string;
 	index: number;
 	language: string | null;
+	supported: boolean;
 }
 
 export interface SubtitleTrack {
@@ -64,6 +67,16 @@ export function startOf(streams: any[]): number {
 	return starts.length > 0 ? Math.round(Math.min(...starts)) : 0;
 }
 
+/** Width over height of the video as shown: its pixels aren't always square. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function shownAspect(streams: any[], videoId: number): number {
+	const video = streams.find((s) => Number(s.id) === videoId) ?? streams.find((s) => streamInfo(s).type === MEDIA_VIDEO);
+	const par = video?.codecparProxy ?? video?.codecpar ?? {};
+	const pixel = Number(par.sampleAspectRatio?.num) / Number(par.sampleAspectRatio?.den);
+	const aspect = (Number(par.width) / Number(par.height)) * (pixel > 0 && Number.isFinite(pixel) ? pixel : 1);
+	return aspect > 0 && Number.isFinite(aspect) ? aspect : 16 / 9;
+}
+
 const names = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
 
 export function languageName(code: string | null | undefined): string | null {
@@ -79,14 +92,27 @@ export function languageName(code: string | null | undefined): string | null {
 export function audioTracks(streams: StreamInfo[]): AudioTrack[] {
 	return streams
 		.filter((s) => s.type === MEDIA_AUDIO)
-		.map((s, i) => ({
-			id: s.id,
-			label: name(s, i),
-			detail: [codecName(s.codecId).toUpperCase(), channels(s.channels)].filter(Boolean).join(" "),
-			codec: codecName(s.codecId),
-			index: i,
-			language: s.language,
-		}));
+		.map((s, i) => {
+			const supported = hasDecoder(s.codecId);
+			const format = [codecLabel(s.codecId), channels(s.channels)].filter(Boolean).join(" ");
+			return {
+				id: s.id,
+				label: name(s, i),
+				detail: supported ? format : [format, "can't be played"].filter(Boolean).join(", "),
+				codec: codecName(s.codecId),
+				index: i,
+				language: s.language,
+				supported,
+			};
+		});
+}
+
+/** Of the video and audio that play (null: the file has none), the ones with no decoder. */
+export function undecodable(video: StreamInfo | null, audio: StreamInfo | null): Undecodable[] {
+	const missing: Undecodable[] = [];
+	if (video && !hasDecoder(video.codecId)) missing.push({ kind: "video", codec: codecLabel(video.codecId) });
+	if (audio && !hasDecoder(audio.codecId)) missing.push({ kind: "audio", codec: codecLabel(audio.codecId) });
+	return missing;
 }
 
 export function subtitleTracks(streams: StreamInfo[]): SubtitleTrack[] {
@@ -95,14 +121,14 @@ export function subtitleTracks(streams: StreamInfo[]): SubtitleTrack[] {
 		.map((s, i) => {
 			const forced = /\bforced\b/i.test(s.title ?? "");
 			const hearingImpaired = (s.disposition & HEARING_IMPAIRED) !== 0 || /\b(sdh|cc|hearing)/i.test(s.title ?? "");
-			const supported = TEXT_SUBTITLES.has(s.codecId);
+			const supported = TEXT_SUBTITLES.has(s.codecId) || isImageSubtitle(s.codecId);
 			let label = name(s, i);
 			if (forced && !/forced/i.test(label)) label += " (forced)";
 			if (hearingImpaired && !/sdh|cc|hearing/i.test(label)) label += " · SDH";
 			return {
 				key: `s${s.id}`,
 				label,
-				detail: supported ? subtitleFormat(s.codecId) : "image, can't be shown",
+				detail: supported ? subtitleFormat(s.codecId) : "can't be shown",
 				language: s.language,
 				default: (s.disposition & DEFAULT) !== 0,
 				forced,
@@ -127,7 +153,7 @@ function name(s: StreamInfo, index: number): string {
 }
 
 function subtitleFormat(codecId: number): string {
-	return { 94226: "WebVTT", 94213: "MP4 text", 94210: "text" }[codecId] ?? codecName(codecId).toUpperCase();
+	return { 94226: "WebVTT", 94213: "MP4 text", 94210: "text", 94214: "PGS", 94208: "VobSub", 94209: "DVB" }[codecId] ?? codecName(codecId).toUpperCase();
 }
 
 function channels(n: number): string {

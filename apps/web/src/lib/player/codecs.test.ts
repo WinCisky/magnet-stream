@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { libmediaDir } from "../../../scripts/libmedia-dir.mjs";
 import manifest from "../../../scripts/codecs.json";
-import { codecName, shippedWasmUrl, wasmFile } from "./codecs";
+import { DEMUXER as ASKED_FOR } from "../../../scripts/vite-libmedia.mjs";
+import { DEMUXER, codecLabel, codecName, hasDecoder, imageSubtitleDecoderUrl, shippedWasmUrl, wasmFile } from "./codecs";
 
 function libmediaDecoders(): {
 	cases: Map<number, string>;
@@ -62,7 +63,7 @@ describe("libmedia wasm files", () => {
 			expect(wasmFile("decoder", r.from - 1)).not.toBe(`decode/${r.name}-simd.wasm`);
 			expect(wasmFile("decoder", r.to + 1)).not.toBe(`decode/${r.name}-simd.wasm`);
 		}
-		for (const id of [94214, 94216, 86060]) expect(wasmFile("decoder", id)).toBeNull();
+		for (const id of [94214, 94216, 86079]) expect(wasmFile("decoder", id)).toBeNull();
 	});
 
 	it("names the resampler and stretch-pitcher like libmedia", () => {
@@ -85,6 +86,29 @@ describe("libmedia wasm files", () => {
 			"stretchpitch/stretchpitch-simd.wasm",
 		]);
 		expect([...wanted].filter((f) => !shipped.has(f))).toEqual([]);
+	});
+
+	it("ships our own decoders, for codecs libmedia has none for (codecs/build.sh)", () => {
+		const own = { 21: "flv", 33: "ffv1", 43: "cinepak", 91: "vp6", 92: "vp6", 106: "vp6", 147: "prores", 86032: "alac", 86047: "atrac3", 86038: "tta", 86041: "wavpack", 86045: "mlp", 86060: "mlp" };
+		for (const [id, name] of Object.entries(own)) {
+			expect(wasmFile("decoder", Number(id)), id).toBe(`decode/${name}-simd.wasm`);
+			expect(hasDecoder(Number(id)), id).toBe(true);
+			expect(lib.cases.has(Number(id)), `libmedia now has a decoder for codec ${id}`).toBe(false);
+		}
+		expect(Object.keys(manifest.own).sort()).toEqual([...new Set(Object.values(own))].sort().map((n) => `decode/${n}-simd.wasm`).concat("demux/demux.wasm", "subtitle/subtitle.wasm"));
+		expect(imageSubtitleDecoderUrl("/libmedia/")).toBe("/libmedia/subtitle/subtitle.wasm");
+		expect(Object.keys(manifest.own).filter((f) => Object.hasOwn(manifest.files, f))).toEqual([]);
+		expect([94214, 86079, 0].map(hasDecoder)).toEqual([false, false, false]);
+	});
+
+	it("answers libmedia's demuxer with FFmpeg's", () => {
+		expect(DEMUXER).toBe(ASKED_FOR);
+		expect(shippedWasmUrl("decoder", DEMUXER, "/libmedia", true)).toBe("/libmedia/demux/demux.wasm");
+	});
+
+	it("has a name to show for every codec it knows", () => {
+		expect([86060, 147, 92, 86019, 65536].map(codecLabel)).toEqual(["TrueHD", "ProRes", "VP6", "AC3", "PCM"]);
+		expect([0, 999_999].map(codecLabel)).toEqual([null, null]);
 	});
 
 	it("gives libmedia a URL only for shipped SIMD files", () => {

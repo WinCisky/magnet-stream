@@ -7,12 +7,14 @@ const fake = vi.hoisted(() => {
 	const ENDED = 7;
 	const PAUSED = 8;
 	const SEEKING = 9;
+	const CHANGING = 10;
 	const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 	const calls: string[] = [];
+	const subtitleCalls: string[] = [];
 	const players: FakeAVPlayer[] = [];
 	const timeBase = { num: 1, den: 90_000 };
 	/** When the next file's first frame plays on its own clock, in 90 kHz ticks. */
-	const file = { startTime: BigInt(0) };
+	const file = { startTime: BigInt(0), audio: [86018], subtitles: [] as { codecId: number; disposition?: number }[] };
 
 	class CustomIOLoader {}
 
@@ -57,6 +59,7 @@ const fake = vi.hoisted(() => {
 				return;
 			}
 			this.status = PLAYING;
+			this.subtitle = this.findBestStream(this.getStreams(), 3)?.id ?? -1;
 			await wait(this.playMs);
 			this.status = PLAYED;
 		}
@@ -90,22 +93,52 @@ const fake = vi.hoisted(() => {
 		setVolume(): void {}
 		setPlaybackRate(): void {}
 		getPlaybackRate = () => 1;
-		setSubtitleEnable(): void {}
-		getSelectedSubtitleStreamId = () => -1;
+		setSubtitleEnable(on: boolean): void {
+			subtitleCalls.push(on ? "on" : "off");
+		}
+		subtitle = -1;
+		getSelectedSubtitleStreamId = () => this.subtitle;
+		async selectSubtitle(id: number): Promise<void> {
+			await this.change(() => {
+				subtitleCalls.push(`${id}@${this.lastStatus}`);
+				this.subtitle = id;
+			});
+		}
+		findBestStream(streams: { id: number; codecpar: { codecType: number } }[], type: number): { id: number } | undefined {
+			return streams.find((s) => s.codecpar.codecType === type);
+		}
 		getSelectedVideoStreamId = () => 0;
-		getSelectedAudioStreamId = () => 1;
-		async selectAudio(): Promise<void> {}
+		getSelectedAudioStreamId = () => (this.status === PLAYED && !this.isCodecIdSupported(file.audio[0]) ? -1 : this.audio);
+		async selectAudio(id: number): Promise<void> {
+			await this.change(() => void (this.audio = id));
+		}
+		audio = 1;
+		/** While one change runs, libmedia ignores another, and refuses to play. */
+		private async change(run: () => void): Promise<void> {
+			if (this.status === CHANGING) return;
+			this.lastStatus = this.status;
+			this.status = CHANGING;
+			await wait(20);
+			run();
+			this.status = this.lastStatus;
+		}
 		getDuration = () => BigInt(40_000);
 		getStreams = () => [
 			{ id: 0, startTime: file.startTime, timeBase, codecpar: { codecType: 0, codecId: 173, height: 720 } },
-			{ id: 1, startTime: file.startTime + BigInt(900), timeBase, codecpar: { codecType: 1, codecId: 86018, chLayout: { nbChannels: 2 } } },
+			...file.audio.map((codecId, i) => ({
+				id: 1 + i,
+				startTime: file.startTime + BigInt(900),
+				timeBase,
+				codecpar: { codecType: 1, codecId, chLayout: { nbChannels: 2 } },
+			})),
+			...file.subtitles.map(({ codecId, disposition = 0 }, i) => ({ id: 10 + i, disposition, codecpar: { codecType: 3, codecId } })),
 		];
 		getStats = () => ({ videoStutter: 0, audioStutter: 0 });
 		async destroy(): Promise<void> {
 			this.status = 0;
 		}
 	}
-	return { FakeAVPlayer, calls, players, file, PLAYED, PAUSED };
+	return { FakeAVPlayer, calls, subtitleCalls, players, file, PLAYED, PAUSED, CHANGING };
 });
 
 vi.mock("@libmedia/avplayer", () => ({ default: fake.FakeAVPlayer }));
@@ -166,7 +199,10 @@ async function handBack(player: Player, at: number, play: boolean): Promise<void
 beforeEach(() => {
 	errors = [];
 	fake.calls.length = 0;
+	fake.subtitleCalls.length = 0;
 	fake.file.startTime = BigInt(0);
+	fake.file.audio = [86018];
+	fake.file.subtitles = [];
 	vi.stubGlobal("location", { href: "http://localhost/" });
 	vi.stubGlobal("document", { addEventListener() {}, removeEventListener() {}, visibilityState: "visible" });
 	vi.stubGlobal(
@@ -267,6 +303,15 @@ describe("VideoPlayer: libmedia's calls in an order it takes", () => {
 		expect(lib().clock).toBe(3_000);
 	});
 
+	it("a second press during the pause of the first plays again", async () => {
+		const player = await playing();
+		const press = () => (player.current.status === "playing" ? player.pause() : player.play());
+		await Promise.all([press(), press()]);
+		expect([lib().status, player.current.status, errors]).toEqual([fake.PLAYED, "playing", []]);
+		await press();
+		expect([lib().status, player.current.status, errors]).toEqual([fake.PAUSED, "paused", []]);
+	});
+
 	it("handed back paused after a pause: stays paused at the target", async () => {
 		const player = await playing();
 		await player.pause();
@@ -308,6 +353,113 @@ describe("VideoPlayer: codecs libmedia's own list leaves out", () => {
 	it("plays those it ships a decoder for, and still asks libmedia about the rest", async () => {
 		const { player } = makePlayer();
 		await until(() => player.current.status === "ready");
-		expect([24, 70, 173, 86060].map((id) => lib().isCodecIdSupported(id))).toEqual([true, true, true, false]);
+		expect([24, 70, 173, 86060, 86035].map((id) => lib().isCodecIdSupported(id))).toEqual([true, true, true, true, false]);
+	});
+
+	it("starts with a sound track it can decode, and says which one it can't when none is", async () => {
+		const [QDM2, TRUEHD] = [86035, 86060];
+		const first = async (...audio: number[]) => {
+			fake.file.audio = audio;
+			const { player } = makePlayer();
+			await until(() => player.current.status === "ready" || player.current.status === "error");
+			return player.current;
+		};
+		expect(await first(QDM2, TRUEHD)).toMatchObject({ status: "ready", audioId: 2, undecodable: [] });
+		expect(await first(TRUEHD, QDM2)).toMatchObject({ status: "ready", audioId: 1, undecodable: [] });
+		expect(await first(QDM2)).toMatchObject({ status: "ready", audioId: 1, undecodable: [{ kind: "audio" }] });
+	});
+
+	it("keeps saying so once playing, when libmedia has let go of the track", async () => {
+		fake.file.audio = [86035];
+		const player = await playing();
+		await until(() => lib().getSelectedAudioStreamId() === -1);
+		lib().fire("firstVideoRendered");
+		await new Promise((r) => setTimeout(r, 20));
+		expect(player.current).toMatchObject({ audioId: 1, undecodable: [{ kind: "audio", codec: "QDM2" }] });
+	});
+});
+
+describe("VideoPlayer: subtitle tracks", () => {
+	const [SRT, PGS] = [94225, 94214];
+	const DEFAULT = 1;
+	const started = async (...subtitles: { codecId: number; disposition?: number }[]) => {
+		fake.file.subtitles = subtitles;
+		const player = await playing();
+		lib().fire("firstVideoRendered");
+		await new Promise((r) => setTimeout(r, 20));
+		return player;
+	};
+	const seeks = () => fake.calls.filter((c) => c.startsWith("seek")).length;
+
+	it("starts libmedia with the track that shows, so there is nothing to change", async () => {
+		const player = await started({ codecId: SRT }, { codecId: PGS, disposition: DEFAULT });
+		expect(player.current.subtitle).toBe("s11");
+		expect(lib().subtitle).toBe(11);
+		expect([fake.subtitleCalls, seeks()]).toEqual([[], 0]);
+	});
+
+	it("turns off what libmedia starts by itself when none is to show", async () => {
+		const player = await started({ codecId: SRT });
+		expect(player.current.subtitle).toBeNull();
+		expect(fake.subtitleCalls.at(-1)).toBe("off");
+	});
+
+	it("reads on from the same moment after a change of track, once any seek is over", async () => {
+		const player = await started({ codecId: SRT, disposition: DEFAULT }, { codecId: PGS });
+		lib().clock = 9_000;
+		player.selectSubtitle("s11");
+		await until(() => seeks() === 1 && lib().status === fake.PLAYED);
+		expect(fake.subtitleCalls).toEqual(["11@6"]);
+		expect(lib().clock).toBe(9_000);
+
+		fake.calls.length = 0;
+		const seek = player.seek(20_000);
+		player.selectSubtitle("s10");
+		await seek;
+		await until(() => seeks() === 2 && lib().status === fake.PLAYED);
+		expect(lib().clock).toBe(20_000);
+		expect(errors).toEqual([]);
+	});
+
+	it("plays at once after a change of track while paused", async () => {
+		const player = await started({ codecId: SRT, disposition: DEFAULT }, { codecId: PGS });
+		await player.pause();
+		player.selectSubtitle("s11");
+		await until(() => lib().status === fake.CHANGING);
+		await player.play();
+		expect(errors).toEqual([]);
+		expect(player.current.status).toBe("playing");
+		await until(() => seeks() === 1 && lib().status === fake.PLAYED);
+		expect(lib().subtitle).toBe(11);
+	});
+
+	it("pauses and seeks during a change of track", async () => {
+		const player = await started({ codecId: SRT, disposition: DEFAULT }, { codecId: PGS });
+		player.selectSubtitle("s11");
+		await until(() => lib().status === fake.CHANGING);
+		await Promise.all([player.pause(), player.seek(15_000)]);
+		await new Promise((r) => setTimeout(r, 100));
+		expect([lib().status, player.current.status, lib().clock]).toEqual([fake.PAUSED, "paused", 15_000]);
+		await player.play();
+		expect([lib().status, errors]).toEqual([fake.PLAYED, []]);
+	});
+
+	it("changes the sound and the subtitles together", async () => {
+		fake.file.audio = [86018, 86060];
+		const player = await started({ codecId: SRT, disposition: DEFAULT }, { codecId: PGS });
+		player.selectSubtitle("s11");
+		await player.selectAudio(2);
+		await until(() => seeks() === 1 && lib().status === fake.PLAYED);
+		expect([lib().subtitle, lib().getSelectedAudioStreamId()]).toEqual([11, 2]);
+	});
+
+	it("doesn't play an ended film again for a change of track", async () => {
+		const player = await started({ codecId: SRT, disposition: DEFAULT }, { codecId: PGS });
+		lib().end();
+		player.selectSubtitle("s11");
+		await until(() => fake.subtitleCalls.length > 0);
+		await new Promise((r) => setTimeout(r, 50));
+		expect([fake.subtitleCalls, seeks()]).toEqual([["11@7"], 0]);
+		expect(player.current.status).toBe("ended");
 	});
 });

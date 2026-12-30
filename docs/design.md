@@ -718,6 +718,14 @@ ordered left to right:
     the player's raw error text goes to the Diagnostics report only.
 - **Mute + volume:** while casting they are disabled, not hidden: §6.3.
 - **Cast:** see §6.3.
+- **A track with no decoder:** the other one plays, and a `FramePill` with the
+  alert icon in the frame's top slot (§6.3) says which is missing: "This
+  file's audio (QDM2) can't be played here.", "This file's picture (DNxHD)
+  can't be shown here." (no brackets when the codec has no known name). It
+  shows and hides with the controls, so it never covers the picture for long,
+  and takes the place of "Turn on sound", which would do nothing. With several
+  audio tracks, the ones that can't be decoded stay in the audio menu,
+  disabled, with "can't be played" in their detail.
 
 ### 6.1 Settings menu (⚙)
 
@@ -803,7 +811,8 @@ machine to what shows; `cast-button.svelte`, `cast-overlay.svelte`):
 - **One top slot for in-frame pills.** The cast line and the in-frame
   "Turn on sound" never overlap, at 375 px or any width: both sit in one
   container at the top centre of the frame (`flex-col items-center gap-2`),
-  the cast line first, then "Turn on sound", each the shared `FramePill`
+  the cast line first, then the notice of a track with no decoder (§6),
+  then "Turn on sound", each the shared `FramePill`
   ("Turn on sound" is its light button variant: white 90 % with black
   text, so it reads as something to press). "Turn on sound" alone sits
   where the cast line would (it moved from the top left).

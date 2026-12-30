@@ -43,7 +43,7 @@
 	import { probeCodecs } from "./probe";
 	import type { ByteSource, SubtitleSource } from "./source";
 	import { formatTime } from "./time";
-	import { cantPlayReason } from "./errors";
+	import { cantPlayReason, undecodableNotice } from "./errors";
 	import { formatRate, loadRate, normalizeRate, rateForKey, saveRate } from "./speed";
 	import { DEFAULT_VOLUME, loadVolume, saveVolume } from "./volume";
 	import { ScreenWakeLock } from "./wake-lock";
@@ -145,6 +145,7 @@
 	let barHeight = $state(0);
 	const cueLift = $derived(showControls && barHeight > 0 ? Math.max(0, barHeight - 24) : 0);
 	const readingHeader = $derived(!remote && !pressed && (!s || s.status === "loading"));
+	const notice = $derived(!remote && showControls && s && s.status !== "loading" && s.status !== "error" ? undecodableNotice(s.undecodable) : null);
 	const volume = $derived(s?.muted ? 0 : (s?.volume ?? 1));
 
 	$effect(() => {
@@ -486,7 +487,7 @@
 		onValueChange={(v) => selectAudio(Number(v))}
 	>
 		{#each st.audioTracks as track (track.id)}
-			<DropdownMenu.RadioItem value={String(track.id)} disabled={castUi.audioNote !== null}>
+			<DropdownMenu.RadioItem value={String(track.id)} disabled={castUi.audioNote !== null || (!remote && !track.supported)}>
 				<span class="min-w-0 flex-1 wrap-anywhere">{track.label}</span>
 				<span class="text-muted-foreground shrink-0 text-xs">{track.detail}</span>
 			</DropdownMenu.RadioItem>
@@ -570,7 +571,10 @@
 		{#if readingHeader}
 			<FramePill icon="spinner">Reading the video's header…</FramePill>
 		{/if}
-		{#if askSound}
+		{#if notice}
+			<FramePill icon="alert" data-testid="undecodable">{notice}</FramePill>
+		{/if}
+		{#if askSound && !s?.undecodable.some((u) => u.kind === "audio")}
 			<FramePill onclick={() => void player?.resumeSound()}>
 				<VolumeXIcon class="size-4 shrink-0" />
 				Turn on sound

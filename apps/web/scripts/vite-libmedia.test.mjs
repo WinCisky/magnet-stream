@@ -30,7 +30,7 @@ describe("codecOfFourcc", () => {
 describe("libmedia patches", () => {
 	const dir = fileURLToPath(new URL("dist/esm/", libmediaDir()));
 	const chunks = readdirSync(dir)
-		.filter((n) => /^\d+\.avplayer\.js$/.test(n))
+		.filter((n) => /^(\d+\.)?avplayer\.js$/.test(n))
 		.map((n) => readFileSync(dir + n, "utf8"));
 	const patched = chunks.map(patchChunk);
 	const all = patched.join("\n");
@@ -45,7 +45,7 @@ describe("libmedia patches", () => {
 
 	it("leave code that parses", async () => {
 		const { Script } = await import("node:vm");
-		for (const code of patched) expect(() => new Script(code.replace(/^\s*(?:import|export)\b.*$/gm, ""))).not.toThrow();
+		for (const code of patched) expect(() => new Script(code.replace(/^\s*(?:import|export)\b.*$/gm, "").replaceAll("import.meta", "({})").replace(/export\s*\{[^}]*\};?\s*$/, ""))).not.toThrow();
 	});
 
 	it("reach libmedia's heap by the names its AVI demuxer gives it", () => {

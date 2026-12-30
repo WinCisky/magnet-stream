@@ -118,7 +118,7 @@ function parseMoov(d: Uint8Array): MediaCodecs | null {
 		const codec = sampleCodec(d, entries[0]);
 		if (handler === "vide") result.video.push(codec);
 		else if (handler === "soun") result.audio.push(codec);
-		else if (handler === "subt" || handler === "text" || handler === "sbtl") result.subtitles++;
+		else if (handler === "subt" || handler === "text" || handler === "sbtl" || handler === "subp") result.subtitles++;
 	}
 	return result;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DAMAGED, GENERIC, UNSUPPORTED, cantPlayReason } from "./errors";
+import { DAMAGED, GENERIC, UNSUPPORTED, cantPlayReason, undecodableNotice } from "./errors";
 
 describe("cantPlayReason", () => {
 	it("a format the browser can't play", () => {
@@ -18,7 +18,7 @@ describe("cantPlayReason", () => {
 
 	it("a file that can't be read", () => {
 		for (const raw of [
-			"open stream failed, ret: -1",
+			"open stream failed, ret: -2",
 			"analyze stream failed, ret: -2",
 			"invalid data",
 			"No audio or video in this file",
@@ -38,8 +38,22 @@ describe("cantPlayReason", () => {
 		expect(cantPlayReason(null)).toBe(GENERIC);
 	});
 
+	it("tells a format nothing opens, or a protected file, from a damaged one", () => {
+		expect(cantPlayReason("open stream failed, ret: -1")).toBe(UNSUPPORTED);
+		expect(cantPlayReason("open stream failed, ret: -1094995529")).toBe(DAMAGED);
+	});
+
 	it("never repeats the raw text", () => {
 		const raw = "open stream failed, ret: -1094995529";
 		expect(cantPlayReason(raw)).not.toContain("ret");
+	});
+});
+
+describe("undecodableNotice", () => {
+	it("says which part doesn't play, and its format when it has a name", () => {
+		expect(undecodableNotice([])).toBeNull();
+		expect(undecodableNotice([{ kind: "audio", codec: "QDM2" }])).toBe("This file's audio (QDM2) can't be played here.");
+		expect(undecodableNotice([{ kind: "audio", codec: null }])).toBe("This file's audio can't be played here.");
+		expect(undecodableNotice([{ kind: "video", codec: "DNxHD" }])).toBe("This file's picture (DNxHD) can't be shown here.");
 	});
 });

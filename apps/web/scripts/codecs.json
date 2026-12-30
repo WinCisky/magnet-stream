@@ -38,5 +38,19 @@
 		"resample/resample-simd.wasm": "e4db620d0878198bcb6b8fb16035a259208b739ace8c54a6507057b4f4c5c9dd",
 		"stretchpitch/stretchpitch-simd.wasm": "62d52214210a2e7f748cab6e18bbc1d854e76a5bc88df30449109dd6b83c9f91",
 		"decode/rv-simd.wasm": "98f3888a5fde04b86dd0bfd2aa97c2563d99e8f49c6a5c280a49e2987ea235ef"
+	},
+	"own": {
+		"decode/alac-simd.wasm": "b58d0a4ec74174fccd63fc201a75cf69ead338db18e3a318b26de52dd1106250",
+		"decode/atrac3-simd.wasm": "c4598f63558c76eeb94eaf2a8b83614bac92f8137bec733150c7fdcc15813048",
+		"decode/cinepak-simd.wasm": "8ca5c74a09d92e7e733517462fc74f513c73679e29b7a62bf0dcb7a9cdcd9f6c",
+		"decode/ffv1-simd.wasm": "92c4ba58759f5cb59cdd45f1fd8e6f4da869dcf6662a8375b2daa6bc5e88f237",
+		"decode/flv-simd.wasm": "360637f2eae94f4bd665192db8862a9c6e74841d91b60909412f995b7fcbe2d8",
+		"decode/mlp-simd.wasm": "9049655c3cc3d207305a86b6f34aa4077877848a75a614b4aae65e56280d7c32",
+		"decode/prores-simd.wasm": "7f2686b577b99c044a8366660d28755cf6aa32c34b986fcfd3acac791dc5eb8e",
+		"decode/tta-simd.wasm": "697f3db1b971bae2a0a9bd86cf088a4c77e2529489fd586f16fde6eee06f7e09",
+		"decode/vp6-simd.wasm": "08b4474fa79eec43a86ca70aa3def2ea770560eb8429a2b4c478ab39dab1a2b0",
+		"decode/wavpack-simd.wasm": "f3f5c04edb40da0ced7325a79297bd50f8828a68dcf587dee9e285e3e735ec03",
+		"demux/demux.wasm": "3394306d99635a18b6d42ccce3c12d15021213708854b81a4392e437869f564a",
+		"subtitle/subtitle.wasm": "c6556024dad8ced1b455f8d2ce861afe3b222aaf314c091146045fc12b43614f"
 	}
 }

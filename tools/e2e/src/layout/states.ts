@@ -665,6 +665,40 @@ export const STATES: LayoutState[] = [
 	},
 
 	{
+		name: "player-no-decoder",
+		area: "player",
+		expect: (v) => [...PLAYER_TOP, ...bar(v, "a"), ...(v === "desktop" ? [t("button", "Audio track")] : [])],
+		enter: async (page, env) => {
+			await video(page, env, env.fixtures.magnets.noSound);
+			await complete(page);
+			await play(page);
+			await control(page, region(page).locator('button.control[aria-label="Pause"]'));
+			await page.getByTestId("undecodable").waitFor({ timeout: 5_000 });
+		},
+		refresh: showControls,
+	},
+	{
+		name: "audio-menu",
+		area: "player",
+		overlay: true,
+		modal: true,
+		expect: (v) => [t("menuitemradio", /^Second/), ...(v === "mobile" ? [t("menuitem", "Back to settings")] : [])],
+		enter: async (page, env) => {
+			await video(page, env, env.fixtures.magnets.twoSounds);
+			await complete(page);
+			await play(page);
+			await control(page, region(page).locator('button.control[aria-label="Pause"]'));
+			if (env.viewport === "desktop") await menu(page, region(page).locator('button[aria-label="Audio track"]'));
+			else {
+				await settings(page);
+				await page.locator('[role="menu"] [data-settings-row="audio"]').click();
+				await page.getByRole("menuitem", { name: "Back to settings" }).waitFor({ timeout: 5_000 });
+			}
+			await page.locator('[role="menuitemradio"][aria-disabled="true"]').waitFor({ timeout: 5_000 });
+		},
+	},
+
+	{
 		name: "cast-available",
 		area: "cast",
 		expect: (v) => [...PLAYER_TOP, ...bar(v, "a"), t("button", "Cast to a device")],

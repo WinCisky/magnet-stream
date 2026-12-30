@@ -103,6 +103,7 @@ export class NativePlayer implements MediaPlayer {
 			subtitleError: null,
 			subtitlesBlocked: false,
 			rate: 1,
+			undecodable: [],
 			error: null,
 		};
 		this.metadata = new Promise((resolve) => (this.metadataDone = resolve));

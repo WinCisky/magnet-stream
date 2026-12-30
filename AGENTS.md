@@ -15,7 +15,7 @@ documents in `docs/` that the area you change cites (index:
 
 | path | what |
 |---|---|
-| `apps/web` | Astro + Svelte site: player, UI, streaming service worker (`src/lib/stream/`), session worker and engine glue (`src/lib/torrent/`: RTCPeerConnections for WebRTC peers in `rtc-host.ts`/`rtc-bridge.ts`, `.torrent` input in `torrent-input.ts`), Cast sender and receiver (`src/lib/cast/`), search plugins (`src/lib/search/`: store, client, search run), routes, lookup and picks of the home flow (`src/lib/flow/`) |
+| `apps/web` | Astro + Svelte site: player, UI, streaming service worker (`src/lib/stream/`), session worker and engine glue (`src/lib/torrent/`: RTCPeerConnections for WebRTC peers in `rtc-host.ts`/`rtc-bridge.ts`, `.torrent` input in `torrent-input.ts`), Cast sender and receiver (`src/lib/cast/`), FFmpeg decoders and demuxers built here (`codecs/`), search plugins (`src/lib/search/`: store, client, search run), routes, lookup and picks of the home flow (`src/lib/flow/`) |
 | `apps/gateway` | Cloudflare Worker: tunnel Durable Object (`/v1/tunnel`) |
 | `services/seeders` | Rust VPS service: peer discovery (trackers + DHT), scouting, metadata (streamed `/peers?ih=`, `/metadata?ih=`), in-memory caches only; fallback tunnel gateway `/v1/tunnel` (`src/tunnel/`) with session announce and inbound peers, uTP (BEP 29, `src/utp/`) and hole punching (`src/tunnel/punch.rs`) |
 | `packages/tunnel-protocol` | frame codec of the browser ↔ gateway tunnel (no runtime deps) |

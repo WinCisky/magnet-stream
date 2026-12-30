@@ -83,6 +83,11 @@ describe("headers", () => {
 		expect(contentTypeFor("A.M4V")).toBe("video/mp4");
 		expect(contentTypeFor("a.webm")).toBe("video/webm");
 		expect(contentTypeFor("a.mkv")).toBe("video/x-matroska");
+		expect(contentTypeFor("VTS_01_1.VOB")).toBe("video/mpeg");
+		expect(contentTypeFor("00001.m2ts")).toBe("video/mp2t");
+		expect(contentTypeFor("a.mts")).toBe("video/mp2t");
+		expect(contentTypeFor("a.divx")).toBe("video/x-msvideo");
+		expect(["a.asf", "a.rmvb", "a.ogm", "a.mxf"].map(contentTypeFor)).toEqual(["video/x-ms-asf", "application/vnd.rn-realmedia-vbr", "video/ogg", "application/mxf"]);
 		expect(contentTypeFor("a.html")).toBe("application/octet-stream");
 		expect(contentTypeFor("a.svg")).toBe("application/octet-stream");
 		expect(contentTypeFor("constructor")).toBe("application/octet-stream");

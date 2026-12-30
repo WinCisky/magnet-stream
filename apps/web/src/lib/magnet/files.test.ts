@@ -4,10 +4,18 @@ import {
 	formatEtaFixed,
 	formatPercentFixed,
 	formatRateFixed,
+	isVideoFile,
 	nameParts,
 	partialPercent,
 	UNKNOWN,
 } from "./files";
+
+describe("isVideoFile", () => {
+	it("goes by the extension, in any case", () => {
+		for (const name of ["a.mkv", "A.MP4", "VIDEO_TS/VTS_01_1.VOB", "BDMV/STREAM/00001.m2ts", "clip.MTS", "film.divx", "a.asf", "A.WMV", "b.rm", "b.rmvb", "c.ogm", "d.MXF"]) expect(isVideoFile(name), name).toBe(true);
+		for (const name of ["a.srt", "VTS_01_0.IFO", "a.vob.txt", ""]) expect(isVideoFile(name), name).toBe(false);
+	});
+});
 
 describe("nameParts", () => {
 	it("cuts after separators and loses nothing", () => {

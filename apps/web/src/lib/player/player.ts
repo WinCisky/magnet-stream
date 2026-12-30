@@ -1,19 +1,25 @@
 import type AVPlayerType from "@libmedia/avplayer";
 import { averageBitrate, byteAt, waitForBuffer, type BufferView, type HoldResult } from "./buffering";
-import { codecName, extensionOf, shippedWasmUrl, wasmBaseUrl, wasmFile, type WasmKind } from "./codecs";
+import { codecName, extensionOf, imageSubtitleDecoderUrl, shippedWasmUrl, wasmBaseUrl, wasmFile, type WasmKind } from "./codecs";
 import { ReadCursor } from "./cursor";
+import { ImageSubtitles, isImageSubtitle } from "./image-subtitles";
 import { normalizeRate } from "./speed";
+import type { Undecodable } from "./errors";
 import { normalizeSubtitle, shiftSubtitle, webGpuFlickers } from "./quirks";
 import type { ByteSource, SubtitleSource } from "./source";
 import {
+	MEDIA_AUDIO,
 	MEDIA_SUBTITLE,
 	MEDIA_VIDEO,
 	audioTracks,
 	initialSubtitle,
+	shownAspect,
 	startOf,
 	streamInfo,
 	subtitleTracks,
+	undecodable,
 	type AudioTrack,
+	type StreamInfo,
 	type SubtitleTrack,
 } from "./tracks";
 
@@ -39,6 +45,8 @@ export interface PlayerState {
 	subtitleError: string | null;
 	subtitlesBlocked: boolean;
 	rate: number;
+	/** The playing video or audio, when the site has no decoder for it. */
+	undecodable: Undecodable[];
 	error: string | null;
 }
 
@@ -95,7 +103,10 @@ const STALL_MS = 750;
 const RESUME_SLACK_MS = 5_000;
 
 /** Containers whose clock is the recording's: libmedia gives their duration from the start, but not their time. */
-const MPEG_STREAMS = new Set(["ts", "mts", "m2ts", "mpg", "mpeg"]);
+const MPEG_STREAMS = new Set(["ts", "mts", "m2ts", "mpg", "mpeg", "vob"]);
+
+/** Extensions libmedia doesn't know, and the ones it opens the same files by. */
+const SAME_FORMAT: Record<string, string> = { vob: "mpg", divx: "avi" };
 
 let unlockedAudio: AudioContext | null = null;
 function unlockAudio(lib: typeof AVPlayerType | null): void {
@@ -131,6 +142,7 @@ export class VideoPlayer implements MediaPlayer {
 		subtitleError: null,
 		subtitlesBlocked: globalThis.crossOriginIsolated !== true,
 		rate: 1,
+		undecodable: [],
 		error: null,
 	};
 	private readonly loaded: Promise<boolean>;
@@ -151,6 +163,8 @@ export class VideoPlayer implements MediaPlayer {
 	private stallSince: number | null = null;
 	private hinted: { byte: number; abort: AbortController } | null = null;
 	private readonly resizer: ResizeObserver;
+	private streams: StreamInfo[] = [];
+	private video: StreamInfo | null = null;
 	private chosenAudio: number | undefined;
 	private chosenSubtitle: string | null | undefined;
 	private defaultSubtitle: string | null = null;
@@ -168,6 +182,8 @@ export class VideoPlayer implements MediaPlayer {
 	private readonly holds = new AbortController();
 	private seekTarget: number | null = null;
 	private seeking: Promise<void> | null = null;
+	private changing: Promise<void> | null = null;
+	private pausing: Promise<void> | null = null;
 	private releaseHold: (() => void) | null = null;
 	private rate = 1;
 	private readonly onHidden = () => {
@@ -213,8 +229,8 @@ export class VideoPlayer implements MediaPlayer {
 		if (!(await this.loaded) || this.destroyed) return;
 		if (!this.startHeld && !(await this.holdStart())) return;
 		if (this.destroyed || !this.wantPlay || call !== this.playCalls) return;
-		while (this.launched && (this.launching || this.seeking)) {
-			await (this.launching ?? this.seeking);
+		while (this.launched && (this.launching || this.seeking || this.changing || this.pausing)) {
+			await (this.launching ?? this.seeking ?? this.changing ?? this.pausing);
 			if (this.destroyed || !this.wantPlay || call !== this.playCalls) return;
 		}
 		const player = this.player!;
@@ -261,8 +277,18 @@ export class VideoPlayer implements MediaPlayer {
 	async pause(): Promise<void> {
 		this.wantPlay = false;
 		if (this.state.status !== "playing" || !this.player) return;
-		await this.player.pause();
+		// Said at once: another press before libmedia has paused is a play.
 		this.set({ status: "paused" });
+		await this.changing;
+		if (this.wantPlay || this.destroyed) return;
+		let settled: () => void = () => {};
+		this.pausing = new Promise((resolve) => (settled = resolve));
+		try {
+			await this.player.pause();
+		} finally {
+			this.pausing = null;
+			settled();
+		}
 		this.reportStats();
 	}
 
@@ -277,7 +303,7 @@ export class VideoPlayer implements MediaPlayer {
 		this.set({ needsGesture: this.player?.isSuspended() ?? false });
 	}
 
-	async seek(ms: number): Promise<void> {
+	async seek(ms: number, asked = true): Promise<void> {
 		const player = this.player;
 		if (!player || this.state.status === "loading" || this.state.status === "error") return;
 		const target = Math.max(0, Math.min(ms, this.state.durationMs || ms));
@@ -308,7 +334,7 @@ export class VideoPlayer implements MediaPlayer {
 				this.set({ status: "playing" });
 			}
 			this.keepSubtitlesOff();
-			this.emit({ type: "seeked", ms: performance.now() - startedAt });
+			if (asked) this.emit({ type: "seeked", ms: performance.now() - startedAt });
 		} catch (e) {
 			this.fail("play", e);
 		} finally {
@@ -322,6 +348,7 @@ export class VideoPlayer implements MediaPlayer {
 		let done = 0;
 		let last: number | null = null;
 		while (this.seekTarget !== null && this.seekTarget !== last && !this.destroyed) {
+			await this.changing;
 			last = done = this.seekTarget;
 			await player.seek(BigInt(Math.round(done + this.startMs)));
 		}
@@ -354,7 +381,7 @@ export class VideoPlayer implements MediaPlayer {
 	async selectAudio(id: number): Promise<void> {
 		if (id === this.state.audioId) return;
 		this.chosenAudio = id;
-		this.set({ audioId: id, audioCodec: this.audioCodecOf(id) });
+		this.set(this.audioState(id));
 		this.emit({ type: "trackChanged", kind: "audio", external: false });
 		await this.applyAudio();
 	}
@@ -424,12 +451,15 @@ export class VideoPlayer implements MediaPlayer {
 				enableWorker: true,
 			});
 			this.player = player;
+			this.showImageSubtitles(player);
 			if (this.state.muted || this.state.volume !== 1) player.setVolume(this.state.muted ? 0 : this.state.volume);
 			unclampRate(player, () => this.rate);
 			allowShippedDecoders(player);
+			this.startWithSubtitle(player);
 			if (this.rate !== 1) this.setRate(this.rate);
 			this.listen(player);
-			const ext = extensionOf(this.opts.name);
+			const named = extensionOf(this.opts.name);
+			const ext = Object.hasOwn(SAME_FORMAT, named) ? SAME_FORMAT[named] : named;
 			await player.load(sourceLoader(AVPlayer.IOLoader.CustomIOLoader, this.cursor, ext), { ext });
 			if (this.destroyed) return false;
 			this.size = await this.cursor.size();
@@ -547,16 +577,22 @@ export class VideoPlayer implements MediaPlayer {
 		if (!player || !this.started || this.destroyed) return;
 		try {
 			if (this.chosenAudio !== undefined && player.getSelectedAudioStreamId() !== this.chosenAudio) {
-				await player.selectAudio(this.chosenAudio);
+				await this.change(() => player.selectAudio(this.chosenAudio!), false);
 			}
 		} catch {
 		}
+		// libmedia lets go of a track it can't decode: it stays the one the notice is about.
 		const audioId = player.getSelectedAudioStreamId();
-		this.set({ audioId, audioCodec: this.audioCodecOf(audioId) });
+		if (audioId >= 0) this.set(this.audioState(audioId));
 	}
 
-	private audioCodecOf(id: number): string | null {
-		return this.state.audioTracks.find((t) => t.id === id)?.codec ?? this.state.audioCodec;
+	private audioState(id: number): Pick<PlayerState, "audioId" | "audioCodec" | "undecodable"> {
+		const audio = this.streams.find((s) => s.id === id && s.type === MEDIA_AUDIO) ?? null;
+		return {
+			audioId: id,
+			audioCodec: this.state.audioTracks.find((t) => t.id === id)?.codec ?? this.state.audioCodec,
+			undecodable: undecodable(this.video, audio),
+		};
 	}
 
 	private keepSubtitlesOff(): void {
@@ -592,7 +628,7 @@ export class VideoPlayer implements MediaPlayer {
 		const wanted = this.chosenSubtitle !== undefined ? this.chosenSubtitle : this.defaultSubtitle;
 		if (wanted !== key) return this.applySubtitle();
 		if (player.getSelectedSubtitleStreamId() !== id) {
-			await player.selectSubtitle(id);
+			await this.change(() => player.selectSubtitle(id), !key.startsWith("x"));
 			this.subtitlesShown = true;
 		}
 		if (!this.subtitlesShown) {
@@ -601,6 +637,28 @@ export class VideoPlayer implements MediaPlayer {
 		}
 		this.lastSubtitle = key;
 		this.set({ subtitle: key });
+	}
+
+	/**
+	 * libmedia does one thing at a time: a change of track waits for the play, seek or change under way, and they for it.
+	 * It goes on with what it had read of the track it leaves: `reread` starts again from here, with the new one's.
+	 */
+	private async change(select: () => Promise<void>, reread: boolean): Promise<void> {
+		for (let busy; (busy = this.launching ?? this.seeking ?? this.changing ?? this.pausing); ) await busy;
+		const player = this.player;
+		if (!player || this.destroyed) return;
+		let settled: () => void = () => {};
+		this.changing = new Promise((resolve) => (settled = resolve));
+		try {
+			await select();
+			const { status } = this.state;
+			// A seek asked for meanwhile reads again by itself, from where it goes.
+			if (reread && this.seekTarget === null && !this.destroyed && (status === "playing" || status === "paused")) void this.seek(this.clock(player), false);
+		} finally {
+			this.changing = null;
+			settled();
+		}
+		await this.seeking;
 	}
 
 	private externalStream(key: string): Promise<number> {
@@ -657,11 +715,47 @@ export class VideoPlayer implements MediaPlayer {
 		player.on("error", (e: unknown) => this.fail("play", e));
 	}
 
+	/** libmedia starts with a subtitle track of its choice: ours, or the first lines are of the wrong one. */
+	private startWithSubtitle(player: AVPlayerType): void {
+		type Stream = { id: number };
+		const choice = player as unknown as { findBestStream?: (streams: Stream[], type: number, ...rest: unknown[]) => Stream | undefined };
+		const best = choice.findBestStream?.bind(player);
+		if (!best) return;
+		choice.findBestStream = (streams, type, ...rest) => {
+			const key = this.state.subtitle;
+			const chosen = type === MEDIA_SUBTITLE && key?.startsWith("s") ? streams.find((s) => Number(s.id) === Number(key.slice(1))) : undefined;
+			return chosen ?? best(streams, type, ...rest);
+		};
+	}
+
+	/** libmedia's subtitle renderer finds this on the container (scripts/vite-libmedia.mjs): null for the text it draws itself. */
+	private showImageSubtitles(player: AVPlayerType): void {
+		const container = this.opts.container;
+		const imageSubtitles = (codecId: number, extradata: Uint8Array): ImageSubtitles | null =>
+			isImageSubtitle(codecId)
+				? new ImageSubtitles({
+						container,
+						codecId,
+						extradata,
+						videoAspect: () => shownAspect(player.getStreams(), player.getSelectedVideoStreamId()),
+						wanted: () => this.state.subtitle !== null,
+						load: () => WebAssembly.compileStreaming(fetch(imageSubtitleDecoderUrl())),
+						onError: (e) => {
+							if (this.destroyed) return;
+							this.selectSubtitle(null);
+							this.set({ subtitleError: `Couldn't load these subtitles: ${describe(e)}` });
+						},
+					})
+				: null;
+		Object.assign(container, { imageSubtitles });
+	}
+
 	private describe(player: AVPlayerType): void {
 		const all = player.getStreams();
 		if (MPEG_STREAMS.has(extensionOf(this.opts.name))) this.startMs = startOf(all);
-		const streams = all.map(streamInfo);
+		const streams = (this.streams = all.map(streamInfo));
 		const video = streams.find((s) => s.id === player.getSelectedVideoStreamId()) ?? streams.find((s) => s.type === MEDIA_VIDEO);
+		this.video = video ?? null;
 		const audio = audioTracks(streams);
 		const own = subtitleTracks(streams);
 		const files: SubtitleTrack[] = (this.opts.subtitles ?? []).map((source, i) => ({
@@ -676,25 +770,37 @@ export class VideoPlayer implements MediaPlayer {
 		}));
 		this.defaultSubtitle = initialSubtitle(own);
 		const audioId = player.getSelectedAudioStreamId();
-		const firstAudio = audio.find((t) => t.id === audioId) ?? audio[0];
+		let firstAudio = audio.find((t) => t.id === audioId) ?? audio[0];
+		if (firstAudio && !firstAudio.supported) {
+			const playable = audio.find((t) => t.supported);
+			if (playable) {
+				firstAudio = playable;
+				this.chosenAudio ??= playable.id;
+			}
+		}
 		this.set({
 			durationMs: Number(player.getDuration()),
 			videoCodec: video ? codecName(video.codecId) : null,
 			height: video?.height || null,
 			audioTracks: audio,
-			audioId: firstAudio?.id ?? -1,
+			...this.audioState(firstAudio?.id ?? -1),
 			audioCodec: firstAudio?.codec ?? null,
 			subtitleTracks: [...own, ...files],
 			subtitle: this.chosenSubtitle !== undefined ? this.chosenSubtitle : this.defaultSubtitle,
 		});
+		const images = streams.filter((s) => isImageSubtitle(s.codecId)).length;
 		this.emit({
 			type: "tracks",
 			audio: audio.length,
-			subtitles: own.filter((t) => t.supported).length,
-			imageSubtitles: own.filter((t) => !t.supported).length,
+			subtitles: own.filter((t) => t.supported).length - images,
+			imageSubtitles: images,
 			external: files.length,
 		});
 		if (!video && audio.length === 0) throw new Error("No audio or video in this file");
+		const missing = this.state.undecodable;
+		if (missing.length === (video ? 1 : 0) + (firstAudio ? 1 : 0) && !audio.some((t) => t.supported)) {
+			throw new Error(`No decoder for ${missing.map((m) => m.codec ?? `this ${m.kind}`).join(" and ")}`);
+		}
 	}
 
 	private tick(): void {
@@ -754,7 +860,7 @@ function unclampRate(player: AVPlayerType, rate: () => number): void {
 function allowShippedDecoders(player: AVPlayerType): void {
 	const lists = player as unknown as { isCodecIdSupported?: (id: number, ...rest: unknown[]) => boolean };
 	const listed = lists.isCodecIdSupported?.bind(player);
-	if (listed) lists.isCodecIdSupported = (id, ...rest) => listed(id, ...rest) || wasmFile("decoder", id) !== null;
+	if (listed) lists.isCodecIdSupported = (id, ...rest) => listed(id, ...rest) || wasmFile("decoder", id) !== null || isImageSubtitle(id);
 }
 
 function sourceLoader(Base: typeof AVPlayerType.IOLoader.CustomIOLoader, cursor: ReadCursor, ext: string) {

@@ -4,6 +4,7 @@ import { closedPort, startFakePlugin, startPeersStub, type FakePlugin, type Fake
 import { mp4ToMkv } from "../mkv-from-mp4.ts";
 import { spreadSamples } from "../mp4-spread.ts";
 import { storedPlugins } from "../stored-plugins.ts";
+import { trueHdClip } from "../truehd-clip.ts";
 
 const FIXTURE = new URL("../../fixtures/clip-vp9.mp4", import.meta.url);
 
@@ -35,6 +36,8 @@ export interface LayoutFixtures {
 		stalled: string;
 		broken: string;
 		subtitled: string;
+		twoSounds: string;
+		noSound: string;
 		waiting: string;
 		dead: string;
 		longClip: string;
@@ -68,6 +71,8 @@ export async function startLayoutFixtures(): Promise<LayoutFixtures> {
 	const stalled = makeTorrent({ content: clip, name: "Example.Clip.2024.Stalled.mp4", pieceLength: 64 * 1024 });
 	const broken = makeTorrent({ seed: 171, name: "Broken.Video.2024.mp4", size: 512 * 1024, pieceLength: 64 * 1024 });
 	const subtitled = makeTorrent({ content: mp4ToMkv(clip, 1024, { subtitles: "zlib" }), name: "Example.Clip.2024.Subtitled.mkv", pieceLength: 256 * 1024 });
+	const twoSounds = makeTorrent({ content: trueHdClip(1), name: "Example.Clip.2024.TrueHD.mkv", pieceLength: 64 * 1024 });
+	const noSound = makeTorrent({ content: trueHdClip(2), name: "Example.Clip.2024.No.Decoder.mkv", pieceLength: 64 * 1024 });
 	const waiting = makeTorrent({ seed: 172, name: "Nobody.Has.It.mkv", size: 256 * 1024, pieceLength: 64 * 1024 });
 	const dead = makeTorrent({ seed: 173, name: "Gone.mkv", size: 256 * 1024, pieceLength: 64 * 1024 });
 	const LONG = "The.Extraordinarily.Long.Release.Name.Of.A.Documentary.Series.2024";
@@ -93,6 +98,8 @@ export async function startLayoutFixtures(): Promise<LayoutFixtures> {
 		[stalled.infoHashHex, [await peer(stalled, { unchoke: false })]],
 		[broken.infoHashHex, [await peer(broken)]],
 		[subtitled.infoHashHex, [await peer(subtitled)]],
+		[twoSounds.infoHashHex, [await peer(twoSounds)]],
+		[noSound.infoHashHex, [await peer(noSound)]],
 		[longClip.infoHashHex, [await peer(longClip)]],
 		[longShow.infoHashHex, [await peer(longShow)]],
 		[waiting.infoHashHex, [`127.0.0.1:${await closedPort()}`, { pauseMs: 15 * 60_000 }]],
@@ -155,6 +162,8 @@ export async function startLayoutFixtures(): Promise<LayoutFixtures> {
 			stalled: stalled.magnet,
 			broken: broken.magnet,
 			subtitled: subtitled.magnet,
+			twoSounds: twoSounds.magnet,
+			noSound: noSound.magnet,
 			waiting: waiting.magnet,
 			dead: dead.magnet,
 			longClip: longClip.magnet,

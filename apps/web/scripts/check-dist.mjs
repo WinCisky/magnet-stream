@@ -29,7 +29,7 @@ if (problems.length === 0) {
 	check(existsSync(`${dist}_astro`) && readdirSync(`${dist}_astro`).some((f) => f.endsWith(".js")), "dist/_astro has no scripts");
 	check(existsSync(`${dist}libmedia`), "dist/libmedia (player codecs) is missing");
 	const codecs = JSON.parse(readFileSync(new URL("./codecs.json", import.meta.url), "utf8"));
-	for (const file of Object.keys(codecs.files)) {
+	for (const file of [...Object.keys(codecs.files), ...Object.keys(codecs.own)]) {
 		const path = `${dist}libmedia/${file}`;
 		const wasm = existsSync(path) && readFileSync(path).subarray(0, 4).equals(Buffer.from([0, 0x61, 0x73, 0x6d]));
 		check(wasm, `dist/libmedia/${file} is missing or not wasm`);

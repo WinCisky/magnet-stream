@@ -39,6 +39,7 @@ window already covers it. Reads steer recovery.
 | `player/health.ts` | the speed tag's state: download rate (EMA) over the rate the video needs at the current speed, colour, hysteresis (below) |
 | `player/probe.ts`, `codecs.ts` | codecs from the MP4 `moov` / WebM `Tracks`; native verdict; libmedia wasm URLs |
 | `player/tracks.ts`, `webvtt.ts`, `quirks.ts` | track labels, subtitle conversion, subtitle encoding and timing fixes |
+| `player/image-subtitles.ts` | PGS, VobSub and DVB subtitles: FFmpeg's decoders, the pictures' place over the video, when each shows |
 | `stream/sw.ts`, `serve.ts`, `http.ts` | the service worker: `/stream/<ih>/<file>`, ranges, 200/206/416/404 |
 | `stream/bridge.ts` | the page side: answers the worker's open/read requests from `FileStream` |
 | `torrent/stream.ts` | `FileStream`: piece reads, waiters, 32 MiB LRU cache, 4 MiB read-ahead from storage |
@@ -56,22 +57,32 @@ streaming worker controls it (`served` URL):
    Unreadable or unusual → libmedia (never a wrong native verdict).
 3. `nativePlayable`: every codec decodable by `canPlayType`, ≤ 1 video and
    ≤ 1 audio track, no subtitle tracks inside. Otherwise libmedia (it picks
-   audio tracks and shows embedded text subtitles).
+   audio tracks and shows the subtitles inside).
 
 If the `<video>` then reports `MEDIA_ERR_SRC_NOT_SUPPORTED` or
 `MEDIA_ERR_DECODE`, `onUnsupported(reason, atMs)` replaces it with libmedia
 over the same bytes, from where it stood (also once playing).
 
 libmedia picks its demuxer by probing the bytes (the extension is only a
-hint): FLV, MP4/MOV, MPEG-TS, MPEG-PS, Ogg, Matroska/WebM, AVI, MP3, AAC,
-FLAC, WAV, IVF and raw H.264/H.265/H.266. It has **no ASF (WMV),
-RealMedia (RM, RMVB) or MXF demuxer**: those files fail at load. Decoders:
+hint): FLV, MP4/MOV, MPEG-TS, MPEG-PS, Matroska/WebM, AVI, MP3, AAC, FLAC,
+WAV and raw H.264/H.265/H.266. ASF (WMV), RealMedia (RM, RMVB), MXF, Ogg
+(OGV, OGM) and anything it doesn't recognise go to **FFmpeg's demuxers**,
+built here (below, FFmpeg's demuxers). Decoders:
 WebCodecs first (hardware), else the FFmpeg wasm decoders the site ships
 (`scripts/codecs.json`: MPEG-1/2, H.264, HEVC, MPEG-4 Part 2 / DivX / Xvid,
 MS-MPEG4, WMV1-3 and VC-1, RealVideo, Theora, DV, MJPEG, AC3, E-AC3, DTS,
-MP1-3, AAC, Vorbis, Opus, FLAC, PCM, WMA…). There is **no decoder** for
-TrueHD, MLP, ALAC, WavPack, TTA, APE, FFV1, ProRes, Cinepak and Sorenson
-H.263 (FLV1): the other track plays without them.
+MP1-3, AAC, Vorbis, Opus, FLAC, PCM, WMA…), and the ones libmedia doesn't
+publish, built here (`apps/web/codecs/README.md`): TrueHD and MLP, ALAC,
+WavPack, TTA, ATRAC3, Sorenson H.263 (FLV1), VP6, FFV1, ProRes, Cinepak. FFV1
+(380 Mbit/s) and ProRes HQ (185 Mbit/s) keep up at 1080p24 on a laptop.
+
+**A track with no decoder** (Sorenson Video, QDM2, DNxHD, Indeo…):
+the other one plays, and a notice in the frame, shown with the controls,
+names it: "This file's audio (QDM2) can't be played here."
+(`undecodable` in the player's state, `errors.ts`). If a file has several
+audio tracks, playback starts with one that can be decoded and the others are
+disabled in the audio menu. With nothing to decode at all, the file fails as
+unsupported.
 
 ## libmedia player (`VideoPlayer`)
 
@@ -85,7 +96,11 @@ patch injects is plain functions, unit-tested on their own, that can't
 refer to anything outside themselves.
 
 - **Subtitle renderer**: SRT/WebVTT markup (`<i>`, `&amp;`…) becomes ASS
-  tags (`subtitle-markup.mjs`).
+  tags (`subtitle-markup.mjs`). Its clock no longer stops once the file is
+  read, which left the last subtitle up to the end. After a seek it forgets
+  what it held right after the demuxer's seek, not at the end of it: the lines
+  read in between were lost. Turned off, it only hides: subtitles turned on
+  later show at once. Image tracks go to `image-subtitles.ts` (below).
 - **Matroska demuxer, zlib blocks**: libmedia 1.3.1 undoes only header
   stripping (ContentCompAlgo 3) and throws on zlib (algo 0). mkvmerge
   compresses subtitle tracks with zlib by default, so many MKV releases
@@ -94,7 +109,8 @@ refer to anything outside themselves.
   `demux error, code: -2` (while playing). The patch inflates those
   blocks (`matroska-zlib.mjs`: `DecompressionStream`, zlib then raw
   deflate, at most 16 MiB per block; data that won't inflate goes through
-  as is). Both copies of the demuxer (`573`, `630`) are patched.
+  as is). A track that names no method means zlib, its default: libmedia
+  read it as not compressed.
 - **AVI audio in whole frames** (`avi-demuxer.mjs`: `audioFrameSplitter`,
   `readAviPacket`): VirtualDub and AVI-Mux GUI store constant-bitrate audio
   in chunks of a fixed size, so frames straddle chunks. libmedia gave each
@@ -116,7 +132,94 @@ refer to anything outside themselves.
   MKV skips the RealMedia header.
 - **MPEG audio and DTS filters** (TS, PS): the DTS filter threw when a
   frame header was cut (DVD streams), and looked for a wrong sync word; the
-  MPEG audio one timed frames by their bytes instead of their samples.
+  MPEG audio one timed frames by their bytes instead of their samples, read
+  the first frame's header for all of them, and took any sync bits for a
+  header (a seek in an MPG with MP2 could end playback).
+
+The rest is in `demuxer-fixes.mjs`:
+
+- **Matroska** (`completeTrack`, `readWaveFormat`, `completePacket`): the
+  headers its ALAC, TTA, WavPack and ProRes tracks leave out and FFmpeg's
+  decoders need; the codec of `A_MS/ACM` tracks (WMA).
+- **MOV** (`movPcmFormat`, `readMovSoundBox`, `indexPcmChunk`): PCM in all its
+  names and byte orders, ALAC, and the sample entries of ProRes, MJPEG, DV,
+  Cinepak… libmedia made one index entry per PCM *sample* (millions for a
+  film): packets of 1024 samples now. Box lists that end with four zero bytes
+  open; files without a list of key frames can be sought.
+- **MPEG-TS** (`tsStreamType`, `isBluRay`, `isAc3Core`, `splitTrueHd`,
+  `vc1Headers`): Blu-ray's own stream types (PCM, DTS-HD, TrueHD, E-AC3, VC-1),
+  DVB's AC3, E-AC3 and DTS descriptors. A Blu-ray TrueHD track has an AC3
+  copy inside, which is dropped; its packets are cut into units with a time
+  each, or sound was up to 0.4 s off after a seek.
+- **MPEG-TS subtitles** (`tsTrack`, `tsSubtitlePids`): PGS and DVB tracks, with
+  their languages. They exist from the start: a track was only known from its
+  first packet, minutes in for a film.
+- **H.264 key frames** (`hasRecoveryPoint`): broadcasts mark them with a
+  message that libmedia looked for only in first place among the others. With
+  none found, a seek never ended.
+- **Stream analysis**: the bit rate a WMA track declares stays. libmedia put the
+  one it measures in its place, and WMA's tables depend on it: noise.
+- **MPEG-PS** (`readSoundHeader`, `pictureTimes`): DVD PCM. A DVD gives a time
+  every few pictures; libmedia spread the others evenly in the order they are
+  stored, so B-pictures came late and a third of the frames were dropped: each
+  one's own place in its group says when it is shown. A seek forgets what was
+  half read where it looked before.
+
+### FFmpeg's demuxers
+
+`apps/web/codecs/demux.c` is a small interface (open, streams, read, seek)
+over FFmpeg's ASF, RealMedia, MXF and Ogg demuxers, 1.3 MB of wasm
+(`/libmedia/demux/demux.wasm`), fetched only when a file needs it.
+`scripts/ffmpeg-format.mjs` makes it one of libmedia's demuxers:
+
+- **Where it comes in**: `vite-libmedia.mjs` has libmedia's format probe answer
+  "IVF" for those containers (`isFfmpegFormat`) and for a format it doesn't
+  know, and puts `ffmpegFormat` in the place of its IVF demuxer, which no
+  torrent needs. The module comes through `getWasm`, asked for by a made-up
+  codec id (`DEMUXER`).
+- **Reads**: FFmpeg reads synchronously, pieces arrive later. The module is
+  built with Binaryen's Asyncify: `read_at` suspends the whole call until
+  libmedia's reader has the bytes, then resumes it (`openDemuxer`). It needs no
+  thread and no shared memory.
+- **Opening**: the first packets (at most 200) say when the file starts, which
+  becomes 0, and which streams it really has: of the pictures a RealMedia or
+  ASF file may hold for several connection speeds, only the best is kept. A
+  duration the file doesn't give is read from its last packets. A file with
+  DRM is turned down ("This browser can't play its format.").
+- **Seeking**: FFmpeg goes to the index entry before the moment; if no key frame
+  before it follows, 5, 10, 20… s further back. Pictures that come after the
+  key frame but are shown before it are dropped: they need the ones before the
+  seek, and libmedia ends playback at a decoder's error there. A seek to the
+  start opens the file again.
+- **Times in decoding order**: ASF and OGM have one time per packet, and some MXF
+  repeat it as the time of display (the first picture tells:
+  `repeatsDecodeTimes`). libmedia's `NO_PTS` flag hands them to the pictures as
+  they come out; otherwise B-frames came late, and up to a third of the
+  pictures were dropped. FFmpeg guesses the missing times of an OGM, wrongly
+  after two B-frames in a row, so `demux.c` turns its parser off there.
+
+### Image subtitles
+
+PGS (Blu-ray), VobSub (DVD) and DVB subtitles are pictures.
+`apps/web/codecs/subtitle.c` is an interface over FFmpeg's three decoders
+(`/libmedia/subtitle/subtitle.wasm`, 431 KB, on the page's thread: a packet
+takes milliseconds, damaged or not), fetched when such a track is first shown.
+
+- **Where it comes in**: libmedia's subtitle renderer asks
+  `container.imageSubtitles(codecId, extradata)`, which `player.ts` sets, and
+  hands it the track's packets; it draws every 50 ms, as text does.
+- **Place** (`screenOf`, `placement`): a picture has its place on a screen of its
+  own (1920×1080, 720×576…), as wide as the video and centred on it. DVD and DVB
+  pixels aren't square: their screen is 4:3 or 16:9, whichever is nearer the
+  video. On a cropped film subtitles made for the whole screen fall in the
+  black bar, or are moved up to the player's edge when there is none. It is CSS
+  (container units), so a resize costs nothing.
+- **The layer** has libmedia's class (`.ASS-box`): the control bar lifts it and the
+  cast hides it as it does text.
+- **After a seek** libmedia sends the packets since the key frame: they are
+  decoded without showing what is already over.
+- **An error** turns the subtitles off and is said in the menu
+  (`subtitleError`).
 
 ### Load
 
@@ -181,7 +284,9 @@ screen. So once libmedia played, `play()` waits for the first play
 still wanted. A seek and a play made at once (the page taking playback
 back from a cast, or Play pressed while a seek waits for its data) run
 in that order. `pause()` and `seek()` take any status (a pause during a
-seek leaves libmedia paused when the seek ends). `player.test.ts` drives
+seek leaves libmedia paused when the seek ends). The player says "paused"
+as soon as it's asked, and a `play()` waits for the pause: the second of two
+quick presses used to pause again. `player.test.ts` drives
 the wrapper against a fake AVPlayer that keeps these rules.
 
 ### Waiting, stalls and the resume hold
@@ -208,13 +313,21 @@ not moving for 2 s.
 ### Tracks and subtitles
 
 Audio: libmedia's streams; the choice is applied once playback started
-(libmedia picks tracks as it starts). Subtitles: embedded text tracks
-(SRT, ASS/SSA, WebVTT, mov_text, TTML; image subtitles listed but
-disabled) and the torrent's subtitle files (fetched as recovered files
-when picked, normalised to UTF-8 / `\n`, `loadExternalSubtitle`). Changes
+(libmedia picks tracks as it starts). Subtitles: embedded tracks of text
+(SRT, ASS/SSA, WebVTT, mov_text, TTML) and of images (above), other kinds
+listed but disabled, and the torrent's subtitle files (fetched as recovered
+files when picked, normalised to UTF-8 / `\n`, `loadExternalSubtitle`). Changes
 are serialised (`subtitleQueue`); off stays off across libmedia's renderer
 restarts (seek, replay). libmedia needs cross-origin isolation for
 subtitles (`subtitlesBlocked`).
+
+libmedia starts with the subtitle track that is to show
+(`startWithSubtitle`). It goes on with what it had read of the track it leaves,
+so a change to another embedded one reads again from the same moment.
+libmedia does one thing at a time: `change` runs a change of audio or subtitles
+after the play, pause, seek or change under way, and `play()`, `pause()` and
+`seek()` wait for it. A play made during one was the error screen of row 14
+below.
 
 While the control bar shows, subtitles move up so the bar never covers
 them, and go back down when it hides (`video-player.svelte`, U5-05):
@@ -785,6 +898,10 @@ Bugs found and fixed:
 | 16 | libmedia AVI demuxer | Scrambled or missing sound in XviD rips, and sound and picture up to half a second apart after a seek. Reported on an XviD/AC3 DVD rip | build-time patches: audio cut into whole frames; each track starts at its own index entry after a seek |
 | 17 | libmedia, 16-bit PCM and DV | 16-bit little-endian PCM (AVI, MKV) was silent: libmedia's decoder lookup starts one id too late. DV had no picture: its list of codecs omits it, though it ships the decoder | the site's own lookup; codecs with a shipped decoder are allowed |
 | 18 | libmedia, MPEG-TS and MPEG-PS | A recording that starts at 2:00:00 on its own clock showed that time, past its duration; seeks and subtitle files were off by as much (1.4 s for most files) | `VideoPlayer` counts from the first frame (`startOf`) and shifts subtitle files (`shiftSubtitle`) |
+| 19 | libmedia, subtitles inside the file | The last one stayed up to the end; lines were lost after a seek; after a change of track the old one's lines went on; turned on, they came up to 5 s late | build-time patches of the renderer; a change of track reads again from the same moment |
+| 20 | libmedia, a change of track | Play right after a change of audio or subtitles while paused gave the error screen of row 14; two changes at once lost the second | changes take turns with play, pause and seek |
+| 21 | play/pause | The second of two quick presses was lost | "paused" is said at once; play waits for the pause |
+| 22 | libmedia, H.264 broadcasts | A seek never ended in recordings whose key frames are marked late in their messages | build-time patch: every message is looked at |
 
 Known limitations (not changed):
 
@@ -794,13 +911,15 @@ Known limitations (not changed):
   comes first). The resume hold is let go at once, though.
 - **Bytes ↔ time is linear** (`byteAt`): holds and hints assume a constant
   bitrate. For VBR files the 10 s / 5 s are approximate.
-- **No ASF/WMV, RealMedia or MXF** demuxer in libmedia; image subtitles
-  (PGS, VobSub, DVB) aren't shown.
-- **Audio or video with no decoder says nothing**: the file plays silent or
-  without a picture. The same goes for tracks libmedia doesn't recognise
-  though their decoder is shipped: PCM in MOV, Blu-ray LPCM, AC3 in DVB
-  broadcasts (TS), WMA in MKV (`A_MS/ACM`), Theora in Ogg. A DVD (MPEG-PS)
-  with LPCM audio doesn't play at all.
+- **Subtitles that aren't shown**: teletext, XSUB, and `.idx`/`.sub` and `.sup`
+  files next to the video. A VOB's own are listed only when one appears in its
+  first seconds. An image subtitle that began before the key frame a seek
+  starts from is missing until the next one.
+- **WMA starts up to 0.1 s early**: its decoder skips two blocks when it opens
+  and libmedia doesn't wait for them. A seek puts it right.
+- **QuickTime files with a compressed header** (`cmov`) don't open.
+- **Interlaced VP6** has no decoder in FFmpeg: the sound plays, the picture
+  doesn't, and nothing says so.
 - **libmedia errors after start are fatal** (the error screen; the
   recovery carries on).
 
@@ -885,8 +1004,15 @@ Known limitations (not changed):
   twice, each after a seek back: 2.7–3.3 s a second); in a fresh recovery
   from a slower peer (the window is reported throughout), ⚙ › Speed › 1.5
   then Shift+> to 3×: libmedia's rate and the picker's window follow.
+- `e2e:libmedia`, formats (`decoderChecks`): TrueHD through a decoder of our
+  own, a sound nothing decodes (the notice), a WMV through FFmpeg's demuxer
+  with seeks, and a PGS track in its place, changed for a text one and sought.
+- Unit, `image-subtitles`: the real decoder over PGS, VobSub and damaged packets;
+  places on players and films of several shapes; what shows when, after a
+  seek, off and on.
 - Unit, `player` (`VideoPlayer` over a fake AVPlayer with libmedia's
-  status rules: `play()` throws unless loaded or paused): a seek then a
+  status rules: `play()` throws unless loaded or paused; one change of track
+  at a time): changes of track with a play, a pause or a seek; a seek then a
   play at once (paused, playing, quick seeks, from the end), a seek from
   the end then a pause, a second play during the first play's pre-play
   seek, a pause then a seek and a play while the first play gets its

@@ -54,7 +54,24 @@ const DECODER_FILES: Record<number, string> = {
 	97: "gif",
 	96: "tiff",
 	78: "bmp",
+	// Not libmedia's: built by codecs/build.sh.
+	21: "flv",
+	33: "ffv1",
+	43: "cinepak",
+	91: "vp6",
+	92: "vp6",
+	106: "vp6",
+	147: "prores",
+	86032: "alac",
+	86038: "tta",
+	86041: "wavpack",
+	86045: "mlp",
+	86060: "mlp",
+	86047: "atrac3",
 };
+
+/** Not a codec: what libmedia's demuxer asks for our FFmpeg demuxer by (`DEMUXER` in scripts/vite-libmedia.mjs). */
+export const DEMUXER = 0x64656d78;
 
 export type WasmKind = "decoder" | "resampler" | "stretchpitcher";
 
@@ -62,6 +79,7 @@ export function wasmFile(kind: WasmKind, codecId?: number): string | null {
 	if (kind === "resampler") return "resample/resample-simd.wasm";
 	if (kind === "stretchpitcher") return "stretchpitch/stretchpitch-simd.wasm";
 	if (codecId === undefined) return null;
+	if (codecId === DEMUXER) return "demux/demux.wasm";
 	let name: string | undefined;
 	if (codecId >= 65536 && codecId <= 65572) name = "pcm";
 	else if (codecId >= 69632 && codecId <= 69683) name = "adpcm";
@@ -69,7 +87,19 @@ export function wasmFile(kind: WasmKind, codecId?: number): string | null {
 	return name ? `decode/${name}-simd.wasm` : null;
 }
 
-const SHIPPED: ReadonlySet<string> = new Set(Object.keys(manifest.files));
+const SHIPPED: ReadonlySet<string> = new Set([...Object.keys(manifest.files), ...Object.keys(manifest.own)]);
+
+const IMAGE_SUBTITLE_DECODER = "subtitle/subtitle.wasm";
+
+export function imageSubtitleDecoderUrl(base: string = wasmBaseUrl()): string {
+	return `${base.replace(/\/$/, "")}/${IMAGE_SUBTITLE_DECODER}`;
+}
+
+/** Whether the site ships a decoder for this codec: what the browser decodes by itself is in the list too. */
+export function hasDecoder(codecId: number): boolean {
+	const file = wasmFile("decoder", codecId);
+	return file !== null && SHIPPED.has(file);
+}
 
 const SIMD_PROBE = "AGFzbQEAAAABBQFgAAF7AhIBA2VudgZtZW1vcnkCAwGAgAIDAgEACgoBCABBAP0ABAAL";
 
@@ -110,17 +140,36 @@ const NAMES: Record<number, string> = {
 	16: "msmpeg4v3",
 	17: "wmv1",
 	18: "wmv2",
+	21: "flv1",
+	22: "svq1",
+	23: "svq3",
 	24: "dvvideo",
+	25: "huffyuv",
 	27: "h264",
+	28: "indeo3",
 	30: "theora",
+	33: "ffv1",
+	43: "cinepak",
 	68: "rv30",
 	69: "rv40",
 	70: "vc1",
 	71: "wmv3",
+	86: "flashsv",
+	91: "vp6",
+	92: "vp6f",
+	99: "dnxhd",
+	106: "vp6a",
+	111: "indeo4",
+	112: "indeo5",
+	131: "flashsv2",
 	139: "vp8",
+	146: "lagarith",
+	147: "prores",
+	152: "utvideo",
 	167: "vp9",
 	173: "hevc",
 	196: "vvc",
+	212: "cfhd",
 	225: "av1",
 	86016: "mp2",
 	86017: "mp3",
@@ -132,9 +181,21 @@ const NAMES: Record<number, string> = {
 	86023: "wmav1",
 	86024: "wmav2",
 	86028: "flac",
+	86032: "alac",
+	86035: "qdm2",
+	86036: "cook",
+	86038: "tta",
+	86041: "wavpack",
+	86045: "mlp",
+	86047: "atrac3",
+	86052: "wmavoice",
+	86053: "wmapro",
+	86054: "wmalossless",
 	86056: "eac3",
+	86057: "sipr",
 	86060: "truehd",
 	86076: "opus",
+	86079: "metasound",
 	94208: "dvd_subtitle",
 	94209: "dvb_subtitle",
 	94210: "text",
@@ -152,6 +213,37 @@ export function codecName(id: number): string {
 	if (id >= 65536 && id <= 65572) return "pcm";
 	if (id >= 69632 && id <= 69683) return "adpcm";
 	return NAMES[id] ?? `codec ${id}`;
+}
+
+const LABELS: Record<string, string> = {
+	cfhd: "CineForm",
+	cinepak: "Cinepak",
+	dnxhd: "DNxHD",
+	flashsv: "Flash Screen",
+	flashsv2: "Flash Screen",
+	flv1: "Flash Video",
+	huffyuv: "HuffYUV",
+	indeo3: "Indeo",
+	indeo4: "Indeo",
+	indeo5: "Indeo",
+	lagarith: "Lagarith",
+	prores: "ProRes",
+	svq1: "Sorenson Video",
+	svq3: "Sorenson Video",
+	truehd: "TrueHD",
+	utvideo: "Ut Video",
+	vp6a: "VP6",
+	vp6f: "VP6",
+	wavpack: "WavPack",
+	metasound: "MetaSound",
+	wmavoice: "WMA Voice",
+};
+
+/** The codec's name as people write it; null for one this page has no name for. */
+export function codecLabel(id: number): string | null {
+	const name = codecName(id);
+	if (name.startsWith("codec ")) return null;
+	return Object.hasOwn(LABELS, name) ? LABELS[name] : name.toUpperCase();
 }
 
 export function extensionOf(name: string): string {

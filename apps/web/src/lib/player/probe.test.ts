@@ -60,8 +60,8 @@ describe("probeCodecs (MP4)", () => {
 	});
 
 	it("names video, audio and subtitle tracks, wherever moov is", async () => {
-		const file = mp4([trak("vide", video("avc1")), trak("soun", audio("mp4a", esds(0x40))), trak("soun", audio("ac-3")), trak("sbtl", entry("tx3g", 30))]);
-		expect(await probeCodecs(source(file), "mp4")).toEqual({ container: "mp4", video: ["h264"], audio: ["aac", "ac3"], subtitles: 1 });
+		const file = mp4([trak("vide", video("avc1")), trak("soun", audio("mp4a", esds(0x40))), trak("soun", audio("ac-3")), trak("sbtl", entry("tx3g", 30)), trak("subp", entry("mp4s", 30))]);
+		expect(await probeCodecs(source(file), "mp4")).toEqual({ container: "mp4", video: ["h264"], audio: ["aac", "ac3"], subtitles: 2 });
 		const first = mp4([trak("vide", video("hvc1")), trak("soun", audio("mp4a", esds(0x6b)))], { moovFirst: true });
 		expect(await probeCodecs(source(first), "m4v")).toEqual({ container: "mp4", video: ["hevc"], audio: ["mp3"], subtitles: 0 });
 		const odd = mp4([trak("vide", video("encv")), trak("soun", audio("mp4a"))]);

@@ -11,7 +11,11 @@ describe("canCast (every file is tried: the TV decides)", () => {
 		expect(canCast({ ext: "mov" })).toEqual({ cast: true, format: "mov" });
 		expect(canCast({ ext: "avi" })).toEqual({ cast: true, format: "avi" });
 		expect(canCast({ ext: "m2ts" })).toEqual({ cast: true, format: "ts" });
+		expect(canCast({ ext: "mts" })).toEqual({ cast: true, format: "ts" });
 		expect(canCast({ ext: "mpeg" })).toEqual({ cast: true, format: "mpg" });
+		expect(canCast({ ext: "vob" })).toEqual({ cast: true, format: "mpg" });
+		expect(canCast({ ext: "divx" })).toEqual({ cast: true, format: "avi" });
+		expect(["asf", "ogm", "rmvb", "mxf"].map((ext) => canCast({ ext }))).toEqual(["wmv", "ogv", "other", "other"].map((format) => ({ cast: true, format })));
 	});
 
 	it("tries a file whatever it holds, with a generic type for an unknown extension", () => {

@@ -112,7 +112,7 @@ bottom marks where playback last read.
   | Containers | MKV/WebM, MP4/MOV, AVI, MPEG-TS |
   | Video | H.264, HEVC (8 and 10 bit), MPEG-4 Part 2 (Xvid, DivX), DivX 3, MPEG-2, VP9, AV1 |
   | Audio | AAC, MP3, AC3, EAC3, DTS, Opus, Vorbis, FLAC, PCM |
-  | Extras | several audio tracks; text subtitles (SRT, ASS/SSA, WebVTT, TTML), in the video or as files in the torrent |
+  | Extras | several audio tracks; text subtitles (SRT, ASS/SSA, WebVTT, TTML), in the video or as files in the torrent; image subtitles (PGS, VobSub, DVB) in the video |
 
   There are no decoders for TrueHD, MP2 audio, WMV or RealVideo.
 - **Native player and the streaming service worker.** `/stream-sw.js`
@@ -174,8 +174,8 @@ bottom marks where playback last read.
   picks one. Tracks are named by language and title, with codec and
   channels ("Italian · AC3 5.1"). The **Subtitles** menu lists:
   - **Off**;
-  - the video's own subtitles. Image subtitles (PGS, VobSub) are listed but
-    greyed out, since only text subtitles can be shown;
+  - the video's own subtitles, of text or images (PGS, VobSub, DVB). Kinds
+    that can't be shown are greyed out;
   - under **Subtitle files**, the torrent's `.srt/.ass/.ssa/.vtt/.ttml`
     files for this video. They are recovered only when picked, kept in
     memory and not saved. A file counts as the video's when:
@@ -207,10 +207,17 @@ bottom marks where playback last read.
   `WebAssembly.compileStreaming`. `codecs.test.ts` checks the codec → file
   table and the list against the installed bundle; `check:dist` checks
   every listed file is in the build.
+  Decoders libmedia doesn't publish (TrueHD, ALAC, ProRes…) are built by
+  `codecs/build.sh` and versioned in `codecs/decode/`, with FFmpeg's demuxers
+  for WMV, RealMedia, MXF and Ogg in `codecs/demux/` and its decoders of image
+  subtitles in `codecs/subtitle/` (`codecs/README.md`);
+  `fetch-codecs.mjs` checks them against `own` in `codecs.json` and copies
+  them next to the others.
   `scripts/vite-libmedia.mjs` copies libmedia's lazily loaded format chunks
-  next to its bundle.
-- **Licenses.** libmedia is LGPL-3.0-or-later, used unmodified from npm.
-  Its wasm decoders are built from [FFmpeg](https://ffmpeg.org) (LGPL).
+  next to its bundle, with the fixes in `docs/player.md` › libmedia patches.
+- **Licenses.** libmedia is LGPL-3.0-or-later, from npm, with those fixes
+  applied at build time. Its wasm decoders and ours are built from
+  [FFmpeg](https://ffmpeg.org) (LGPL).
 
 ## Search plugins
 
