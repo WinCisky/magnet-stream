@@ -53,6 +53,25 @@ export function piecesOf(offset: number, length: number, pieceLength: number): [
 	return [first, Math.max(first, Math.floor((offset + Math.max(length, 1) - 1) / pieceLength))];
 }
 
+/**
+ * The pieces from `first` to `last` that the store has and `have` lacks, `maxBytes` of them at most.
+ * One that can't be read is left out: it is downloaded again.
+ */
+export function takeStored(store: PieceFile, first: number, last: number, have: ReadonlySet<number>, maxBytes: number): Map<number, Uint8Array> {
+	const taken = new Map<number, Uint8Array>();
+	let left = maxBytes;
+	for (let piece = first; piece <= last; piece++) {
+		if (have.has(piece) || !store.has(piece)) continue;
+		left -= store.layout.pieceSize(piece);
+		if (left < 0) break;
+		try {
+			taken.set(piece, store.readPiece(piece));
+		} catch {
+		}
+	}
+	return taken;
+}
+
 export class PieceFile {
 	readonly layout: PieceLayout;
 	private readonly data: SyncFile;

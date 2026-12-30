@@ -291,6 +291,29 @@ async fn a_second_request_within_the_ttl_is_served_from_the_cache() {
 }
 
 #[tokio::test]
+async fn a_lookup_that_finds_nobody_alive_is_done_again_on_the_next_request_past_the_short_ttl() {
+    // The tracker lists us too, on the port we announced: nobody to report, and nothing worth keeping.
+    let (tracker, announces) =
+        udp_tracker(vec!["9.9.9.9:1", "8.8.8.8:6881"], Some(Duration::ZERO)).await;
+    let dead: Prober = Arc::new(|_, _, _| {
+        Box::pin(async { PeerProbe::failed(crate::peerwire::WireError::ConnectTimeout) })
+    });
+    let tune = |c: &mut Config| c.empty_cache_ttl = Duration::from_millis(300);
+    let server = serve_with(vec![tracker], tune, dead).await;
+    let url = format!("{}/peers?ih={IH}", server.base);
+    let (_, first, _) = lines(&url).await;
+    assert_eq!(peers_of(&first), ["8.8.8.8:6881"]);
+    assert_eq!(first.last().unwrap().1["dead"], 1);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (_, second, _) = lines(&url).await;
+    assert_eq!(second.last().unwrap().1["cached"], true);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let (_, third, _) = lines(&url).await;
+    assert_eq!(third.last().unwrap().1["cached"], false);
+    assert_eq!(announces.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn takes_the_magnet_trackers_and_v2_hashes() {
     let (tracker, announces) = udp_tracker(vec!["8.8.8.8:6881"], Some(Duration::ZERO)).await;
     let server = serve(vec![], |_| {}).await;

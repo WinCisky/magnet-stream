@@ -238,6 +238,7 @@ async function main(): Promise<void> {
 		await downloadLink.dispatchEvent("click");
 		await downloadLink.dispatchEvent("click");
 		check((await page.locator('iframe[hidden][src^="/stream/"]').count()) <= 1, "pressing Download again started another save");
+		console.log(`stream: subtitles from a piece shared with the video: ${await subtitleChecks(browser, PAGE, content, (addrs) => (peers = addrs))}`);
 		const slow = await startFakePeer({ torrent, blockGapMs: 50 });
 		peers = [slow.addr];
 		try {
@@ -392,6 +393,61 @@ main()
 		console.error(e);
 	})
 	.finally(() => process.exit(failed ? 1 : 0));
+
+/** The subtitle file ends in the video's last piece, which the session has verified once the video is complete. */
+async function subtitleChecks(browser: Browser, pageUrl: string, content: Uint8Array, serve: (peers: string[]) => void): Promise<string> {
+	const LIMIT_MS = 15_000;
+	type Cues = { document: { querySelector(s: string): { textTracks: Iterable<{ mode: string; cues: ArrayLike<{ text: string }> | null }> } | null } };
+	const shared = async (line: string) => {
+		const text = new TextEncoder().encode(`1\n00:00:00,000 --> 00:00:39,000\n${line}\n`);
+		const both = new Uint8Array(content.length + text.length);
+		both.set(content);
+		both.set(text, content.length);
+		const files = [
+			{ path: ["film.mp4"], length: content.length },
+			{ path: ["film.srt"], length: text.length },
+		];
+		const torrent = makeTorrent({ name: line, content: both, files, pieceLength: 256 * 1024 });
+		check(content.length % torrent.pieceLength !== 0 && Math.floor(content.length / torrent.pieceLength) === torrent.pieceCount - 1, "the subtitle file doesn't share its piece with the video");
+		return { line, torrent, peer: await startFakePeer({ torrent }) };
+	};
+	const [saved, unsaved] = await Promise.all([shared("saved with no peer left"), shared("not saved")]);
+	serve([saved.peer.addr, unsaved.peer.addr]);
+	const show = async ({ line, torrent, peer }: Awaited<ReturnType<typeof shared>>, keeps: boolean): Promise<string> => {
+		const context = await browser.newContext({ viewport: DESKTOP });
+		try {
+			if (!keeps) await context.addInitScript(() => void delete (globalThis as unknown as { StorageManager: { prototype: { getDirectory?: unknown } } }).StorageManager.prototype.getDirectory);
+			const page = await context.newPage();
+			await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+			await waitUntil(() => page.evaluate(() => (globalThis as unknown as Win).navigator.serviceWorker.controller !== null), 10_000, "subtitles: the streaming worker never took control");
+			const box = page.locator('textarea[aria-label="Magnet link"]');
+			await box.waitFor({ timeout: 30_000 });
+			await box.click();
+			await page.keyboard.insertText(torrent.magnet);
+			await page.locator('button[aria-label="Search"]').click();
+			await page.getByText("· complete", { exact: false }).waitFor({ timeout: 60_000 });
+			if (keeps) await peer.close();
+			await page.locator('[aria-label="Video player"]').hover();
+			await page.locator('button[aria-label^="Subtitles ("]').click({ timeout: 10_000 });
+			const from = Date.now();
+			await page.getByRole("menuitemradio", { name: /film/ }).click({ timeout: 10_000 });
+			const cues = () =>
+				page.evaluate(() => {
+					const video = (globalThis as unknown as Cues).document.querySelector('video[src^="/stream/"]');
+					return [...(video?.textTracks ?? [])].filter((t) => t.mode === "showing").flatMap((t) => Array.from(t.cues ?? [], (c) => c.text));
+				});
+			await waitUntil(async () => (await cues()).join() === line, LIMIT_MS, `subtitles (${line}): not shown in ${LIMIT_MS / 1000} s`);
+			return `${line} in ${Date.now() - from} ms`;
+		} finally {
+			await context.close();
+		}
+	};
+	try {
+		return (await Promise.all([show(saved, true), show(unsaved, false)])).join(", ");
+	} finally {
+		await Promise.all([saved.peer.close().catch(() => {}), unsaved.peer.close()]);
+	}
+}
 
 async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bitrate: number): Promise<string> {
 	type RateVideo = { playbackRate: number; defaultPlaybackRate: number; preservesPitch: boolean; currentTime: number };

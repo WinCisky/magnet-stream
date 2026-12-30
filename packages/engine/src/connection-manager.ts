@@ -1143,7 +1143,8 @@ export class ConnectionManager {
 		if (this.suspended) this.resume();
 		this.markStarted();
 		this.startWeb();
-		for (const piece of options.have ?? []) {
+		const have = new Set(options.have ?? []);
+		for (const piece of have) {
 			if (!Number.isInteger(piece) || piece < 0 || piece >= this.geometry!.pieceCount) continue;
 			picker.markVerified(piece);
 			this.verified.add(piece);
@@ -1151,6 +1152,9 @@ export class ConnectionManager {
 		}
 		const id = picker.addTarget(range, { position: options.position, windowBytes: options.windowBytes, pieces: options.pieces });
 		const { first, last } = picker.pieceRange(id)!;
+		const only = options.pieces ? new Set(options.pieces) : undefined;
+		// The session keeps no bytes: a piece verified for another recovery (two files can share one) comes again, unless the caller has it.
+		for (let p = first; p <= last; p++) if ((!only || only.has(p)) && !have.has(p) && this.verified.delete(p)) picker.reset(p);
 		let settle!: (complete: boolean) => void;
 		const done = new Promise<boolean>((resolve) => {
 			settle = resolve;
@@ -1159,7 +1163,7 @@ export class ConnectionManager {
 			id,
 			first,
 			last,
-			only: options.pieces ? new Set(options.pieces) : undefined,
+			only,
 			retries: options.retries ?? Infinity,
 			onPiece: options.onPiece,
 			settle: (complete) => {

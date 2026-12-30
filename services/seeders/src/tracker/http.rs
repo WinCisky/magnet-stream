@@ -1,8 +1,8 @@
-use super::{AnnounceEvent, AnnounceParams, TrackerError};
+use super::{parse_compact_v4, parse_compact_v6, AnnounceEvent, AnnounceParams, TrackerError};
 use crate::bencode::{self, Value};
 use crate::netguard;
 use percent_encoding::{percent_encode, NON_ALPHANUMERIC};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::time::Duration;
 
 pub async fn announce(
@@ -80,28 +80,6 @@ pub async fn announce(
     Ok(peers)
 }
 
-fn parse_compact_v4(data: &[u8]) -> Vec<SocketAddr> {
-    data.chunks_exact(6)
-        .map(|c| {
-            let ip = Ipv4Addr::new(c[0], c[1], c[2], c[3]);
-            let port = u16::from_be_bytes([c[4], c[5]]);
-            SocketAddr::from((ip, port))
-        })
-        .collect()
-}
-
-fn parse_compact_v6(data: &[u8]) -> Vec<SocketAddr> {
-    data.chunks_exact(18)
-        .map(|c| {
-            let mut octets = [0u8; 16];
-            octets.copy_from_slice(&c[0..16]);
-            let ip = Ipv6Addr::from(octets);
-            let port = u16::from_be_bytes([c[16], c[17]]);
-            SocketAddr::from((ip, port))
-        })
-        .collect()
-}
-
 fn parse_dict_peers(list: &[Value]) -> Vec<SocketAddr> {
     list.iter()
         .filter_map(|entry| {
@@ -117,23 +95,6 @@ fn parse_dict_peers(list: &[Value]) -> Vec<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_compact_v4() {
-        let data = [1, 2, 3, 4, 0x1A, 0xE1];
-        let peers = parse_compact_v4(&data);
-        assert_eq!(peers[0].to_string(), "1.2.3.4:6881");
-    }
-
-    #[test]
-    fn parses_compact_v6() {
-        let mut data = [0u8; 18];
-        data[15] = 1;
-        data[16..18].copy_from_slice(&6881u16.to_be_bytes());
-        let peers = parse_compact_v6(&data);
-        assert_eq!(peers[0].ip().to_string(), "::1");
-        assert_eq!(peers[0].port(), 6881);
-    }
 
     #[test]
     fn parses_non_compact_dict_peers() {

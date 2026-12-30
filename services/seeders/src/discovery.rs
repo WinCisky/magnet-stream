@@ -294,6 +294,7 @@ async fn run(
 
     let (found_tx, mut found_rx) = unbounded_channel::<Vec<SocketAddr>>();
     let cached = matches!(source, Source::Cached(_));
+    let mut found_by = None;
     let mut lookup_task = match source {
         Source::Lookup {
             lookup,
@@ -302,6 +303,7 @@ async fn run(
         } => {
             let sources_deadline = cfg.peers_stream_deadline.saturating_sub(SOURCE_SLACK);
             let cfg = cfg.clone();
+            found_by = Some(cache.clone());
             Some(AbortOnDrop(tokio::spawn(async move {
                 let result = lookup
                     .run_streaming_for(info_hash, trackers, &cfg, sources_deadline, Some(found_tx))
@@ -451,6 +453,10 @@ async fn run(
         if sources_done {
             let _ = tokio::time::timeout(CACHE_GRACE, &mut task.0).await;
         }
+    }
+    // Nobody answered: asking again soon must look again, not replay the same dead addresses.
+    if let Some(cache) = found_by.filter(|_| counts.alive == 0) {
+        cache.shorten(info_hash, cfg.empty_cache_ttl).await;
     }
 }
 

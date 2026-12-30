@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeFs } from "./fake-opfs";
-import { PieceFile, StoreError, bitsToPieces, piecesOf, storeNames } from "./piece-file";
+import { PieceFile, StoreError, bitsToPieces, piecesOf, storeNames, takeStored } from "./piece-file";
 
 const PL = 64 * 1024;
 
@@ -42,6 +42,24 @@ describe("piece file", () => {
 		expect(file.readRange(3 * PL, 3 * PL)).toEqual({ bytes: null, missing: [4] });
 		expect(file.readRange(0, PL * 10)).toEqual({ bytes: null, missing: [0, 1, 4, 6, 7, 8, 9] });
 		expect(() => file.readRange(0, PL * 10 + 1)).toThrow(/outside/);
+	});
+
+	it("gives a recovery the pieces of its range it lacks, up to a size, and leaves out one that can't be read", async () => {
+		const { file } = await open(new FakeFs(), 10, 1000);
+		for (const p of [1, 2, 4, 5, 9]) file.write(p, piece(p, p === 9 ? 1000 : PL));
+		const taken = (first: number, last: number, have: number[], max = Infinity) => takeStored(file, first, last, new Set(have), max);
+		expect([...taken(1, 4, [2])]).toEqual([[1, piece(1)], [4, piece(4)]]);
+		expect([...taken(9, 9, [])]).toEqual([[9, piece(9, 1000)]]);
+		expect(taken(6, 8, []).size).toBe(0);
+		expect([...taken(1, 5, [], 2 * PL).keys()]).toEqual([1, 2]);
+		const read = file.readPiece.bind(file);
+		file.readPiece = (p) => {
+			if (p === 2) throw new StoreError("io", "short read");
+			return read(p);
+		};
+		expect([...taken(1, 4, []).keys()]).toEqual([1, 4]);
+		file.close();
+		expect(taken(1, 4, []).size).toBe(0);
 	});
 
 	it("keeps its map across reopen, and a failed write leaves the piece missing", async () => {

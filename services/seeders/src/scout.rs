@@ -13,6 +13,8 @@ const DEAD_SCORE: f32 = 0.02;
 pub const ENTRY_WEIGHT: u32 = 96;
 pub const SWARM_WEIGHT: u32 = 256;
 const PROBE_SLACK: Duration = Duration::from_secs(1);
+/// How long dead addresses are believed when the whole swarm is dead: who asks again would get only them.
+const DEAD_SWARM_REPROBE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Facts {
@@ -181,12 +183,11 @@ impl Scout {
         let now = Instant::now();
         let mut out: Vec<(SocketAddr, Entry)> = {
             let memory = lock(&record);
+            let believed = self.believed(&memory);
             memory
                 .entries
                 .iter()
-                .filter(|(_, e)| {
-                    now.saturating_duration_since(e.probed_at) < self.settings.reprobe_after
-                })
+                .filter(|(_, e)| now.saturating_duration_since(e.probed_at) < believed)
                 .map(|(a, e)| (*a, *e))
                 .collect()
         };
@@ -199,6 +200,15 @@ impl Scout {
         out
     }
 
+    fn believed(&self, memory: &Memory) -> Duration {
+        let after = self.settings.reprobe_after;
+        if memory.entries.values().any(|e| e.facts.alive) {
+            after
+        } else {
+            after.min(DEAD_SWARM_REPROBE)
+        }
+    }
+
     pub async fn ask(self: &Arc<Self>, info_hash: [u8; 20], addr: SocketAddr) -> Ask {
         let key = (info_hash, addr);
         if let Some(tx) = lock(&self.inflight).get(&key) {
@@ -209,7 +219,7 @@ impl Scout {
             let now = Instant::now();
             let mut memory = lock(&record);
             if let Some(entry) = memory.entries.get(&addr) {
-                if now.saturating_duration_since(entry.probed_at) < self.settings.reprobe_after {
+                if now.saturating_duration_since(entry.probed_at) < self.believed(&memory) {
                     return Ask::Fresh(*entry);
                 }
             }
@@ -519,6 +529,32 @@ mod tests {
         }
         assert_eq!(over, 2);
         assert!(matches!(scout.ask([2; 20], addr(9)).await, Ask::Wait(_)));
+    }
+
+    #[tokio::test]
+    async fn a_swarm_with_nobody_alive_is_probed_again_sooner() {
+        let probed_long_ago = |facts: Facts| Entry {
+            facts,
+            probed_at: Instant::now() - DEAD_SWARM_REPROBE,
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let scout = Scout::new(
+            settings(),
+            counting(Duration::ZERO, calls.clone()),
+            Arc::new(Semaphore::new(8)),
+        );
+        let alive = Facts::from_probe(&alive_probe(Availability::Everything, true, true));
+        let (all_dead, mixed) = ([1; 20], [2; 20]);
+        for ih in [all_dead, mixed] {
+            scout
+                .remember(ih, addr(1), probed_long_ago(Facts::dead()))
+                .await;
+        }
+        scout.remember(mixed, addr(2), probed_long_ago(alive)).await;
+        assert!(scout.fresh(all_dead).await.is_empty());
+        assert!(matches!(scout.ask(all_dead, addr(1)).await, Ask::Wait(_)));
+        assert_eq!(scout.fresh(mixed).await.len(), 2);
+        assert!(matches!(scout.ask(mixed, addr(1)).await, Ask::Fresh(_)));
     }
 
     #[tokio::test]

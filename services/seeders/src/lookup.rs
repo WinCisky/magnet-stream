@@ -1,5 +1,6 @@
 use crate::config::Config;
 use crate::dht::DhtClient;
+use crate::netguard;
 use crate::tracker::{self, AnnounceParams};
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -49,6 +50,8 @@ impl Lookup {
         let trackers = merge_trackers(magnet_trackers, &cfg.default_trackers, cfg.max_trackers);
         let mut params = AnnounceParams::new(info_hash);
         params.allow_private = self.allow_private_trackers;
+        let allow_private_peers = cfg.allow_private_peers;
+        let usable = |addr: &SocketAddr| netguard::tunnel_may_dial(addr, allow_private_peers);
 
         let mut join_set = JoinSet::new();
         for url in trackers {
@@ -81,18 +84,17 @@ impl Lookup {
         while let Some(joined) = join_set.join_next().await {
             if let Ok(found) = joined {
                 if let Some(tx) = &found_tx {
-                    let usable: Vec<SocketAddr> =
-                        found.iter().copied().filter(is_usable_peer).collect();
-                    if !usable.is_empty() {
-                        let _ = tx.send(usable);
+                    let batch: Vec<SocketAddr> = found.iter().copied().filter(usable).collect();
+                    if !batch.is_empty() {
+                        let _ = tx.send(batch);
                     }
                 }
-                all_peers.extend(found.into_iter().filter(is_usable_peer));
+                all_peers.extend(found.into_iter().filter(usable));
             }
         }
 
         let dht_peers = dht_handle.await.unwrap_or_default();
-        all_peers.extend(dht_peers.into_iter().filter(is_usable_peer));
+        all_peers.extend(dht_peers.into_iter().filter(usable));
 
         let mut peers: Vec<SocketAddr> = all_peers.into_iter().collect();
         peers.sort();
@@ -105,10 +107,6 @@ impl Lookup {
 
         LookupResult { peers, ttl }
     }
-}
-
-fn is_usable_peer(addr: &SocketAddr) -> bool {
-    addr.port() != 0
 }
 
 fn merge_trackers(magnet_trackers: Vec<String>, defaults: &[String], max: usize) -> Vec<String> {
@@ -143,13 +141,5 @@ mod tests {
         let defaults = vec!["udp://c".to_string()];
         let merged = merge_trackers(magnet, &defaults, 2);
         assert_eq!(merged, vec!["udp://a", "udp://b"]);
-    }
-
-    #[test]
-    fn zero_port_peers_are_filtered() {
-        let ok: SocketAddr = "1.2.3.4:6881".parse().unwrap();
-        let bad: SocketAddr = "1.2.3.4:0".parse().unwrap();
-        assert!(is_usable_peer(&ok));
-        assert!(!is_usable_peer(&bad));
     }
 }

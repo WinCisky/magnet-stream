@@ -71,6 +71,30 @@ describe("deadline picker through the gateway", () => {
 		mgr.stop();
 	}, 90_000);
 
+	it("hands a piece over again to a recovery that doesn't have it: two files can share one", async () => {
+		const torrent = makeTorrent({ seed: 86, size: 4 * PL, pieceLength: PL });
+		const meta = await parseInfoDict(torrent.info, torrent.infoHashHex);
+		const peer = await startFakePeer({ torrent });
+		peers.push(peer);
+		const mgr = new ConnectionManager({ gatewayUrl: dev.url, infoHash: torrent.infoHash, allowPrivate: true });
+		mgr.addPeers([peer.addr]);
+		await mgr.connect();
+		mgr.setInfo(meta);
+		const video: number[] = [];
+		expect(await mgr.recover({ offset: 0, size: 3 * PL + 100 }, { onPiece: (p) => video.push(p) }).done).toBe(true);
+		expect(video.sort()).toEqual([0, 1, 2, 3]);
+
+		const subtitles = new Map<number, Uint8Array>();
+		expect(await mgr.recover({ offset: 3 * PL + 100, size: 200 }, { onPiece: (p, data) => subtitles.set(p, data) }).done).toBe(true);
+		expect([...subtitles.keys()]).toEqual([3]);
+		expect(subtitles.get(3)).toEqual(torrent.data.slice(3 * PL, 4 * PL));
+
+		const again: number[] = [];
+		expect(await mgr.recover({ offset: 2 * PL, size: 2 * PL }, { have: [2, 3].values(), onPiece: (p) => again.push(p) }).done).toBe(true);
+		expect(again).toEqual([]);
+		mgr.stop();
+	}, 60_000);
+
 	it("asks a second peer for blocks a stalling peer holds, and discards the late duplicate", async () => {
 		const torrent = makeTorrent({ seed: 82, size: 2 * MiB, pieceLength: PL });
 		const meta = await parseInfoDict(torrent.info, torrent.infoHashHex);

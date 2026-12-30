@@ -316,10 +316,11 @@ Audio: libmedia's streams; the choice is applied once playback started
 (libmedia picks tracks as it starts). Subtitles: embedded tracks of text
 (SRT, ASS/SSA, WebVTT, mov_text, TTML) and of images (above), other kinds
 listed but disabled, and the torrent's subtitle files (fetched as recovered
-files when picked, normalised to UTF-8 / `\n`, `loadExternalSubtitle`). Changes
-are serialised (`subtitleQueue`); off stays off across libmedia's renderer
-restarts (seek, replay). libmedia needs cross-origin isolation for
-subtitles (`subtitlesBlocked`).
+files when picked, from the saved pieces when they are there, normalised to
+UTF-8 / `\n`, `loadExternalSubtitle`). Changes are serialised
+(`subtitleQueue`); off stays off across libmedia's renderer restarts (seek,
+replay). libmedia needs cross-origin isolation for subtitles
+(`subtitlesBlocked`).
 
 libmedia starts with the subtitle track that is to show
 (`startWithSubtitle`). It goes on with what it had read of the track it leaves,
@@ -902,6 +903,7 @@ Bugs found and fixed:
 | 20 | libmedia, a change of track | Play right after a change of audio or subtitles while paused gave the error screen of row 14; two changes at once lost the second | changes take turns with play, pause and seek |
 | 21 | play/pause | The second of two quick presses was lost | "paused" is said at once; play waits for the pause |
 | 22 | libmedia, H.264 broadcasts | A seek never ended in recordings whose key frames are marked late in their messages | build-time patch: every message is looked at |
+| 23 | subtitle files, both players | "Timed out fetching the file" for a file that shares a piece with a video already recovered: the session keeps no bytes and took that piece as done, so it never came. Reported with the video at 100% | the piece is read from the saved ones, or downloaded again |
 
 Known limitations (not changed):
 
@@ -1025,7 +1027,9 @@ Known limitations (not changed):
   good, Stop, load failed `unsupported`; reloaded after it): no error
   screen, the page's player at the kept position, playing exactly when the
   cast was; before the first play the Play button stays, and plays.
-- `e2e:stream`: MP4 through the worker and the native player — start and
+- `e2e:stream`: a subtitle file that shares the video's last piece, picked
+  once the video is complete (saved, with no peer left; and not saved); MP4
+  through the worker and the native player — start and
   resume holds, the worker stopped while a seek's range waits (playback
   carries on), 200/206/416/404, download; speed in a fresh recovery from a
   slower peer: Shift+> to 1.5×, ⚙ › Speed › 3 (desktop sub-menu), the

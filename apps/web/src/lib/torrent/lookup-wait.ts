@@ -80,12 +80,16 @@ export class LookupFailedError extends Error {
 	}
 }
 
-export function failureMessage(reason: LookupFailure, progress: LookupProgress): string {
+/** `asked`: the discovery service answered, so an empty result means an empty swarm. */
+export function failureMessage(reason: LookupFailure, progress: LookupProgress, asked = true): string {
 	if (reason === "cap") {
 		const s = Math.round(progress.elapsedMs / 1000);
 		return `The file list didn't arrive within ${s} s (${progress.found} peers found, ${progress.tried} tried, ${progress.connected} connected). Retry to keep looking.`;
 	}
 	if (reason === "tunnel") return "Couldn't reach the tunnel gateway. Retry in a moment.";
-	if (progress.found === 0) return "No peers were found for this magnet. Retry to ask again.";
-	return `None of the ${progress.found} peers found sent the file list (${progress.tried} tried). Retry to ask again.`;
+	if (progress.tried === 0) {
+		if (!asked) return "Couldn't ask who is sharing this torrent. Retry in a moment.";
+		return "Nobody reachable is sharing this torrent right now, whatever seeder count a search site shows. Retry to ask again.";
+	}
+	return `None of the ${progress.found} ${progress.found === 1 ? "peer" : "peers"} found sent the file list (${progress.tried} tried). Retry to ask again.`;
 }

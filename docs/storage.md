@@ -151,6 +151,8 @@ written piece is never marked verified.
 - **Engine worker** (`session.worker.ts`, `opfs-store.ts`, `piece-file.ts`)
   - Owns `.data` and `.map` through `FileSystemSyncAccessHandle`.
   - Writes each piece as soon as it is verified.
+  - Hands a new recovery the saved pieces of its range (64 MiB at most); one
+    that is all there needs no peer.
   - Serves the page's piece reads, and block reads for the upload path
     (16 KiB at most, verified pieces only; anything else throws).
   - A sync handle is exclusive, so the worker closes the files 5 s after

@@ -157,12 +157,14 @@ pub enum AllowedOrigins {
 const DEFAULT_TRACKERS: &[&str] = &[
     "udp://tracker.opentrackr.org:1337/announce",
     "udp://open.tracker.cl:1337/announce",
-    "udp://tracker.openbittorrent.com:6969/announce",
     "udp://exodus.desync.com:6969/announce",
     "udp://tracker.torrent.eu.org:451/announce",
     "udp://open.stealth.si:80/announce",
     "udp://tracker.dler.org:6969/announce",
-    "http://tracker.openbittorrent.com:80/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://tracker.qu.ax:6969/announce",
+    "udp://tracker-udp.gbitt.info:80/announce",
 ];
 
 const MIB: u64 = 1024 * 1024;

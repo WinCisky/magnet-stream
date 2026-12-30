@@ -40,6 +40,7 @@ export interface LayoutFixtures {
 		noSound: string;
 		waiting: string;
 		dead: string;
+		unshared: string;
 		longClip: string;
 		longShow: string;
 	};
@@ -74,6 +75,7 @@ export async function startLayoutFixtures(): Promise<LayoutFixtures> {
 	const twoSounds = makeTorrent({ content: trueHdClip(1), name: "Example.Clip.2024.TrueHD.mkv", pieceLength: 64 * 1024 });
 	const noSound = makeTorrent({ content: trueHdClip(2), name: "Example.Clip.2024.No.Decoder.mkv", pieceLength: 64 * 1024 });
 	const waiting = makeTorrent({ seed: 172, name: "Nobody.Has.It.mkv", size: 256 * 1024, pieceLength: 64 * 1024 });
+	const unshared = makeTorrent({ seed: 175, name: "Never.Shared.mkv", size: 256 * 1024, pieceLength: 64 * 1024 });
 	const dead = makeTorrent({ seed: 173, name: "Gone.mkv", size: 256 * 1024, pieceLength: 64 * 1024 });
 	const LONG = "The.Extraordinarily.Long.Release.Name.Of.A.Documentary.Series.2024";
 	const longClip = makeTorrent({ content: clip, name: `${LONG}.S01E01.The.Episode.Title.That.Goes.On.2160p.WEB-DL.DDP5.1.Atmos.HDR10.H.265-GROUP.mp4`, pieceLength: 64 * 1024 });
@@ -103,6 +105,7 @@ export async function startLayoutFixtures(): Promise<LayoutFixtures> {
 		[longClip.infoHashHex, [await peer(longClip)]],
 		[longShow.infoHashHex, [await peer(longShow)]],
 		[waiting.infoHashHex, [`127.0.0.1:${await closedPort()}`, { pauseMs: 15 * 60_000 }]],
+		[unshared.infoHashHex, []],
 		[dead.infoHashHex, [`127.0.0.1:${await closedPort()}`, `127.0.0.1:${await closedPort()}`]],
 	]);
 	const stub = await startPeersStub(({ ih }) => lines.get(ih) ?? []);
@@ -166,6 +169,7 @@ export async function startLayoutFixtures(): Promise<LayoutFixtures> {
 			noSound: noSound.magnet,
 			waiting: waiting.magnet,
 			dead: dead.magnet,
+			unshared: unshared.magnet,
 			longClip: longClip.magnet,
 			longShow: longShow.magnet,
 		},

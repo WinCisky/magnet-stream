@@ -112,7 +112,7 @@ export function merkleTree(file: Uint8Array, pieceLength: number): MerkleTree {
 
 export function makeTorrent(options: TorrentOptions = {}): FakeTorrent {
 	const { seed = 1, pieceLength = 256 * 1024, version = 1 } = options;
-	if (options.content && options.files) throw new RangeError("content is for single-file torrents");
+	if (options.content && options.files && options.files.reduce((n, f) => n + f.length, 0) !== options.content.length) throw new RangeError("content must be as long as its files");
 	const size = options.content?.length ?? options.size ?? 8 * MiB;
 	if (!Number.isSafeInteger(pieceLength) || pieceLength <= 0) throw new RangeError("pieceLength must be a positive integer");
 	if (!Number.isInteger(seed)) throw new RangeError("seed must be an integer");

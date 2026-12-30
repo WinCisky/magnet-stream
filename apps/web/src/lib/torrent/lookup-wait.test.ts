@@ -71,7 +71,11 @@ describe("LookupWait", () => {
 
 	it("says clearly why a lookup gave up, without addresses", () => {
 		const progress = { found: 0, tried: 0, connected: 0, elapsedMs: 2_000, discovering: false };
-		expect(failureMessage("exhausted", progress)).toMatch(/No peers were found/);
+		const nobody = /^Nobody reachable is sharing this torrent right now/;
+		expect(failureMessage("exhausted", progress)).toMatch(nobody);
+		expect(failureMessage("exhausted", { ...progress, found: 1 })).toMatch(nobody);
+		expect(failureMessage("exhausted", progress, false)).toMatch(/^Couldn't ask who is sharing this torrent/);
+		expect(failureMessage("exhausted", { ...progress, found: 1, tried: 1 }, false)).toMatch(/None of the 1 peer found sent the file list \(1 tried\)/);
 		expect(failureMessage("exhausted", { ...progress, found: 7, tried: 7 })).toMatch(/None of the 7 peers found sent the file list \(7 tried\)/);
 		expect(failureMessage("cap", { ...progress, found: 300, tried: 40, connected: 2, elapsedMs: 120_000 })).toMatch(/within 120 s \(300 peers found, 40 tried, 2 connected\)/);
 		expect(failureMessage("tunnel", progress)).toMatch(/tunnel gateway/);

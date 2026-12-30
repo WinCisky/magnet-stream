@@ -253,6 +253,15 @@ export const STATES: LayoutState[] = [
 		},
 	},
 	{
+		name: "home-error-nobody",
+		area: "home",
+		expect: () => [...HOME_TOP, t("textarea", "Magnet link"), t("button", "Retry")],
+		enter: async (page, env) => {
+			await open(page, env, { magnet: env.fixtures.magnets.unshared });
+			await page.getByTestId("lookup-error").filter({ hasText: "Nobody reachable is sharing this torrent" }).waitFor({ timeout: 45_000 });
+		},
+	},
+	{
 		name: "preferences-menu",
 		area: "home",
 		overlay: true,

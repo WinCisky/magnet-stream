@@ -10,6 +10,7 @@ const PROTOCOL_ID: u64 = 0x0000_0417_2710_1980;
 const ACTION_CONNECT: u32 = 0;
 const ACTION_ANNOUNCE: u32 = 1;
 const ACTION_ERROR: u32 = 3;
+const FIRST_WAIT: Duration = Duration::from_secs(3);
 
 pub async fn announce(
     url: &url::Url,
@@ -37,10 +38,15 @@ pub async fn announce(
         .await
         .map_err(|e| TrackerError::Io(e.to_string()))?;
 
-    let per_attempt = (deadline / 4).max(Duration::from_millis(200));
+    let per_attempt = (deadline / 4).clamp(Duration::from_millis(200), FIRST_WAIT);
 
     let connection_id = do_connect(&socket, per_attempt).await?;
-    do_announce(&socket, connection_id, params, per_attempt).await
+    let peers = do_announce(&socket, connection_id, params, per_attempt).await?;
+    Ok(if remote.is_ipv6() {
+        super::parse_compact_v6(&peers)
+    } else {
+        super::parse_compact_v4(&peers)
+    })
 }
 
 async fn resolve_public(
@@ -103,7 +109,7 @@ async fn do_announce(
     connection_id: u64,
     params: &AnnounceParams,
     per_attempt: Duration,
-) -> Result<Vec<SocketAddr>, TrackerError> {
+) -> Result<Vec<u8>, TrackerError> {
     let transaction_id: u32 = random();
     let mut req = [0u8; 98];
     req[0..8].copy_from_slice(&connection_id.to_be_bytes());
@@ -146,7 +152,7 @@ async fn do_announce(
                         "unexpected action in announce response".into(),
                     ));
                 }
-                return Ok(parse_compact_peers(&buf[20..n]));
+                return Ok(buf[20..n].to_vec());
             }
             Ok(Ok(_)) => continue,
             Ok(Err(e)) => return Err(TrackerError::Io(e.to_string())),
@@ -156,34 +162,53 @@ async fn do_announce(
     Err(TrackerError::Timeout)
 }
 
-fn parse_compact_peers(data: &[u8]) -> Vec<SocketAddr> {
-    data.chunks_exact(6)
-        .map(|c| {
-            let ip = std::net::Ipv4Addr::new(c[0], c[1], c[2], c[3]);
-            let port = u16::from_be_bytes([c[4], c[5]]);
-            SocketAddr::from((ip, port))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_compact_peers() {
-        let mut data = vec![1, 2, 3, 4, 0x1A, 0xE1];
-        data.extend_from_slice(&[5, 6, 7, 8, 0x1A, 0xE2]);
-        let peers = parse_compact_peers(&data);
-        assert_eq!(peers.len(), 2);
-        assert_eq!(peers[0].to_string(), "1.2.3.4:6881");
-        assert_eq!(peers[1].to_string(), "5.6.7.8:6882");
+    async fn answered(bind: &str, peers: &'static [u8]) -> (Vec<SocketAddr>, Vec<u8>) {
+        let tracker = UdpSocket::bind(bind).await.unwrap();
+        let url = format!("udp://{}/announce", tracker.local_addr().unwrap());
+        let serve = async move {
+            let mut buf = [0u8; 256];
+            loop {
+                let (n, from) = tracker.recv_from(&mut buf).await.unwrap();
+                let announce = n >= 98;
+                let mut reply = u32::from(announce).to_be_bytes().to_vec();
+                reply.extend_from_slice(&buf[12..16]);
+                reply.extend_from_slice(if announce { &[0; 12] } else { &[7; 8] });
+                if announce {
+                    reply.extend_from_slice(peers);
+                }
+                tracker.send_to(&reply, from).await.unwrap();
+                if announce {
+                    return buf[..n].to_vec();
+                }
+            }
+        };
+        let mut params = AnnounceParams::new([9; 20]);
+        params.allow_private = true;
+        let url = url::Url::parse(&url).unwrap();
+        let (found, request) = tokio::join!(announce(&url, &params, Duration::from_secs(4)), serve);
+        (found.unwrap(), request)
     }
 
-    #[test]
-    fn parses_compact_peers_ignores_trailing_partial_entry() {
-        let data = vec![1, 2, 3, 4, 0x1A, 0xE1, 9, 9];
-        let peers = parse_compact_peers(&data);
-        assert_eq!(peers.len(), 1);
+    #[tokio::test]
+    async fn a_lookup_announces_a_leecher_on_a_port_nobody_dials() {
+        let (peers, request) = answered("127.0.0.1:0", &[1, 2, 3, 4, 0x1A, 0xE1]).await;
+        assert_eq!(peers, ["1.2.3.4:6881".parse().unwrap()]);
+        assert_eq!(request[16..36], [9; 20]);
+        assert_eq!(request[64..72], 1u64.to_be_bytes());
+        let port = u16::from_be_bytes(request[96..98].try_into().unwrap());
+        assert!(port > 0 && port < netguard::MIN_PORT);
+    }
+
+    #[tokio::test]
+    async fn a_tracker_reached_over_ipv6_names_ipv6_peers() {
+        const PEER: &[u8] = &[
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x1A, 0xE1,
+        ];
+        let (peers, _) = answered("[::1]:0", PEER).await;
+        assert_eq!(peers, ["[2001:4860::1]:6881".parse().unwrap()]);
     }
 }

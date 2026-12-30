@@ -73,7 +73,8 @@ Order:
 
 1. Addresses this info-hash had **probed in the last 10 minutes**
    (`SCOUT_REPROBE_SECS`) come first, from memory, best first, live ones
-   only (they are not probed again).
+   only (they are not probed again). When none of them was alive, they are
+   believed for 30 s only.
 2. Then **live** addresses as their probe ends.
 3. **Unknown** addresses (`score` 0.2, no `alive`): at once when the
    info-hash used its probe budget (`MAX_PROBE_PEERS` probes per 10
@@ -90,8 +91,8 @@ The response closes when every source and probe has finished, and **at the
 latest after ~30 s** (`PEERS_STREAM_SECS`), whatever the sources are doing.
 
 A finished lookup is cached per info-hash for **5 minutes**
-(`CACHE_TTL_SECS`; 30 s when it found nothing, `EMPTY_CACHE_TTL_SECS`): a
-later request replays its addresses at once with their **current** scores
+(`CACHE_TTL_SECS`; 30 s when it found nobody alive, `EMPTY_CACHE_TTL_SECS`):
+a later request replays its addresses at once with their **current** scores
 (probing any it has no fresh score for), then `done` with `cached: true`. A
 lookup the client abandoned is not cached; probes it had started finish and
 are remembered.
@@ -130,6 +131,10 @@ address.
   `have_none` / `have`, the peer's extended handshake and an unchoke until
   it knows all three or `PROBE_UNCHOKE_WAIT_MS` (2.5 s) passes, within
   `PROBE_TIMEOUT_MS` (5 s) in all. It never requests pieces.
+- **Announces.** A lookup asks trackers as a leecher (`left=1`: some name no
+  seeds to a seed) on port 1. Trackers list whoever announces, and ports
+  under 1024 are dropped on both sides, so the VPS never finds itself: on a
+  real port, a torrent nobody shares showed "1 peer", always dead.
 - **Limits.** At most `PROBE_CONCURRENCY` (256) probes in flight in total,
   `SCOUT_PER_STREAM` (64) per stream,
   `MAX_PROBE_PEERS` (1,000) per info-hash per `SCOUT_REPROBE_SECS` window,

@@ -1198,10 +1198,10 @@ unset commented out.
 | `CLIENT_IP_HEADER` | header with the client IP set by nginx; trusted only on connections from loopback | `X-Real-IP` | no |
 | `RUST_LOG` | log filter (tracing `EnvFilter`) | `info` (example: `info,mainline=warn`) | no |
 | `ALLOW_PRIVATE_PEERS` | `1`/`true`: stream and probe loopback/private addresses, and let tunnels dial them for requests made straight to a loopback listener without `CLIENT_IP_HEADER` (never through nginx). Local tests only | off | no |
-| `CACHE_TTL_SECS` | a finished `/peers` lookup with peers is replayed from memory this long | `300` | no |
-| `EMPTY_CACHE_TTL_SECS` | the same for a lookup that found nothing | `30` | no |
+| `CACHE_TTL_SECS` | a finished `/peers` lookup that found a live peer is replayed from memory this long | `300` | no |
+| `EMPTY_CACHE_TTL_SECS` | the same for a lookup that found nobody alive | `30` | no |
 | `DEADLINE_MS` | connect timeout of an HTTP tracker request (the whole request: 1 s more), and the time to the `/peers` response head (1 s more) | `3000` | no |
-| `DEFAULT_TRACKERS` | comma-separated tracker URLs replacing the built-in list (about 8 public trackers), also used by announces | built-in list | no |
+| `DEFAULT_TRACKERS` | comma-separated tracker URLs replacing the built-in list (about 10 public trackers), also used by announces | built-in list | no |
 | `MAX_TRACKERS` | trackers queried per request (the magnet's plus the defaults, deduplicated) | `20` | no |
 | `PEERS_CACHE_MB` | memory for cached discovery results, weighed in bytes | `16` | no |
 | `DHT_PORT` | UDP port of the DHT node; must differ from the inbound port | `6881` (example: `6882`) | no |
@@ -1216,7 +1216,7 @@ unset commented out.
 | `PROBE_TIMEOUT_MS` | hard cap on one probe | `5000` | no |
 | `PROBE_UNCHOKE_WAIT_MS` | how long a probe waits for an unchoke after saying it is interested | `2500` | no |
 | `SCOUT_PER_STREAM` | probes in flight per `/peers` stream | `64` | no |
-| `SCOUT_REPROBE_SECS` | an address probed more recently is answered from memory | `600` | no |
+| `SCOUT_REPROBE_SECS` | an address probed more recently is answered from memory (at most 30 s while nobody in the swarm is alive) | `600` | no |
 | `SCOUT_HALF_LIFE_SECS` | remembered scores fade toward 0.2 (unknown) with this half-life | `1800` | no |
 | `SCOUT_IDLE_SECS` | an info-hash nobody asked about for this long is forgotten | `7200` | no |
 | `SCOUT_CACHE_MB` | memory for remembered scores (about 96 bytes per address) | `16` | no |

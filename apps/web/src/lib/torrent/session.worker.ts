@@ -24,7 +24,7 @@ import { sessionMemory } from "./memory-db.ts";
 import { openOpfsStore } from "./opfs-store.ts";
 import { BridgedRtcProvider } from "./rtc-bridge.ts";
 import { allowLocalTrackers } from "./webrtc-config.ts";
-import { toStoreError, type PieceFile, type StoreErrorCode } from "./piece-file.ts";
+import { piecesOf, takeStored, toStoreError, type PieceFile, type StoreErrorCode } from "./piece-file.ts";
 import {
 	DIAL_CLASSES,
 	WEB_SEED_REASON,
@@ -63,6 +63,10 @@ interface Lookup {
 }
 let current: Lookup | undefined;
 const recoveries = new Map<number, Recovery>();
+/** Recoveries whose store is opening, with what the page asked for meanwhile. */
+const starting = new Map<number, { position: number; have: Set<number> }>();
+/** What a recovery takes from the store at its start: a subtitle file, or the pieces a video shares with the files beside it. */
+const MAX_TAKEN_BYTES = 64 * 1024 * 1024;
 const STATS_EVERY_MS = 5_000;
 let statsTimer: ReturnType<typeof setInterval> | undefined;
 const PROGRESS_EVERY_MS = 500;
@@ -143,6 +147,16 @@ scope.onmessage = (event: MessageEvent) => {
 	if (msg.type === "release") {
 		if (saving.size === 0) closeStore();
 		post({ type: "released", req: msg.req });
+		return;
+	}
+	const opening = starting.get(msg.id);
+	if (opening) {
+		if (msg.type === "seek" || msg.type === "position") opening.position = msg.byte;
+		else if (msg.type === "lost") opening.have.delete(msg.piece);
+		else if (msg.type === "end") {
+			starting.delete(msg.id);
+			unsave(msg.id);
+		}
 		return;
 	}
 	const recovery = recoveries.get(msg.id);
@@ -367,7 +381,7 @@ function judge(l: Lookup): void {
 	}
 	stopWatching(l);
 	const reason: LookupFailure = verdict.reason === "exhausted" && l.tunnelDown ? "tunnel" : verdict.reason;
-	post({ type: "lookup-failed", reason, message: failureMessage(reason, progress), progress });
+	post({ type: "lookup-failed", reason, message: failureMessage(reason, progress, l.scout.state !== "failed"), progress });
 	postStats();
 }
 
@@ -482,23 +496,40 @@ async function saveNotes(): Promise<void> {
 
 async function recover(id: number, offset: number, size: number, position: number, have: number[], save: boolean): Promise<void> {
 	const session = manager;
-	if (!session || recoveries.has(id) || saving.has(id)) return;
-	const known = new Set(have);
-	if (save) {
-		saving.add(id);
-		const opened = await openStore(true);
-		if (manager !== session || !saving.has(id)) return;
-		if (opened.store) for (const piece of opened.store.pieces()) known.add(piece);
-		else post({ type: "store-error", id, code: opened.code });
+	const m = meta;
+	if (!session || !m || recoveries.has(id) || starting.has(id)) return;
+	const wanted = { position, have: new Set(have) };
+	starting.set(id, wanted);
+	if (save) saving.add(id);
+	const opened = await openStore(save);
+	if (manager !== session || starting.get(id) !== wanted) return;
+	starting.delete(id);
+	if (save && !opened.store) post({ type: "store-error", id, code: opened.code });
+	const known = wanted.have;
+	const [first, end] = piecesOf(offset, size, m.pieceLength);
+	const last = Math.min(end, m.pieceCount - 1);
+	const taken = opened.store ? takeStored(opened.store, first, last, known, MAX_TAKEN_BYTES) : new Map<number, Uint8Array>();
+	for (const [piece, data] of taken) {
+		known.add(piece);
+		const { buffer } = data;
+		post({ type: "piece", id, piece, data: buffer as ArrayBuffer, stored: save }, [buffer]);
 	}
+	let whole = true;
+	for (let piece = first; piece <= last && whole; piece++) whole = known.has(piece);
+	if (whole) {
+		unsave(id);
+		post({ type: "recovered", id });
+		return;
+	}
+	if (save) for (const piece of opened.store?.pieces() ?? []) if (piece < first || piece > last) known.add(piece);
 	const reported = new Set<StoreErrorCode>();
 	let recovery: Recovery;
 	try {
 		recovery = session.recover(
 			{ offset, size },
 			{
-				position,
-				have: [...known],
+				position: wanted.position,
+				have: known,
 				onPiece: (piece, data) => {
 					if (recoveries.get(id) !== recovery) return;
 					let stored = false;
@@ -720,6 +751,7 @@ function stop(): void {
 	statsTimer = undefined;
 	for (const recovery of recoveries.values()) recovery.stop();
 	recoveries.clear();
+	starting.clear();
 	saving.clear();
 	closeStore();
 	meta = undefined;
