@@ -126,3 +126,18 @@ it("the order chosen lasts for the searches that follow", async () => {
 	await asked[1].answer(result("c", 2), result("d", 1));
 	expect([titles(), kept.shown!.snapshot.order]).toEqual(["dc", "size"]);
 });
+
+it("the filter lasts for the searches that follow, and changing it doesn't move the page", async () => {
+	const { kept, asked } = start();
+	kept.setFilter({ lines: 720, language: "" });
+	expect(kept.shown).toBeNull();
+	kept.start("films", [A]);
+	await asked[0].answer(result("a", 1));
+	const { place, snapshot, filter } = kept.shown!;
+	expect(filter).toEqual({ lines: 720, language: "" });
+	kept.setFilter({ lines: 1080, language: "ITA" });
+	expect(kept.shown).toEqual({ query: "films", snapshot, place, filter: { lines: 1080, language: "ITA" } });
+	expect(kept.shown!.place).toBe(place);
+	kept.start("shorts", [A]);
+	expect(kept.shown!.filter).toEqual({ lines: 1080, language: "ITA" });
+});

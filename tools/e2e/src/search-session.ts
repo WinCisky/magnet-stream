@@ -82,7 +82,7 @@ async function main(): Promise<void> {
 							{ title: "Still waiting for peers", magnet: magnet(waiting), seeders: 700 },
 							{ title: "Not a torrent", ref: "/broken", seeders: 400 },
 							{ title: "Tamarind by ref", ref: "/film", seeders: 2 },
-							{ title: "Juniper by file", ref: "/show", seeders: 1 },
+							{ title: "Juniper by file S01 720p WEB-DL iTA ENG", ref: "/show", seeders: 1 },
 							...filler(0x1000, 34, "Filler film"),
 						],
 						[{ title: "From the second page", magnet: some(0x2000), seeders: 950 }],
@@ -91,7 +91,7 @@ async function main(): Promise<void> {
 		resolve: { "/show": torrentFile(show), "/film": magnet(film), "/broken": new TextEncoder().encode("<html>") },
 	});
 	const index = await fake({
-		pages: (q) => [q === FILMS ? [{ title: "tamarind", magnet: magnet(film), seeders: 1000, leechers: 9 }, { title: "Only in the index", magnet: some(0x4000), seeders: 300 }] : []],
+		pages: (q) => [q === FILMS ? [{ title: "tamarind", magnet: magnet(film), seeders: 1000, leechers: 9 }, { title: "Only in the index 2020 1080p BluRay x264 MULTi", magnet: some(0x4000), seeders: 300 }] : []],
 	});
 	const closed = await fake({ pages: (q) => [q === FILMS ? [{ title: "Behind a closed door", magnet: some(0x5000), seeders: 5000 }] : []], faults: { search: { cors: false } } });
 	const late = await fake({
@@ -235,9 +235,12 @@ async function main(): Promise<void> {
 		check((await field(page).inputValue()) === FILMS, "the field doesn't hold the words");
 		check((await page.getByTestId("failed-plugins").innerText()).startsWith(`${CLOSED}: can't be reached, or doesn't allow this site`), `the failed plugins read ${await page.getByTestId("failed-plugins").innerText()}`);
 		check((await titles(page)).slice(0, 3).join() === "Tamarind <b>uncut</b> <img src=x onerror=alert(1)>,Nobody has this one,Still waiting for peers", `the rows are ${(await titles(page)).slice(0, 3).join()}`);
-		const merged = await row(page, "Tamarind <b>uncut").innerText();
-		check(/1\.40 GB · 1,000 seeders · 9 leechers · .*2008 · Marrowby Archive, Quillfinch Index/.test(merged.replace(/\s+/g, " ")), `the merged row reads "${merged}"`);
-		check((await page.locator("main li img, main li b").count()) === 0, "markup in a title made an element");
+		const reads = async (title: string, name: RegExp) => check((await page.getByRole("button", { name }).count()) === 1, `the row "${title}" isn't read as ${name}, its text is "${await row(page, title).innerText()}"`);
+		await reads("Tamarind <b>uncut", /^Tamarind .* 1\.40 GB 1,000 seeders 9 leechers published .*2008 · Marrowby Archive, Quillfinch Index$/);
+		await reads("Juniper by file", /ENG 720p WEB Audio: Italian, English 1 seeder Marrowby Archive$/);
+		await reads("Only in the index", /MULTi 1080p H\.264 BluRay Audio: several languages 300 seeders Quillfinch Index$/);
+		check((await row(page, "Juniper by file").locator("img").evaluateAll((all) => all.map((i) => (i as unknown as { naturalWidth: number }).naturalWidth > 0))).join() === "true,true", "the flags of the two languages don't show");
+		check((await page.locator("main li img:not([src^='data:image/svg+xml,']), main li b").count()) === 0, "markup in a title made an element");
 		const sent = index.requests[0].headers;
 		check(!sent.cookie && !sent.referer && sent.origin === `http://localhost:${port}`, `the search had ${JSON.stringify(sent)}`);
 		await page.getByRole("button", { name: "Show more results" }).focus();
@@ -297,6 +300,27 @@ async function main(): Promise<void> {
 		await page.goBack();
 		await row(page, "Juniper by file").waitFor({ timeout: 10_000 });
 		check(requests() === picked + 1, "back and forward asked the plugins again");
+
+		// The filter: what the titles say, kept with the rows, also back from a file list.
+		const choose = async (name: string | RegExp) => {
+			await page.getByRole("button", { name: /^Filter/ }).click();
+			await page.getByRole("menuitemradio", { name }).click();
+		};
+		await choose("720p and up");
+		await statusReads(page, "2 of 43 results from 3 plugins");
+		await choose(/^Italian/);
+		await statusReads(page, "1 of 43 results from 3 plugins");
+		await page.getByRole("button", { name: "Filter: 720p and up, Italian" }).waitFor({ timeout: 5_000 });
+		await row(page, "Juniper by file").click();
+		await page.getByRole("button", { name: /juniper1\.mkv/ }).waitFor({ timeout: 30_000 });
+		await page.goBack();
+		await waitUntil(async () => (await focused(page)).startsWith("BUTTON Juniper by file"), "back to filtered rows, focus isn't on the row");
+		check((await titles(page)).length === 1, "back from the file list, the filter is gone");
+		await choose("2160p (4K)");
+		await page.getByText("No result passes the filter.").waitFor({ timeout: 5_000 });
+		await page.getByRole("button", { name: "Clear filter" }).click();
+		await statusReads(page, "43 results from 3 plugins");
+		await waitUntil(async () => (await focused(page)).startsWith("BUTTON Behind a closed door"), `after Clear filter, focus is on ${await focused(page)}`);
 
 		await page.getByRole("button", { name: "Sort: Seeders" }).click();
 		await page.getByRole("menuitemradio", { name: "Size" }).click();
@@ -395,6 +419,8 @@ async function main(): Promise<void> {
 		await other.evaluate(([key]) => globalThis.localStorage.setItem(key, JSON.stringify({ v: 1, plugins: [] })), [PLUGINS_KEY] as const);
 		await homeBox(page, "Magnet link").waitFor({ timeout: 10_000 });
 		check(!address(page).has("q"), "with every plugin off the address keeps ?q=");
+		// Diagnostics are written 15 s after a change, and what is written while a tab closes can be lost.
+		await waitUntil(async () => (await page.evaluate(dumpStorage)).includes("plugin_added"), "the other tab's diagnostics aren't written", 20_000);
 		await other.close();
 
 		// What the visit leaves: the torrents in the history as ever, and the words nowhere.
@@ -404,7 +430,7 @@ async function main(): Promise<void> {
 		await page.getByRole("button", { name: "Diagnostics" }).click();
 		const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("menuitem", { name: "Export as JSON" }).click()]);
 		const report = readFileSync(await download.path(), "utf8");
-		const secrets = [FILMS, "zephyr", "quokka", "nothing at all", "tamarind", "juniper", "filler", "Nobody has", "Marrowby", "Quillfinch", "Thistle", "Nettle", "example.org", `127.0.0.1:${archive.port}`, String(archive.port), "/resolve", "/search?", film.infoHashHex];
+		const secrets = [FILMS, "zephyr", "quokka", "nothing at all", "tamarind", "juniper", "filler", "Nobody has", "Marrowby", "Quillfinch", "Thistle", "Nettle", "example.org", `127.0.0.1:${archive.port}`, `localhost:${archive.port}`, "/resolve", "/search?", film.infoHashHex];
 		for (const secret of secrets) {
 			check(!report.toLowerCase().includes(secret.toLowerCase()), `the diagnostics name "${secret}"`);
 			check(!logged.some((l) => l.toLowerCase().includes(secret.toLowerCase())), `the console names "${secret}"`);

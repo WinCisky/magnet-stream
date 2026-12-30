@@ -14,6 +14,7 @@ const PAGE = `<!doctype html><meta name=viewport content="width=device-width,ini
 	.over { position: absolute; left: 0; top: 0; }
 </style>
 <body>
+	<button aria-label="at-the-edge" class="hit" style="position:absolute;left:300px;top:651px;width:32px;height:32px"></button>
 	<div class="row">
 		<button aria-label="small-32" style="width:32px;height:32px"></button>
 		<button aria-label="hit-44" class="hit" style="width:32px;height:32px"></button>
@@ -47,7 +48,7 @@ const MUST: [string, string][] = [
 	["text-clipped", "clipped long text here"],
 	["text-cut", "cut long text here"],
 ];
-const MUST_NOT = ['button "hit-44" box', 'button "native-off-32" box', 'button "on-top" box', 'button "in-scroll-box" box', "under a clear wrapper", "in a hit area only", "allowed cut device name", '"tag-with-hit-area" box'];
+const MUST_NOT = ['button "hit-44" box', 'button "at-the-edge" box', 'button "native-off-32" box', 'button "on-top" box', 'button "in-scroll-box" box', "under a clear wrapper", "in a hit area only", "allowed cut device name", '"tag-with-hit-area" box'];
 
 export async function selfTest(browser: Browser): Promise<void> {
 	const context = await browser.newContext({ viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 });

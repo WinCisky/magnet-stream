@@ -132,9 +132,9 @@ export async function startLayoutFixtures(): Promise<LayoutFixtures> {
 	const archive = await plugin({
 		pages: [
 			[
-				{ title: "Night of the Living Dead (1968) 1080p", magnet: waiting.magnet, size: 1_503_238_553, seeders: 120, leechers: 4, published: "2008-05-30" },
+				{ title: "Night of the Living Dead (1968) 1080p BluRay x264 AAC 5.1 iTA ENG", magnet: waiting.magnet, size: 1_503_238_553, seeders: 120, leechers: 4, published: "2008-05-30" },
 				{ title: "Tears of Steel (2012) 4K with every subtitle and the making of", magnet: dead.magnet, size: 6_737_592_810, seeders: 94, leechers: 12, published: "2012-09-26" },
-				{ title: "Sintel", magnet: some(3), size: 129_302_391, seeders: 1, leechers: 0 },
+				{ title: "Sintel.2010.2160p.UHD.BluRay.Remux.HEVC.HDR10+.DV.TrueHD.7.1.iTA.ENG.FRE.GER.SPA.JPN", magnet: some(3), size: 129_302_391, seeders: 1, leechers: 0 },
 				{ title: "Nosferatu (1922)", ref: "/torrent/4" },
 			],
 			[{ title: "The General (1926)", magnet: some(5), seeders: 3 }],
@@ -153,6 +153,7 @@ export async function startLayoutFixtures(): Promise<LayoutFixtures> {
 	const long = () => plugin({
 		pages: [[
 			{ title: LONG_TITLE, magnet: some(7), size: 999_999_999_999, seeders: 1_234_567, leechers: 1_234_567, published: "2024-12-22" },
+			{ title: "Night.of.the.Living.Dead.1968.480p.DVDRip.XviD.MULTi", magnet: some(10), size: 733_000_000, seeders: 0, leechers: 0, published: "2008-05-30" },
 			{ title: "ليلة الموتى الأحياء (1968) 1080p", magnet: some(8), size: 1_503_238_553, seeders: 12, leechers: 3 },
 			{ title: "W".repeat(512), magnet: some(9) },
 		]],

@@ -208,6 +208,15 @@ async function results(page: Page, env: StateEnv, plugins: keyof LayoutFixtures[
 	await page.getByTestId("search-status").getByText(status, { exact: true }).waitFor({ timeout: 15_000 });
 }
 
+async function chooseFilter(page: Page, ...names: (string | RegExp)[]): Promise<void> {
+	for (const name of names) {
+		await page.getByRole("button", { name: /^Filter/ }).click();
+		await page.getByRole("menuitemradio", { name }).click();
+	}
+	// The focus is back on the button, not on a menu that is still going away.
+	await page.getByRole("menu").waitFor({ state: "detached", timeout: 5_000 });
+}
+
 const resultRow = (page: Page, title: RegExp) => page.getByRole("listitem").getByRole("button", { name: title });
 
 const savedTrash = (page: Page) => page.locator('li button[data-confirm-delete][aria-label^="Delete "]').first();
@@ -220,7 +229,7 @@ const LIBRARY_TOP = [t("button", "Back"), t("button", "Toggle theme"), t("tab", 
 const PLAYER_TOP = [t("button", "Home"), t("button", "Toggle theme")];
 const PLUGINS_TOP = [t("button", "Back"), t("button", "Toggle theme"), t("input", "Address of a plugin or a plugin list"), t("button", /^Find$/)];
 const RESULTS_TOP = [t("button", "Home"), t("button", "Toggle theme"), t("searchbox", "Search for a video"), t("button", /^Search$/)];
-const RESULTS_LIST = [t("button", /^Sort: Seeders/), t("button", /^Night of the Living Dead/), t("button", /^Nosferatu/)];
+const RESULTS_LIST = [t("button", "Filter"), t("button", /^Sort: Seeders/), t("button", /^Night of the Living Dead/), t("button", /^Nosferatu/)];
 const installedRow = (name: string) => [t("button", name), t("switch", `Use ${name}`), t("button", `Remove ${name}`)];
 const bar = (v: Viewport, download: "a" | "link") => [
 	t("button", /^(Play|Pause)$/),
@@ -314,7 +323,7 @@ export const STATES: LayoutState[] = [
 		name: "results-long-titles",
 		area: "results",
 		expect: () => [...RESULTS_TOP, t("button", /^The\.Extraordinarily\.Long/), t("button", /^WWW/), t("button", /^ليلة/)],
-		enter: (page, env) => results(page, env, "long", "3 results from 2 plugins"),
+		enter: (page, env) => results(page, env, "long", "4 results from 2 plugins"),
 	},
 	{
 		name: "results-none",
@@ -354,6 +363,38 @@ export const STATES: LayoutState[] = [
 		enter: async (page, env) => {
 			await results(page, env, "films", "5 results from 2 plugins");
 			await menu(page, page.getByRole("button", { name: /^Sort: / }));
+		},
+	},
+
+	{
+		name: "results-filter-menu",
+		area: "results",
+		overlay: true,
+		modal: true,
+		expect: () => [...["Any quality", "2160p (4K)", "1080p and up", "720p and up", "Any language"].map((name) => t("menuitemradio", name)), t("menuitemradio", /^Several languages/), t("menuitemradio", /^Italian/)],
+		enter: async (page, env) => {
+			await results(page, env, "films", "5 results from 2 plugins");
+			await menu(page, page.getByRole("button", { name: "Filter" }));
+		},
+	},
+	{
+		name: "results-filtered",
+		area: "results",
+		expect: () => [...RESULTS_TOP, t("button", /^Filter: 1080p and up, Italian/), t("button", /^Sort: Seeders/), t("button", /^Night of the Living Dead/), t("button", /^Sintel/)],
+		enter: async (page, env) => {
+			await results(page, env, "films", "5 results from 2 plugins");
+			await chooseFilter(page, "1080p and up", /^Italian/);
+			await page.getByTestId("search-status").getByText("2 of 5 results from 2 plugins", { exact: true }).waitFor({ timeout: 5_000 });
+		},
+	},
+	{
+		name: "results-filtered-none",
+		area: "results",
+		expect: () => [...RESULTS_TOP, t("button", /^Filter: 2160p/), t("button", "Clear filter")],
+		enter: async (page, env) => {
+			await results(page, env, "long", "4 results from 2 plugins");
+			await chooseFilter(page, "2160p (4K)");
+			await page.getByText("No result passes the filter.").waitFor({ timeout: 5_000 });
 		},
 	},
 

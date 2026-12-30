@@ -26,7 +26,8 @@ features open, and lists the inconsistencies found so far.
    - live text refreshes at most about once a second
 5. **Colour is for status only.** The UI is neutral (grey scale tokens).
    Hue appears only for meaning: destructive red, the speed tag scale, the
-   piece map palette. There are no decorative accents.
+   piece map palette, seeders and leechers of a search result. There are no
+   decorative accents. The flags of the audio languages (§5.6) are pictures.
 6. **Honest and quiet.** Progress and problems are shown in place, as one
    line or a tag. There are no alert boxes, modals or toasts for states
    that fix themselves.
@@ -65,6 +66,9 @@ features open, and lists the inconsistencies found so far.
   The tag shows it as a tinted background (about 15 % alpha) and a
   coloured dot. The text stays `--foreground`, for contrast in both
   themes.
+- **Seeders and leechers** (`--seeders` green, `--leechers` red, one value
+  per theme): text and icon of the two counts of a search result, at least
+  4.5:1 on the page and on a hovered row. A count of 0 is muted.
 - **Player frame:** always dark, whatever the theme: black background,
   white text at 100 / 80 / 60 % opacity. Menus opened from the player use
   the `dark` class, as they already do.
@@ -100,8 +104,8 @@ features open, and lists the inconsistencies found so far.
 | `Switch` (new) | default | Every on/off preference or filter: preferences menu, "Complete only", a search plugin. There are no bare checkboxes. |
 | `Slider` (new) | `default` (the speed, in menus), `player` (volume, on the player's control bar: the seek bar's white on `white/20`, a 12 px white thumb) | The playback speed and volume. |
 | `Tabs` (new) | default (underline or segmented, one style app-wide) | Saved / History. |
-| `Badge` (new) | `secondary` (Saved ✓), `dashed` (Partial · NN %), `outline` (Current, the file playing, in the file tree) | Replaces the hand-rolled spans of `saved-badge.svelte`. |
-| `DropdownMenu` | default; checkbox, radio and switch items | Every menu: theme, diagnostics, preferences, audio, subtitles, player settings, the order of search results. |
+| `Badge` (new) | `secondary` (Saved ✓), `dashed` (Partial · NN %), `outline` (Current, the file playing, in the file tree; what the title of a search result says), `default` (the resolution of a search result) | Replaces the hand-rolled spans of `saved-badge.svelte`. |
+| `DropdownMenu` | default; checkbox, radio and switch items | Every menu: theme, diagnostics, preferences, audio, subtitles, player settings, the order and the filter of search results. |
 | `Tooltip` (new) | default | Disabled controls explain why (the download button, the search button of an empty bar). It is never the only place where information lives on mobile: a tap opens the tooltip there. Inside the player frame (dark whatever the theme) tooltips look as they do on the page in the dark theme, and stay inside the frame. |
 | `Dialog` | one style: border, `rounded-lg`, header with title, subtitle and close `ghost icon-sm` | "Other videos". Use bits-ui `Dialog` or the native `<dialog>` with this exact anatomy, not both. |
 
@@ -354,23 +358,26 @@ Mobile (375)                           Desktop (1920, content max 1024)
 | Search results                |      | Search results                             |
 | [s night of the liv…][Search] |      | [s night of the living dead      ] [Search]|
 | 84 results · 1 of 3 plugins   |      | 84 results · 1 of 3 plugins failed         |
-| failed                        |      |                       [^v Sort: Seeders v] |
-| [^v Sort: Seeders v]          |      |+------------------------------------------+|
-|+-----------------------------+|      || Night of the Living Dead (1968) 1080p    ||
-|| Night of the Living Dead    ||      || 1.40 GB · 120 seeders · 4 leechers ·     ||
-|| (1968) 1080p                ||      || 30 May 2008 · Internet Archive           ||
-|| 1.40 GB · 120 seeders ·     ||      ||------------------------------------------||
-|| 30 May 2008 · Internet A…   ||      || Night of the Living Dead trailer     (*) ||
-||-----------------------------||      || 54.67 MB · Internet Archive, Example In… ||
-|| Another release             ||      || Looking for the file list… 12 peers      ||
-|| Internet Archive            ||      || found · 8 tried · 2 connected            ||
+| failed                        |      |            [= Filter v] [^v Sort: Seeders v] |
+| [= Filter v][^v Sort: Seede…] |      |+------------------------------------------+|
+|+-----------------------------+|      || Night of the Living Dead (1968) 1080p x… ||
+|| Night of the Living Dead    ||      || (1080p)(H.264)(BluRay)(@ IT ITA US ENG)  ||
+|| (1968) 1080p x264 BluRay …  ||      || 1.40 GB  ↑ 120  ↓ 4  30 May 2008 · Inte… ||
+|| (1080p)(H.264)(BluRay)      ||      ||------------------------------------------||
+|| (@ IT ITA US ENG)           ||      || Night of the Living Dead trailer     (*) ||
+|| 1.40 GB  ↑ 120  ↓ 4         ||      || 54.67 MB  Internet Archive, Example Ind… ||
+|| 30 May 2008 · Internet A…   ||      || Looking for the file list… 12 peers      ||
+||-----------------------------||      || found · 8 tried · 2 connected            ||
+|| Another release             ||      ||                                          ||
+|| Internet Archive            ||      ||                                          ||
 |+-----------------------------+|      |+------------------------------------------+|
 | [Show 24 more results]        |      | [Show 24 more results]                     |
 | Example Index: no answer      |      | Example Index: no answer within    [Retry] |
 | within 15 seconds             |      | 15 seconds                                 |
 | [Retry]                       |      |                                            |
 +-------------------------------+      +--------------------------------------------+
-(*) the spinner of the picked row. "…" in a drawing is where the drawing is
+(*) the spinner of the picked row. (1080p) is a badge, @ the globe icon, IT
+and US are flags. "…" in a drawing is where the drawing is
 cut: the page wraps, it doesn't clip.
 ```
 
@@ -385,8 +392,8 @@ Top to bottom:
    field empty the button is `aria-disabled`, with the tooltip "Type what to
    search for first". What can't be used gets the home page's sentence
    under the field (`text-sm text-destructive`), until the next key.
-4. **Toolbar:** the status line on the left, the sort menu on the right.
-   Below `sm` it wraps onto two lines, as the Library's does.
+4. **Toolbar:** the status line on the left, the filter and sort menus on
+   the right. Below `sm` it wraps onto two lines, as the Library's does.
 5. **The list,** or an empty state.
 6. **"Show more" button,** only when there is more.
 7. **Failed plugins**, only when there are some. While there are no rows they
@@ -403,6 +410,7 @@ It is always there. "84" is the number of rows shown:
 | rows shown, some failed | "84 results · 1 of 3 plugins failed", then " · searching…" while others still work |
 | finished, all failed | "No plugin answered" |
 | limit reached | "1,000 results, the most one search shows" |
+| rows left out by the filter | "12 of 84 results", then as above |
 
 One of a thing is "1 result", "1 plugin", also in "1 of 1 plugin
 failed". A plugin whose results are shown but whose further page failed
@@ -424,20 +432,45 @@ label "Sort by" and radio items: "Seeders" (default, most first), "Size"
 (largest first), "Newest". Rows without the value go last. The choice lasts
 for the visit and isn't saved. The menu isn't shown without rows.
 
-**Rows:** `ListRow`s, with the title as the name and a meta line of
-known values, in this order, joined by " · ":
+**Filter menu:** a `ghost sm` button with the `list-filter` icon, "Filter"
+and a chevron, left of the sort menu and shown with it. With a filter on it
+says which: "Filter: 1080p and up, Italian". It opens a `DropdownMenu`
+(`align="end"`) with two groups of radio items:
 
-| value | text |
+- "Quality": "Any quality" (default), "2160p (4K)", "1080p and up", "720p
+  and up".
+- "Audio, when the title says it": "Any language" (default), "Several
+  languages", then the languages the titles of the rows name, each with its
+  number of rows, most first. The group isn't there when no title names one.
+
+A row whose title doesn't say it is left out by any choice but the default.
+The choice lasts for the visit and isn't saved. When no row passes, an
+`EmptyState` says "No result passes the filter." with an `outline sm`
+"Clear filter", after which focus is on the first row.
+
+**Rows:** `ListRow`s, with the title as the name and under it what is
+known, in this order, on one line that wraps (`result-meta.svelte`):
+
+| value | how |
 |---|---|
+| resolution | `default` badge: "1080p" |
+| codec, source, audio format, HDR | an `outline` badge each: "HEVC", "BluRay", "AAC 5.1", "DV", "HDR10" |
+| audio languages | one `outline` badge: the `globe` icon, then flag and code of each: "ITA", "ENG". At most four, then "+2"; the names are in the `title` and read by a screen reader. "Multi" when the title says there are several and names fewer than two |
 | size | as in the Library: "1.40 GB" |
-| seeders | "120 seeders", "1 seeder", "0 seeders" |
-| leechers | "4 leechers", "1 leecher"; from `sm` up only |
+| seeders | `arrow-up` and the number, in `--seeders`; a screen reader hears "120 seeders" |
+| leechers | `arrow-down` and the number, in `--leechers`; "4 leechers" |
 | date | day, short month, year in the browser's language: "30 May 2008". A date without a time is that day everywhere, whatever the time zone. It is when the torrent was published, not the film: the `title` says "When the torrent was published", and a screen reader hears "published" before it |
 | plugins | one: its name. Two: "Internet Archive, Example Index". More: "Internet Archive and 2 others". In the order of the plugins page |
 
 - **An unknown value is left out,** without a "—": it will never arrive.
   The plugin's name is always there, so every row has its second line.
 - A long title wraps and is never cut, at any length.
+- **The badges are what the title says** (`search/release-title.ts`), not
+  what is in the file: nothing is downloaded for them. A tag counts only
+  after the name of the film, so *The Italian Job* isn't in Italian, and
+  the languages of subtitles don't count.
+- The flags are pictures (`country-flag-icons`), because Windows has no flag
+  emoji. The code next to a flag tells apart languages that share one.
 - Every row keeps a one-slot action column, empty until the row is picked,
   so that picking doesn't reflow the title.
 
@@ -447,7 +480,7 @@ button below the list (`outline sm`, left-aligned):
 
 | situation | label | click |
 |---|---|---|
-| results are waiting | "Show 24 more results" | they join the list at once, in its order. If plugins have further pages, those are asked for, and what they bring waits behind the button again |
+| results are waiting | "Show 24 more results"; with a filter on, "Show more results": not all of them may pass | they join the list at once, in its order. If plugins have further pages, those are asked for, and what they bring waits behind the button again |
 | none waiting, further pages exist | "Show more results" | the pages are asked for and join the list when they arrive: the click was for them |
 | pages asked for, nothing waiting | spinner, "Searching…", `aria-disabled` | nothing |
 | none waiting, no further page, or 1,000 rows | not shown | |
@@ -512,7 +545,7 @@ requests go on meanwhile. It ends with:
 (`tabindex="-1"`), so a phone doesn't open its keyboard and a screen reader
 says where it is. A search from this page's field leaves the focus in it,
 except on a touch screen, where it goes to the title too. Order: Home,
-theme, field, Search, Sort, rows, "Show more", Retry. Each row is one stop
+theme, field, Search, Filter, Sort, rows, "Show more", Retry. Each row is one stop
 (two when its Retry shows). A polite, `sr-only` live region repeats the
 picked row's status block, without the counts of peers, which change twice a
 second: the block is inside the row's button, where a live region isn't

@@ -222,7 +222,8 @@ function measure(): PageMetrics {
 	};
 	const reveal = (el: El): Rect => {
 		let r = el.getBoundingClientRect();
-		const v = clipped(el, r);
+		// What its boxes let show, not cut to its own: the hit area goes past it.
+		const v = clipped(el, { ...r, left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity });
 		const cx = r.left + r.width / 2;
 		const cy = r.top + r.height / 2;
 		const left = Math.min(r.left, cx - 22);

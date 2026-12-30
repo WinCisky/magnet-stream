@@ -291,6 +291,7 @@
 		onSearch={submit}
 		onPick={(row) => void pick(row)}
 		onSort={(order) => kept.setOrder(order)}
+		onFilter={(filter) => kept.setFilter(filter)}
 		onMore={() => kept.showMore()}
 		onRetry={() => kept.retry()}
 		onHome={() => navigate({ page: "home" })}

@@ -3,6 +3,7 @@
 	import ArrowUpDownIcon from "@lucide/svelte/icons/arrow-up-down";
 	import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
 	import HouseIcon from "@lucide/svelte/icons/house";
+	import ListFilterIcon from "@lucide/svelte/icons/list-filter";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import RotateCwIcon from "@lucide/svelte/icons/rotate-cw";
 	import SearchIcon from "@lucide/svelte/icons/search";
@@ -15,11 +16,12 @@
 	import type { Picked } from "$lib/flow/pick";
 	import type { ShownSearch } from "$lib/search/kept-search";
 	import { failedLines } from "$lib/search/messages";
-	import { SORT_LABELS, moreButton, rowMeta, searchStatus, type SortOrder } from "$lib/search/results-view";
+	import { NO_FILTER, QUALITY_LABELS, SORT_LABELS, filterLabel, filterRows, languageChoices, listed, moreButton, searchStatus, type ResultFilter, type SortOrder } from "$lib/search/results-view";
 	import { progressText, type LookupProgress } from "$lib/torrent/lookup-wait";
 	import EmptyState from "./empty-state.svelte";
 	import ListRow, { LIST_CLASS } from "./list-row.svelte";
 	import PageShell from "./page-shell.svelte";
+	import ResultMeta from "./result-meta.svelte";
 
 	let {
 		search,
@@ -28,6 +30,7 @@
 		onSearch,
 		onPick,
 		onSort,
+		onFilter,
 		onMore,
 		onRetry,
 		onHome,
@@ -39,6 +42,7 @@
 		onSearch: (text: string) => string | null;
 		onPick: (row: Row) => void;
 		onSort: (order: SortOrder) => void;
+		onFilter: (filter: ResultFilter) => void;
 		onMore: () => void;
 		/** Asks the plugins that failed again. */
 		onRetry: () => void;
@@ -54,10 +58,15 @@
 	let moreEl: HTMLElement | null = $state(null);
 
 	const place = $derived(search.place);
-	const rows = $derived(search.snapshot.rows);
-	const status = $derived(searchStatus(search.snapshot));
+	const all = $derived(search.snapshot.rows);
+	const read = $derived(listed(all));
+	const filter = $derived(search.filter);
+	const filtered = $derived(filter.lines > 0 || filter.language !== "");
+	const rows = $derived(filtered ? filterRows(read, filter) : read);
+	const languages = $derived(languageChoices(read, filter.language));
+	const status = $derived(searchStatus(search.snapshot, rows.length));
 	const failed = $derived(failedLines(search.snapshot.plugins));
-	const more = $derived(moreButton(search.snapshot));
+	const more = $derived(moreButton(search.snapshot, filtered));
 	const empty = $derived(!typed.trim());
 	const pickedKey = $derived(picked?.key);
 	const doing = $derived.by(() => {
@@ -68,6 +77,11 @@
 
 	function focusRow(at: number) {
 		list?.children[at]?.querySelector("button")?.focus({ preventScroll: true });
+	}
+
+	function focusEnd() {
+		if (rows.length > 0) focusRow(rows.length - 1);
+		else focusTitle();
 	}
 
 	function focusTitle() {
@@ -81,7 +95,7 @@
 			typed = search.query;
 			error = null;
 			window.scrollTo(0, scrollY);
-			const at = row === null ? -1 : rows.findIndex((r) => r.key === row);
+			const at = row === null ? -1 : rows.findIndex((r) => r.row.key === row);
 			if (at >= 0) focusRow(at);
 			// Whoever searches from the field goes on typing there, but on a touch screen the keyboard would cover the list.
 			else if (!form?.contains(document.activeElement) || matchMedia("(pointer: coarse)").matches) focusTitle();
@@ -90,7 +104,7 @@
 
 	$effect.pre(() => {
 		if (more || untrack(() => moreEl === null || document.activeElement !== moreEl)) return;
-		void tick().then(() => focusRow(rows.length - 1));
+		void tick().then(focusEnd);
 	});
 
 	function submit(event: SubmitEvent) {
@@ -121,8 +135,7 @@
 				aria-label="Retry the plugins that failed"
 				onclick={() => {
 					onRetry();
-					if (rows.length > 0) focusRow(rows.length - 1);
-					else focusTitle();
+					focusEnd();
 				}}
 			>
 				Retry
@@ -177,49 +190,79 @@
 	<div class="flex flex-col gap-2">
 		<div class="flex flex-wrap items-center gap-x-4 gap-y-2">
 			<p class="text-muted-foreground flex items-start gap-2 text-xs tabular-nums max-sm:w-full" aria-live="polite" data-testid="search-status">
-				{#if search.snapshot.searching && rows.length === 0}
+				{#if search.snapshot.searching && all.length === 0}
 					<LoaderCircleIcon class="size-4 shrink-0 animate-spin" />
 				{/if}
 				<span>{status}</span>
 			</p>
-			{#if rows.length > 0}
-				<DropdownMenu.Root>
-					<DropdownMenu.Trigger>
-						{#snippet child({ props })}
-							<Button {...props} variant="ghost" size="sm" class="sm:ml-auto">
-								<ArrowUpDownIcon />
-								Sort: {SORT_LABELS[search.snapshot.order]}
-								<ChevronDownIcon />
-							</Button>
-						{/snippet}
-					</DropdownMenu.Trigger>
-					<DropdownMenu.Content align="end">
-						<DropdownMenu.Label>Sort by</DropdownMenu.Label>
-						<DropdownMenu.RadioGroup bind:value={() => search.snapshot.order, (order) => onSort(order as SortOrder)}>
-							{#each Object.entries(SORT_LABELS) as [order, label] (order)}
-								<DropdownMenu.RadioItem value={order}>{label}</DropdownMenu.RadioItem>
-							{/each}
-						</DropdownMenu.RadioGroup>
-					</DropdownMenu.Content>
-				</DropdownMenu.Root>
+			{#if all.length > 0}
+				<div class="flex flex-wrap items-center gap-2 sm:ml-auto">
+					<DropdownMenu.Root>
+						<DropdownMenu.Trigger>
+							{#snippet child({ props })}
+								<Button {...props} variant="ghost" size="sm">
+									<ListFilterIcon />
+									{filterLabel(filter)}
+									<ChevronDownIcon />
+								</Button>
+							{/snippet}
+						</DropdownMenu.Trigger>
+						<DropdownMenu.Content align="end" collisionPadding={8} class="w-60">
+							<DropdownMenu.Label>Quality</DropdownMenu.Label>
+							<DropdownMenu.RadioGroup aria-label="Quality" bind:value={() => String(filter.lines), (lines) => onFilter({ ...filter, lines: Number(lines) })}>
+								{#each QUALITY_LABELS as [lines, label] (lines)}
+									<DropdownMenu.RadioItem value={String(lines)}>{label}</DropdownMenu.RadioItem>
+								{/each}
+							</DropdownMenu.RadioGroup>
+							{#if languages.length > 0}
+								<DropdownMenu.Separator />
+								<DropdownMenu.Label>Audio, when the title says it</DropdownMenu.Label>
+								<DropdownMenu.RadioGroup aria-label="Audio" bind:value={() => filter.language, (language) => onFilter({ ...filter, language })}>
+									<DropdownMenu.RadioItem value="">Any language</DropdownMenu.RadioItem>
+									{#each languages as { code, name, rows } (code)}
+										<DropdownMenu.RadioItem value={code}>
+											<span class="min-w-0 flex-1 wrap-anywhere">{name}</span>
+											<span class="text-muted-foreground shrink-0 text-xs tabular-nums">{rows}</span>
+										</DropdownMenu.RadioItem>
+									{/each}
+								</DropdownMenu.RadioGroup>
+							{/if}
+						</DropdownMenu.Content>
+					</DropdownMenu.Root>
+					<DropdownMenu.Root>
+						<DropdownMenu.Trigger>
+							{#snippet child({ props })}
+								<Button {...props} variant="ghost" size="sm">
+									<ArrowUpDownIcon />
+									Sort: {SORT_LABELS[search.snapshot.order]}
+									<ChevronDownIcon />
+								</Button>
+							{/snippet}
+						</DropdownMenu.Trigger>
+						<DropdownMenu.Content align="end">
+							<DropdownMenu.Label>Sort by</DropdownMenu.Label>
+							<DropdownMenu.RadioGroup bind:value={() => search.snapshot.order, (order) => onSort(order as SortOrder)}>
+								{#each Object.entries(SORT_LABELS) as [order, label] (order)}
+									<DropdownMenu.RadioItem value={order}>{label}</DropdownMenu.RadioItem>
+								{/each}
+							</DropdownMenu.RadioGroup>
+						</DropdownMenu.Content>
+					</DropdownMenu.Root>
+				</div>
 			{/if}
 		</div>
 
-		{#if rows.length === 0}{@render failures()}{/if}
+		{#if all.length === 0}{@render failures()}{/if}
 
 		{#if rows.length > 0}
 			<ul class={LIST_CLASS} bind:this={list}>
-				{#each rows as row, i (row.key)}
+				{#each rows as { row, info }, i (row.key)}
 					{@const state = row.key === pickedKey ? picked : null}
 					<ListRow name={row.title} onclick={() => onPick(row)} current={state !== null}>
 						{#snippet meta()}
-							<span class="block wrap-anywhere">
-								{#each rowMeta(row) as { kind, text } (kind)}
-									{#if kind === "plugins"}<bdi>{text}</bdi>{:else if kind === "date"}<span class="whitespace-nowrap" title="When the torrent was published"><span class="sr-only">published{" "}</span>{text} ·</span>{" "}{:else}<span class={["whitespace-nowrap", kind === "leechers" && "max-sm:hidden"]}>{text} ·</span>{" "}{/if}
-								{/each}
-							</span>
+							<ResultMeta {row} {info} />
 							{#if state}
-								<span class={["block min-h-12 wrap-anywhere sm:min-h-4", state.status === "failed" && "text-destructive"]} data-testid="picked-status">
+								<span class={["mt-1 block min-h-12 wrap-anywhere sm:min-h-4", state.status === "failed" && "text-destructive"]} data-testid="picked-status">
 									<span class="max-sm:hidden">{doing.long}</span>
 									<span class="sm:hidden">{doing.short}</span>
 								</span>
@@ -247,6 +290,22 @@
 					</ListRow>
 				{/each}
 			</ul>
+		{:else if all.length > 0}
+			<EmptyState>
+				No result passes the filter.
+				{#snippet action()}
+					<Button
+						variant="outline"
+						size="sm"
+						onclick={() => {
+							onFilter(NO_FILTER);
+							void tick().then(() => focusRow(0));
+						}}
+					>
+						Clear filter
+					</Button>
+				{/snippet}
+			</EmptyState>
 		{:else if !search.snapshot.searching && search.snapshot.plugins.some((p) => p.status === "answered")}
 			<EmptyState>No results for '{search.query}'.</EmptyState>
 		{/if}
@@ -259,6 +318,6 @@
 			</Button>
 		{/if}
 
-		{#if rows.length > 0}{@render failures()}{/if}
+		{#if all.length > 0}{@render failures()}{/if}
 	</div>
 </PageShell>

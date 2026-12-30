@@ -1,11 +1,12 @@
 import type { Plugin } from "@magnet-stream/search-plugin";
 import { search } from "./plugin-client";
-import type { SortOrder } from "./results-view";
+import { NO_FILTER, type ResultFilter, type SortOrder } from "./results-view";
 import { SearchRun, type SearchSnapshot } from "./search-run";
 
 export interface ShownSearch {
 	query: string;
 	snapshot: SearchSnapshot;
+	filter: ResultFilter;
 	/** Where the page was when it was left, and the row it was left for. The same object as long as the search is. */
 	place: { scrollY: number; row: string | null };
 }
@@ -28,6 +29,7 @@ export class KeptSearch {
 	private run: SearchRun | undefined;
 	private asked = "";
 	private order: SortOrder = "seeders";
+	private filter = NO_FILTER;
 
 	constructor(options: KeptSearchOptions) {
 		this.options = options;
@@ -42,7 +44,7 @@ export class KeptSearch {
 	start(query: string, plugins: readonly Plugin[]): void {
 		this.run?.cancel();
 		const place = { scrollY: 0, row: null };
-		const tell = (snapshot: SearchSnapshot) => this.set({ query, snapshot, place });
+		const tell = (snapshot: SearchSnapshot) => this.set({ query, snapshot, filter: this.filter, place });
 		this.run = new SearchRun({ query, plugins, order: this.order, search: this.ask, onChange: tell });
 		this.asked = question(query, plugins);
 		tell(this.run.snapshot);
@@ -64,6 +66,12 @@ export class KeptSearch {
 	setOrder(order: SortOrder): void {
 		this.order = order;
 		this.run?.setOrder(order);
+	}
+
+	/** Like the order, it lasts for the searches that follow. */
+	setFilter(filter: ResultFilter): void {
+		this.filter = filter;
+		if (this.shown) this.set({ ...this.shown, filter });
 	}
 
 	end(): void {
