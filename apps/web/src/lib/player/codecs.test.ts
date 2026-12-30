@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { libmediaDir } from "../../../scripts/libmedia-dir.mjs";
 import manifest from "../../../scripts/codecs.json";
-import { shippedWasmUrl, wasmFile } from "./codecs";
+import { codecName, shippedWasmUrl, wasmFile } from "./codecs";
 
 function libmediaDecoders(): {
 	cases: Map<number, string>;
@@ -44,9 +44,19 @@ describe("libmedia wasm files", () => {
 		expect(lib.ranges.map((r) => r.name).sort()).toEqual(["adpcm", "pcm"]);
 	});
 
-	it("names the same decoder file as libmedia for every codec it knows", () => {
-		for (const [id, name] of lib.cases) expect(wasmFile("decoder", id), `codec ${id}`).toBe(`decode/${name}-simd.wasm`);
-		for (const r of lib.ranges) {
+	it("names the same decoder file as libmedia for every codec it knows, RealVideo aside", () => {
+		// libmedia 1.3.1 sends RealVideo to a decoder that doesn't have it; `rv` is the one that does.
+		const real = [5, 6, 68, 69];
+		for (const [id, name] of lib.cases) {
+			expect(wasmFile("decoder", id), `codec ${id}`).toBe(`decode/${real.includes(id) ? "rv" : name}-simd.wasm`);
+		}
+		expect(real.filter((id) => lib.cases.get(id) !== "msmpeg4"), "libmedia fixed RealVideo: drop the exception").toEqual([]);
+	});
+
+	it("covers libmedia's PCM and ADPCM ranges, with the 16-bit PCM it leaves out", () => {
+		expect(lib.ranges.find((r) => r.name === "pcm")?.from, "libmedia fixed its PCM range: drop the exception").toBe(65537);
+		for (const range of lib.ranges) {
+			const r = range.name === "pcm" ? { ...range, from: 65536 } : range;
 			expect(wasmFile("decoder", r.from)).toBe(`decode/${r.name}-simd.wasm`);
 			expect(wasmFile("decoder", r.to)).toBe(`decode/${r.name}-simd.wasm`);
 			expect(wasmFile("decoder", r.from - 1)).not.toBe(`decode/${r.name}-simd.wasm`);
@@ -62,10 +72,15 @@ describe("libmedia wasm files", () => {
 		expect(wasmFile("stretchpitcher")).toBe("stretchpitch/stretchpitch-simd.wasm");
 	});
 
+	it("names PCM and RealVideo for the viewer", () => {
+		expect(codecName(65536)).toBe("pcm");
+		expect([5, 6, 68, 69].map(codecName)).toEqual(["rv10", "rv20", "rv30", "rv40"]);
+	});
+
 	it("ships every file the player can ask for (scripts/codecs.json)", () => {
 		const shipped = new Set(Object.keys(manifest.files));
 		const wanted = new Set([
-			...[...lib.cases.values(), ...lib.ranges.map((r) => r.name)].map((n) => `decode/${n}-simd.wasm`),
+			...[...lib.cases.values(), ...lib.ranges.map((r) => r.name), "rv"].map((n) => `decode/${n}-simd.wasm`),
 			"resample/resample-simd.wasm",
 			"stretchpitch/stretchpitch-simd.wasm",
 		]);

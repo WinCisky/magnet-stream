@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fixAviFourcc, normalizeSubtitle, webGpuFlickers } from "./quirks";
+import { normalizeSubtitle, shiftSubtitle, webGpuFlickers } from "./quirks";
 
 describe("webGpuFlickers", () => {
 	const chrome = (os: string) => `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36`;
@@ -13,39 +13,6 @@ describe("webGpuFlickers", () => {
 		expect(webGpuFlickers(chrome("Linux; Android 10; K"))).toBe(false);
 		expect(webGpuFlickers(chrome("X11; CrOS x86_64 14541.0.0"))).toBe(false);
 		expect(webGpuFlickers("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0")).toBe(false);
-	});
-});
-
-function strf(tag: string): Uint8Array {
-	const b = new Uint8Array(48);
-	b.set([0x73, 0x74, 0x72, 0x66, 40, 0, 0, 0, 40, 0, 0, 0]);
-	for (let i = 0; i < 4; i++) b[24 + i] = tag.charCodeAt(i);
-	return b;
-}
-
-const tagOf = (b: Uint8Array, at = 24) => String.fromCharCode(...b.subarray(at, at + 4));
-
-describe("fixAviFourcc", () => {
-	it("upper-cases lower-case MPEG-4 fourccs, digits untouched", () => {
-		const header = new Uint8Array(200);
-		header.set(strf("xvid"), 10);
-		header.set(strf("dx50"), 100);
-		fixAviFourcc(header, 0);
-		expect(tagOf(header, 34)).toBe("XVID");
-		expect(tagOf(header, 124)).toBe("DX50");
-	});
-
-	it("leaves other codecs, other chunks, and bytes past the header alone", () => {
-		const h264 = strf("h264");
-		fixAviFourcc(h264, 0);
-		expect(tagOf(h264)).toBe("h264");
-		const late = strf("xvid");
-		fixAviFourcc(late, 2 * 1024 * 1024);
-		expect(tagOf(late)).toBe("xvid");
-		const audio = strf("xvid");
-		audio[8] = 18;
-		fixAviFourcc(audio, 0);
-		expect(tagOf(audio)).toBe("xvid");
 	});
 });
 
@@ -63,5 +30,23 @@ describe("normalizeSubtitle", () => {
 		const utf16 = Uint8Array.from([0xff, 0xfe, 0x43, 0x00, 0xe0, 0x00]);
 		expect(text(normalizeSubtitle(utf16))).toBe("Cà\n\n");
 		expect(text(normalizeSubtitle(new TextEncoder().encode("già\n")))).toBe("già\n\n");
+	});
+});
+
+describe("shiftSubtitle", () => {
+	const shift = (text: string, ms: number) => new TextDecoder().decode(shiftSubtitle(new TextEncoder().encode(text), ms));
+
+	it("moves SRT, WebVTT and ASS cues, keeping each format's way of writing times", () => {
+		expect(shift("1\n00:59:59,900 --> 01:00:01,000\nCiao\n", 1_400)).toBe("1\n01:00:01,300 --> 01:00:02,400\nCiao\n");
+		expect(shift("WEBVTT\n\n00:01.000 --> 00:02.500 align:left\nHi\n", 7_200_000)).toBe("WEBVTT\n\n02:00:01.000 --> 02:00:02.500 align:left\nHi\n");
+		expect(shift("Dialogue: 0,0:00:01.50,0:00:02.00,Default,,0,0,0,,at 10:20:30.40", 1_000)).toBe(
+			"Dialogue: 0,0:00:02.50,0:00:03.00,Default,,0,0,0,,at 10:20:30.40",
+		);
+	});
+
+	it("leaves the text, and files that start at 0, alone", () => {
+		expect(shift("1\n00:00:01,000 --> 00:00:02,000\nAt 00:00:05,000 sharp\n", 1_000)).toContain("At 00:00:05,000 sharp");
+		const bytes = Uint8Array.of(1, 2, 3);
+		expect(shiftSubtitle(bytes, 0)).toBe(bytes);
 	});
 });

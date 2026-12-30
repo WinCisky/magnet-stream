@@ -38,7 +38,7 @@ window already covers it. Reads steer recovery.
 | `player/wake-lock.ts` | keeps the screen awake while the video plays on the page (Screen Wake Lock) |
 | `player/health.ts` | the speed tag's state: download rate (EMA) over the rate the video needs at the current speed, colour, hysteresis (below) |
 | `player/probe.ts`, `codecs.ts` | codecs from the MP4 `moov` / WebM `Tracks`; native verdict; libmedia wasm URLs |
-| `player/tracks.ts`, `webvtt.ts`, `quirks.ts` | track labels, subtitle conversion, AVI fourcc and subtitle encoding fixes |
+| `player/tracks.ts`, `webvtt.ts`, `quirks.ts` | track labels, subtitle conversion, subtitle encoding and timing fixes |
 | `stream/sw.ts`, `serve.ts`, `http.ts` | the service worker: `/stream/<ih>/<file>`, ranges, 200/206/416/404 |
 | `stream/bridge.ts` | the page side: answers the worker's open/read requests from `FileStream` |
 | `torrent/stream.ts` | `FileStream`: piece reads, waiters, 32 MiB LRU cache, 4 MiB read-ahead from storage |
@@ -64,21 +64,25 @@ over the same bytes, from where it stood (also once playing).
 
 libmedia picks its demuxer by probing the bytes (the extension is only a
 hint): FLV, MP4/MOV, MPEG-TS, MPEG-PS, Ogg, Matroska/WebM, AVI, MP3, AAC,
-FLAC, WAV, IVF and raw H.264/H.265/H.266. It has **no ASF (WMV) or
-RealMedia demuxer**: those files fail at load. Decoders: WebCodecs first
-(hardware), else the FFmpeg wasm decoders the site ships
-(`scripts/codecs.json`: MPEG-2, H.264, HEVC, MPEG-4 Part 2 / DivX / Xvid,
-MS-MPEG4, WMV1-3 video, AC3, E-AC3, DTS, MP3, AAC, Vorbis, Opus, FLAC, PCM,
-WMA…); a codec with neither is reported unsupported.
+FLAC, WAV, IVF and raw H.264/H.265/H.266. It has **no ASF (WMV),
+RealMedia (RM, RMVB) or MXF demuxer**: those files fail at load. Decoders:
+WebCodecs first (hardware), else the FFmpeg wasm decoders the site ships
+(`scripts/codecs.json`: MPEG-1/2, H.264, HEVC, MPEG-4 Part 2 / DivX / Xvid,
+MS-MPEG4, WMV1-3 and VC-1, RealVideo, Theora, DV, MJPEG, AC3, E-AC3, DTS,
+MP1-3, AAC, Vorbis, Opus, FLAC, PCM, WMA…). There is **no decoder** for
+TrueHD, MLP, ALAC, WavPack, TTA, APE, FFV1, ProRes, Cinepak and Sorenson
+H.263 (FLV1): the other track plays without them.
 
 ## libmedia player (`VideoPlayer`)
 
 ### libmedia patches (build time)
 
 `apps/web/scripts/vite-libmedia.mjs` patches libmedia's chunks as they are
-served (dev) or copied (build): each patch is an exact string, and the
-build fails if libmedia changed (`matroska-zlib.test.mjs` checks them
-against the installed version).
+served (dev) or copied (build): each patch matches exact code, and the
+build fails if libmedia changed (`vite-libmedia.test.mjs` and
+`matroska-zlib.test.mjs` check them against the installed version). What a
+patch injects is plain functions, unit-tested on their own, that can't
+refer to anything outside themselves.
 
 - **Subtitle renderer**: SRT/WebVTT markup (`<i>`, `&amp;`…) becomes ASS
   tags (`subtitle-markup.mjs`).
@@ -91,6 +95,28 @@ against the installed version).
   blocks (`matroska-zlib.mjs`: `DecompressionStream`, zlib then raw
   deflate, at most 16 MiB per block; data that won't inflate goes through
   as is). Both copies of the demuxer (`573`, `630`) are patched.
+- **AVI audio in whole frames** (`avi-demuxer.mjs`: `audioFrameSplitter`,
+  `readAviPacket`): VirtualDub and AVI-Mux GUI store constant-bitrate audio
+  in chunks of a fixed size, so frames straddle chunks. libmedia gave each
+  chunk to the decoder as if it were a frame: scrambled AC3, silent MP3
+  (most XviD DVD rips). Chunks of AC3, MPEG audio and DTS are cut into
+  frames, each with the time of its first byte. A chunk that is one whole
+  frame goes through as is, and so does a track where no frame is found in
+  its first 64 KiB.
+- **AVI seek** (`seekAvi`): after a seek each track starts at its own
+  index entry and what the file stores before it is dropped. libmedia gave
+  those packets the target's time, so files that store the audio ahead
+  (VirtualDub: 500 ms) lost sync by that much after every seek; and it
+  compared the index of audio with a sample size, in bytes, with times.
+- **Codec names** (`codec-tags.mjs` and tables): FourCCs in any case
+  (`div3`, `xvid`); WMV3, WVC1 and RV30 FourCCs; MP2 and MPEG-1 in MKV and
+  AVI go to the decoders that play them (mp3, mpeg2video); the format of
+  WAVEFORMATEXTENSIBLE audio (5.1 AVI) is read from its GUID; PCM in MKV
+  follows its bit depth; DTS, H.263 and MJPEG in MP4/MOV/3GP; RealVideo in
+  MKV skips the RealMedia header.
+- **MPEG audio and DTS filters** (TS, PS): the DTS filter threw when a
+  frame header was cut (DVD streams), and looked for a wrong sync word; the
+  MPEG audio one timed frames by their bytes instead of their samples.
 
 ### Load
 
@@ -108,8 +134,7 @@ window size in bytes, socket thresholds; see Playback speed). A 250 ms
 ### IO: `ReadCursor`
 
 - `read(into)` reads at `pos` and advances; 0 bytes → `IOError.END`, a
-  rejection → `IOError.ABORT`. AVI headers get their lower-case fourccs
-  upper-cased (`quirks.ts`).
+  rejection → `IOError.ABORT`.
 - A read pending > 400 ms marks the cursor waiting.
 - A read that waited, once its data is in, goes through `hold` (the resume
   hold below) before libmedia gets it.
@@ -757,6 +782,9 @@ Bugs found and fixed:
 | 13 | libmedia Matroska demuxer | A track compressed with zlib (mkvmerge's default for subtitles) stopped playback: `analyze stream failed, ret: -2` (mobile, while loading) / `demux error, code: -2` (desktop, while playing). Reported on a 1080p x265 10-bit MKV series release | build-time patch: zlib blocks inflated |
 | 14 | libmedia, a cast ending | A cast that ended any way (failure, Stop, the receiver lost) while the page's libmedia player had played left it on the error screen "player status is not loaded, please call load method first": `resumeLocal` seeks then plays, and libmedia's `play()` came while its `seek()` ran (status seeking). Also Play pressed while a seek waited for data, and a second play during the first. Reported on a device | `play()` waits for the first play and the seeks under way |
 | 15 | cast from `ended`, both players | A cast started after the end and handed back paused started playing here: a seek from `ended` replays | paused again after the seek |
+| 16 | libmedia AVI demuxer | Scrambled or missing sound in XviD rips, and sound and picture up to half a second apart after a seek. Reported on an XviD/AC3 DVD rip | build-time patches: audio cut into whole frames; each track starts at its own index entry after a seek |
+| 17 | libmedia, 16-bit PCM and DV | 16-bit little-endian PCM (AVI, MKV) was silent: libmedia's decoder lookup starts one id too late. DV had no picture: its list of codecs omits it, though it ships the decoder | the site's own lookup; codecs with a shipped decoder are allowed |
+| 18 | libmedia, MPEG-TS and MPEG-PS | A recording that starts at 2:00:00 on its own clock showed that time, past its duration; seeks and subtitle files were off by as much (1.4 s for most files) | `VideoPlayer` counts from the first frame (`startOf`) and shifts subtitle files (`shiftSubtitle`) |
 
 Known limitations (not changed):
 
@@ -766,11 +794,15 @@ Known limitations (not changed):
   comes first). The resume hold is let go at once, though.
 - **Bytes ↔ time is linear** (`byteAt`): holds and hints assume a constant
   bitrate. For VBR files the 10 s / 5 s are approximate.
-- **No ASF/WMV or RealMedia** demuxer in libmedia; image subtitles
+- **No ASF/WMV, RealMedia or MXF** demuxer in libmedia; image subtitles
   (PGS, VobSub, DVB) aren't shown.
+- **Audio or video with no decoder says nothing**: the file plays silent or
+  without a picture. The same goes for tracks libmedia doesn't recognise
+  though their decoder is shipped: PCM in MOV, Blu-ray LPCM, AC3 in DVB
+  broadcasts (TS), WMA in MKV (`A_MS/ACM`), Theora in Ogg. A DVD (MPEG-PS)
+  with LPCM audio doesn't play at all.
 - **libmedia errors after start are fatal** (the error screen; the
   recovery carries on).
-- The AVI fourcc fix only sees a `strf` chunk that lies within one read.
 
 ## Tests
 

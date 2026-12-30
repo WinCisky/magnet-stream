@@ -54,6 +54,16 @@ export function streamInfo(stream: any): StreamInfo {
 	};
 }
 
+/** When the first audio or video frame plays, in ms on the file's own clock. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function startOf(streams: any[]): number {
+	const starts = streams
+		.filter((s) => [MEDIA_AUDIO, MEDIA_VIDEO].includes(streamInfo(s).type))
+		.map((s) => (Number(s.startTime ?? 0) * 1000 * Number(s.timeBase?.num)) / Number(s.timeBase?.den))
+		.filter((ms) => Number.isFinite(ms) && ms >= 0);
+	return starts.length > 0 ? Math.round(Math.min(...starts)) : 0;
+}
+
 const names = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
 
 export function languageName(code: string | null | undefined): string | null {

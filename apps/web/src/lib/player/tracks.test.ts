@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MEDIA_AUDIO, MEDIA_SUBTITLE, audioTracks, initialSubtitle, languageName, subtitleTracks, type StreamInfo } from "./tracks";
+import { MEDIA_AUDIO, MEDIA_SUBTITLE, audioTracks, initialSubtitle, languageName, startOf, subtitleTracks, type StreamInfo } from "./tracks";
 
 const stream = (over: Partial<StreamInfo>): StreamInfo => ({
 	id: 0,
@@ -11,6 +11,21 @@ const stream = (over: Partial<StreamInfo>): StreamInfo => ({
 	language: null,
 	title: null,
 	...over,
+});
+
+describe("startOf", () => {
+	const at = (codecType: number, startTime: bigint | undefined, den = 90_000) => ({ codecpar: { codecType }, startTime, timeBase: { num: 1, den } });
+
+	it("is the first audio or video frame, in ms", () => {
+		expect(startOf([at(0, 129_600n), at(1, 126_000n), at(3, 0n)])).toBe(1_400);
+		expect(startOf([at(1, 48_000n, 48_000)])).toBe(1_000);
+	});
+
+	it("is 0 when no track says", () => {
+		expect(startOf([])).toBe(0);
+		expect(startOf([at(0, -1n), at(1, undefined)])).toBe(0);
+		expect(startOf([{ codecpar: { codecType: 0 }, startTime: 5n }])).toBe(0);
+	});
 });
 
 describe("languageName", () => {

@@ -41,7 +41,7 @@ properties, `.ts` extensions in relative imports).
 ```sh
 npm ci                 # install every workspace
 npm run verify         # lint + typecheck + TS tests + cargo fmt --check + clippy -D warnings + cargo test
-npm run e2e            # every end-to-end suite: e2e:core, e2e:browser-1, e2e:browser-2 (see below)
+npm run e2e            # every end-to-end suite: e2e:core, e2e:browser-1 to -4, layout (see below)
 npm run build          # apps/web build, apps/gateway typecheck
 npm run lint | typecheck | test
 npm run fake-peer -- --port 6881 --size 8MiB --seed 1
@@ -78,17 +78,22 @@ Chromium):
 - `e2e:search`: search, results and picks, with fake plugins and peers.
 - `e2e:stream`, `e2e:libmedia`, `e2e:cast`, `e2e:cast:libmedia`: playback
   (MP4 through the service worker, MKV through libmedia) and casting.
-- `e2e:layout [-- --only <regexp>]`: every screen at 375×667 (touch) and
-  1920×1080, light and dark; screenshots in `tools/e2e/results/layout/`.
+- `e2e:layout [-- --only <regexp>] [--shard k/n]`: every screen at 375×667
+  (touch) and 1920×1080, light and dark; screenshots in
+  `tools/e2e/results/layout/`.
+
+Suites that build the site can't start at the same moment in one checkout:
+the builds share `apps/web/.astro`.
 
 Astro dev server: prefer background mode (`astro dev --background`, then
 `astro dev stop|status|logs`). Astro docs: https://docs.astro.build.
 
 CI (`.github/workflows/ci.yml`): verify + web build (`check:dist`) + gateway
-dry-run bundle, actionlint, e2e in three parallel jobs (`e2e:core`,
-`e2e:browser-1`, `e2e:browser-2`; the browser session enforces 40 billed
-requests/GB and each job uploads `tools/e2e/results/` as an artifact,
-`docs/measurements.md`), dependency audit (`node scripts/audit-npm.mjs`:
+dry-run bundle, actionlint, e2e in seven parallel jobs (`e2e:core`,
+`e2e:browser-1` to `-4`, `e2e:layout-1` and `-2`, balanced to about five
+minutes each: a new suite goes in the shortest; the browser session enforces
+40 billed requests/GB and each job uploads `tools/e2e/results/` as an
+artifact, `docs/measurements.md`), dependency audit (`node scripts/audit-npm.mjs`:
 high/critical npm advisories fail unless accepted, with reason and expiry,
 in `audit-allowlist.json`; `cargo audit`), gitleaks. Deploy
 (`.github/workflows/deploy.yml`, setup in `docs/operations.md`): after a

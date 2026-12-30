@@ -69,13 +69,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # rust: the group starts the VPS gateway, so it builds services/seeders.
         include:
           - group: core
             browser: false
+            rust: true
           - group: browser-1
             browser: true
+            rust: true
           - group: browser-2
             browser: true
+            rust: false
+          - group: browser-3
+            browser: true
+            rust: false
+          - group: browser-4
+            browser: true
+            rust: false
+          - group: layout-1
+            browser: true
+            rust: false
+          - group: layout-2
+            browser: true
+            rust: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,8 +101,10 @@ jobs:
           node-version: 24
           cache: npm
       - name: Rust toolchain (rust-toolchain.toml)
+        if: matrix.rust
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.rust
       - run: npm ci
       - name: Chromium for the browser e2e
         if: matrix.browser

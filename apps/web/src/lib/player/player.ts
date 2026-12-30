@@ -1,15 +1,16 @@
 import type AVPlayerType from "@libmedia/avplayer";
 import { averageBitrate, byteAt, waitForBuffer, type BufferView, type HoldResult } from "./buffering";
-import { codecName, extensionOf, shippedWasmUrl, wasmBaseUrl, type WasmKind } from "./codecs";
+import { codecName, extensionOf, shippedWasmUrl, wasmBaseUrl, wasmFile, type WasmKind } from "./codecs";
 import { ReadCursor } from "./cursor";
 import { normalizeRate } from "./speed";
-import { AVI_HEADER_BYTES, fixAviFourcc, normalizeSubtitle, webGpuFlickers } from "./quirks";
+import { normalizeSubtitle, shiftSubtitle, webGpuFlickers } from "./quirks";
 import type { ByteSource, SubtitleSource } from "./source";
 import {
 	MEDIA_SUBTITLE,
 	MEDIA_VIDEO,
 	audioTracks,
 	initialSubtitle,
+	startOf,
 	streamInfo,
 	subtitleTracks,
 	type AudioTrack,
@@ -93,6 +94,9 @@ const END_STALL_MS = 2_000;
 const STALL_MS = 750;
 const RESUME_SLACK_MS = 5_000;
 
+/** Containers whose clock is the recording's: libmedia gives their duration from the start, but not their time. */
+const MPEG_STREAMS = new Set(["ts", "mts", "m2ts", "mpg", "mpeg"]);
+
 let unlockedAudio: AudioContext | null = null;
 function unlockAudio(lib: typeof AVPlayerType | null): void {
 	try {
@@ -157,6 +161,8 @@ export class VideoPlayer implements MediaPlayer {
 	private subtitlesShown = true;
 	private resumeMs = 0;
 	private size = 0;
+	/** What the file's clock reads at its first frame: MPEG recordings rarely start at 0. */
+	private startMs = 0;
 	private startHeld = false;
 	private starting: Promise<boolean> | null = null;
 	private readonly holds = new AbortController();
@@ -249,7 +255,7 @@ export class VideoPlayer implements MediaPlayer {
 				(launched as () => void)();
 			}
 		}
-		if (resume > 0 && this.seekTarget === null && Number(player.currentTime) < resume - RESUME_SLACK_MS) await this.seek(resume);
+		if (resume > 0 && this.seekTarget === null && this.clock(player) < resume - RESUME_SLACK_MS) await this.seek(resume);
 	}
 
 	async pause(): Promise<void> {
@@ -317,9 +323,13 @@ export class VideoPlayer implements MediaPlayer {
 		let last: number | null = null;
 		while (this.seekTarget !== null && this.seekTarget !== last && !this.destroyed) {
 			last = done = this.seekTarget;
-			await player.seek(BigInt(Math.round(done)));
+			await player.seek(BigInt(Math.round(done + this.startMs)));
 		}
 		return done;
+	}
+
+	private clock(player: AVPlayerType): number {
+		return Math.max(0, Number(player.currentTime) - this.startMs);
 	}
 
 	setVolume(volume: number): void {
@@ -416,6 +426,7 @@ export class VideoPlayer implements MediaPlayer {
 			this.player = player;
 			if (this.state.muted || this.state.volume !== 1) player.setVolume(this.state.muted ? 0 : this.state.volume);
 			unclampRate(player, () => this.rate);
+			allowShippedDecoders(player);
 			if (this.rate !== 1) this.setRate(this.rate);
 			this.listen(player);
 			const ext = extensionOf(this.opts.name);
@@ -613,7 +624,7 @@ export class VideoPlayer implements MediaPlayer {
 			const player = this.player;
 			const before = new Set(player.getStreams().map((s) => Number(s.id)));
 			const firstRenderer = this.started && player.getSelectedSubtitleStreamId() < 0;
-			const text = normalizeSubtitle(bytes) as Uint8Array<ArrayBuffer>;
+			const text = shiftSubtitle(normalizeSubtitle(bytes), this.startMs) as Uint8Array<ArrayBuffer>;
 			const file = new File([text], `subtitles.${extensionOf(source.name)}`);
 			await player.loadExternalSubtitle({ source: file, lang: source.language ?? undefined, title: source.label });
 			const added = player.getStreams().map(streamInfo).find((s) => s.type === MEDIA_SUBTITLE && !before.has(s.id));
@@ -647,7 +658,9 @@ export class VideoPlayer implements MediaPlayer {
 	}
 
 	private describe(player: AVPlayerType): void {
-		const streams = player.getStreams().map(streamInfo);
+		const all = player.getStreams();
+		if (MPEG_STREAMS.has(extensionOf(this.opts.name))) this.startMs = startOf(all);
+		const streams = all.map(streamInfo);
 		const video = streams.find((s) => s.id === player.getSelectedVideoStreamId()) ?? streams.find((s) => s.type === MEDIA_VIDEO);
 		const audio = audioTracks(streams);
 		const own = subtitleTracks(streams);
@@ -693,7 +706,7 @@ export class VideoPlayer implements MediaPlayer {
 			this.refreshWaiting();
 			return;
 		}
-		const currentMs = Number(player.currentTime);
+		const currentMs = this.clock(player);
 		if (this.lastSample !== null && currentMs > this.lastSample) this.movedAt = now;
 		this.lastSample = currentMs;
 		if (currentMs !== this.state.currentMs) {
@@ -737,6 +750,13 @@ function unclampRate(player: AVPlayerType, rate: () => number): void {
 	Object.defineProperty(player, "playRate", { configurable: true, enumerable: true, get: rate, set: () => {} });
 }
 
+/** libmedia's own list of codecs leaves out some (DV, VC-1) that its decoders play. */
+function allowShippedDecoders(player: AVPlayerType): void {
+	const lists = player as unknown as { isCodecIdSupported?: (id: number, ...rest: unknown[]) => boolean };
+	const listed = lists.isCodecIdSupported?.bind(player);
+	if (listed) lists.isCodecIdSupported = (id, ...rest) => listed(id, ...rest) || wasmFile("decoder", id) !== null;
+}
+
 function sourceLoader(Base: typeof AVPlayerType.IOLoader.CustomIOLoader, cursor: ReadCursor, ext: string) {
 	class SourceLoader extends Base {
 		get ext(): string {
@@ -751,9 +771,7 @@ function sourceLoader(Base: typeof AVPlayerType.IOLoader.CustomIOLoader, cursor:
 		async read(buffer: Uint8Array): Promise<number> {
 			if (cursor.stopped) return IO_ABORT;
 			try {
-				const at = cursor.pos;
 				const n = await cursor.read(buffer);
-				if (ext === "avi" && n > 0 && at < AVI_HEADER_BYTES) fixAviFourcc(buffer, at, n);
 				return n > 0 ? n : IO_END;
 			} catch {
 				return IO_ABORT;

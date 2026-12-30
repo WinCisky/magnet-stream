@@ -9,6 +9,7 @@ import { checkLayout, type Violation } from "./checks.ts";
 import { startLayoutFixtures, type LayoutFixtures } from "./fixtures.ts";
 import { collectMetrics, type PageMetrics } from "./metrics.ts";
 import { selfTest } from "./selftest.ts";
+import { takeShard } from "./shard.ts";
 import { CAST_TIMEOUTS, STATES, VIEWPORTS, type LayoutState, type Viewport } from "./states.ts";
 
 const OUT = join(ROOT, "tools/e2e/results/layout");
@@ -41,12 +42,22 @@ let siteDir: string | undefined;
 let fixtures: LayoutFixtures | undefined;
 let failed = false;
 
+function option(name: string): string | undefined {
+	const at = process.argv.indexOf(name);
+	if (at < 0) return undefined;
+	const value = process.argv[at + 1];
+	if (!value) throw new Error(`${name} needs a value`);
+	return value;
+}
+
 async function main(): Promise<void> {
 	const started = Date.now();
-	const flag = process.argv.indexOf("--only");
-	const only = flag > 0 && process.argv[flag + 1] ? new RegExp(process.argv[flag + 1]) : null;
-	const states = STATES.filter((s) => !only || only.test(s.name));
-	if (states.length === 0) throw new Error(`no state matches ${only}`);
+	const only = option("--only");
+	const shard = option("--shard");
+	const partial = only !== undefined || shard !== undefined;
+	const matching = only === undefined ? STATES : STATES.filter((s) => new RegExp(only).test(s.name));
+	const states = shard === undefined ? matching : takeShard(matching, shard);
+	if (states.length === 0) throw new Error(`no state matches${only === undefined ? "" : ` --only ${only}`}${shard === undefined ? "" : ` --shard ${shard}`}`);
 	fixtures = await startLayoutFixtures();
 	try {
 		const port = await freePort();
@@ -55,7 +66,7 @@ async function main(): Promise<void> {
 		mkdirSync(OUT, { recursive: true });
 		const own = (f: string) => states.some((st) => f.startsWith(`${st.name}-`) && /^-(375|1920)-[a-zA-Z]+\.png$/.test(f.slice(st.name.length)));
 		for (const f of readdirSync(OUT)) {
-			if (only ? own(f) : f.endsWith(".png") || f === "metrics.json") rmSync(join(OUT, f));
+			if (partial ? own(f) : f.endsWith(".png") || f === "metrics.json") rmSync(join(OUT, f));
 		}
 		siteDir = mkdtempSync(join(ROOT, "tools/e2e/results", "site-"));
 		buildSite(fixtures.stub.url, dev, siteDir, { PUBLIC_CAST_TEST_HOOK: "1" });
@@ -79,7 +90,7 @@ async function main(): Promise<void> {
 		} finally {
 			await browser.close();
 		}
-		writeMetrics(records, only !== null);
+		writeMetrics(records, partial);
 
 		const unreached = records.filter((r) => !r.reached);
 		const bad = records.filter((r) => r.reached && violations(r).length > 0);

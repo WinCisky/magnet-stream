@@ -32,10 +32,10 @@ const DECODER_FILES: Record<number, string> = {
 	14: "msmpeg4",
 	15: "msmpeg4",
 	16: "msmpeg4",
-	5: "msmpeg4",
-	6: "msmpeg4",
-	68: "msmpeg4",
-	69: "msmpeg4",
+	5: "rv",
+	6: "rv",
+	68: "rv",
+	69: "rv",
 	86036: "ra",
 	86057: "ra",
 	86073: "ra",
@@ -46,6 +46,7 @@ const DECODER_FILES: Record<number, string> = {
 	86053: "wma",
 	17: "wmv",
 	18: "wmv",
+	70: "wmv",
 	71: "wmv",
 	7: "mjpeg",
 	61: "png",
@@ -62,7 +63,7 @@ export function wasmFile(kind: WasmKind, codecId?: number): string | null {
 	if (kind === "stretchpitcher") return "stretchpitch/stretchpitch-simd.wasm";
 	if (codecId === undefined) return null;
 	let name: string | undefined;
-	if (codecId > 65536 && codecId <= 65572) name = "pcm";
+	if (codecId >= 65536 && codecId <= 65572) name = "pcm";
 	else if (codecId >= 69632 && codecId <= 69683) name = "adpcm";
 	else name = Object.hasOwn(DECODER_FILES, codecId) ? DECODER_FILES[codecId] : undefined;
 	return name ? `decode/${name}-simd.wasm` : null;
@@ -109,8 +110,11 @@ const NAMES: Record<number, string> = {
 	16: "msmpeg4v3",
 	17: "wmv1",
 	18: "wmv2",
+	24: "dvvideo",
 	27: "h264",
 	30: "theora",
+	68: "rv30",
+	69: "rv40",
 	70: "vc1",
 	71: "wmv3",
 	139: "vp8",
@@ -145,7 +149,7 @@ const NAMES: Record<number, string> = {
 };
 
 export function codecName(id: number): string {
-	if (id > 65536 && id <= 65572) return "pcm";
+	if (id >= 65536 && id <= 65572) return "pcm";
 	if (id >= 69632 && id <= 69683) return "adpcm";
 	return NAMES[id] ?? `codec ${id}`;
 }

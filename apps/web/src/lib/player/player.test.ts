@@ -10,6 +10,9 @@ const fake = vi.hoisted(() => {
 	const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 	const calls: string[] = [];
 	const players: FakeAVPlayer[] = [];
+	const timeBase = { num: 1, den: 90_000 };
+	/** When the next file's first frame plays on its own clock, in 90 kHz ticks. */
+	const file = { startTime: BigInt(0) };
 
 	class CustomIOLoader {}
 
@@ -77,6 +80,9 @@ const fake = vi.hoisted(() => {
 			this.clock = 40_000;
 			this.fire("ended");
 		}
+		isCodecIdSupported(id: number): boolean {
+			return id === 173 || id === 86018;
+		}
 		isSuspended = () => false;
 		async resume(): Promise<void> {}
 		isMSE = () => false;
@@ -91,15 +97,15 @@ const fake = vi.hoisted(() => {
 		async selectAudio(): Promise<void> {}
 		getDuration = () => BigInt(40_000);
 		getStreams = () => [
-			{ id: 0, codecpar: { codecType: 0, codecId: 173, height: 720 } },
-			{ id: 1, codecpar: { codecType: 1, codecId: 86018, chLayout: { nbChannels: 2 } } },
+			{ id: 0, startTime: file.startTime, timeBase, codecpar: { codecType: 0, codecId: 173, height: 720 } },
+			{ id: 1, startTime: file.startTime + BigInt(900), timeBase, codecpar: { codecType: 1, codecId: 86018, chLayout: { nbChannels: 2 } } },
 		];
 		getStats = () => ({ videoStutter: 0, audioStutter: 0 });
 		async destroy(): Promise<void> {
 			this.status = 0;
 		}
 	}
-	return { FakeAVPlayer, calls, players, PLAYED, PAUSED };
+	return { FakeAVPlayer, calls, players, file, PLAYED, PAUSED };
 });
 
 vi.mock("@libmedia/avplayer", () => ({ default: fake.FakeAVPlayer }));
@@ -117,12 +123,12 @@ const source = {
 const open: Player[] = [];
 let errors: string[] = [];
 
-function makePlayer(): { player: Player; states: State[] } {
+function makePlayer(name = "clip.mkv"): { player: Player; states: State[] } {
 	const states: State[] = [];
 	const player = new VideoPlayer({
 		container: { offsetWidth: 640, offsetHeight: 360 } as HTMLDivElement,
 		source,
-		name: "clip.mkv",
+		name,
 		onChange: (s) => {
 			states.push(s);
 			if (s.status === "error") errors.push(s.error ?? "");
@@ -160,6 +166,7 @@ async function handBack(player: Player, at: number, play: boolean): Promise<void
 beforeEach(() => {
 	errors = [];
 	fake.calls.length = 0;
+	fake.file.startTime = BigInt(0);
 	vi.stubGlobal("location", { href: "http://localhost/" });
 	vi.stubGlobal("document", { addEventListener() {}, removeEventListener() {}, visibilityState: "visible" });
 	vi.stubGlobal(
@@ -267,5 +274,40 @@ describe("VideoPlayer: libmedia's calls in an order it takes", () => {
 		expect(errors).toEqual([]);
 		expect(player.current.status).toBe("paused");
 		expect(lib().clock).toBe(4_000);
+	});
+});
+
+describe("VideoPlayer: a file whose clock doesn't start at 0", () => {
+	const HOURS_2 = 7_200_000;
+
+	it("shows, seeks and resumes from the first frame of an MPEG recording", async () => {
+		fake.file.startTime = BigInt(HOURS_2 * 90);
+		const { player } = makePlayer("recording.TS");
+		await until(() => player.current.status === "ready");
+		player.resumeAt(8_000);
+		await player.play();
+		expect(lib().clock).toBe(HOURS_2 + 8_000);
+		await until(() => player.current.currentMs === 8_000);
+		await player.seek(20_000);
+		expect(lib().clock).toBe(HOURS_2 + 20_000);
+		lib().clock = HOURS_2 + 21_500;
+		await until(() => player.current.currentMs === 21_500);
+		expect(player.current.status).toBe("playing");
+		expect(errors).toEqual([]);
+	});
+
+	it("leaves other containers' clocks as they are", async () => {
+		fake.file.startTime = BigInt(3_000 * 90);
+		const player = await playing();
+		await player.seek(20_000);
+		expect(lib().clock).toBe(20_000);
+	});
+});
+
+describe("VideoPlayer: codecs libmedia's own list leaves out", () => {
+	it("plays those it ships a decoder for, and still asks libmedia about the rest", async () => {
+		const { player } = makePlayer();
+		await until(() => player.current.status === "ready");
+		expect([24, 70, 173, 86060].map((id) => lib().isCodecIdSupported(id))).toEqual([true, true, true, false]);
 	});
 });

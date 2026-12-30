@@ -36,6 +36,7 @@
 		"decode/pcm-simd.wasm": "916d998e855824d7aa3b2e940cd7163ce20d08c91385f87bf816e29b3d4b8008",
 		"decode/adpcm-simd.wasm": "4c29dfd513b6106a72b0e148c3e599fa78a99120631e216c5c2e42891a2297e1",
 		"resample/resample-simd.wasm": "e4db620d0878198bcb6b8fb16035a259208b739ace8c54a6507057b4f4c5c9dd",
-		"stretchpitch/stretchpitch-simd.wasm": "62d52214210a2e7f748cab6e18bbc1d854e76a5bc88df30449109dd6b83c9f91"
+		"stretchpitch/stretchpitch-simd.wasm": "62d52214210a2e7f748cab6e18bbc1d854e76a5bc88df30449109dd6b83c9f91",
+		"decode/rv-simd.wasm": "98f3888a5fde04b86dd0bfd2aa97c2563d99e8f49c6a5c280a49e2987ea235ef"
 	}
 }

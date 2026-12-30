@@ -1,17 +1,3 @@
-const AVI_FOURCCS = new Set(["xvid", "divx", "dx50", "fmp4"]);
-export const AVI_HEADER_BYTES = 1024 * 1024;
-
-export function fixAviFourcc(bytes: Uint8Array, offset: number, length = bytes.length): void {
-	const end = Math.min(length, AVI_HEADER_BYTES - offset);
-	for (let i = 0; i + 28 <= end; i++) {
-		if (bytes[i] !== 0x73 || bytes[i + 1] !== 0x74 || bytes[i + 2] !== 0x72 || bytes[i + 3] !== 0x66) continue;
-		if (bytes[i + 8] !== 40 || bytes[i + 9] !== 0 || bytes[i + 10] !== 0 || bytes[i + 11] !== 0) continue;
-		const tag = String.fromCharCode(bytes[i + 24], bytes[i + 25], bytes[i + 26], bytes[i + 27]);
-		if (!AVI_FOURCCS.has(tag)) continue;
-		for (let k = i + 24; k < i + 28; k++) if (bytes[k] >= 0x61 && bytes[k] <= 0x7a) bytes[k] -= 0x20;
-	}
-}
-
 export function webGpuFlickers(ua: string): boolean {
 	return /Linux/.test(ua) && !/Android/.test(ua) && /Chrom(?:e|ium)\//.test(ua);
 }
@@ -28,5 +14,25 @@ export function normalizeSubtitle(bytes: Uint8Array): Uint8Array {
 		}
 	}
 	text = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").replace(/\s*$/, "\n\n");
+	return new TextEncoder().encode(text);
+}
+
+const CUE_LINE = /^(?:.*-->|Dialogue:).*$/gm;
+const CUE_TIME = /(?:(\d+):)?(\d{2}):(\d{2})([.,])(\d{2,3})/g;
+
+/** Moves the start and end of every SRT, WebVTT or ASS cue later by `ms`. */
+export function shiftSubtitle(bytes: Uint8Array, ms: number): Uint8Array {
+	if (ms <= 0) return bytes;
+	const text = new TextDecoder().decode(bytes).replace(CUE_LINE, (line) => {
+		let times = 0;
+		return line.replace(CUE_TIME, (time, h: string | undefined, m: string, s: string, dot: string, fraction: string) => {
+			if (++times > 2) return time;
+			const at = ((Number(h ?? 0) * 60 + Number(m)) * 60 + Number(s)) * 1000 + Number(fraction.padEnd(3, "0")) + ms;
+			const two = (n: number) => String(Math.floor(n)).padStart(2, "0");
+			const hours = String(Math.floor(at / 3_600_000)).padStart(h?.length ?? 2, "0");
+			const rest = String(Math.floor(at % 1000)).padStart(3, "0").slice(0, fraction.length);
+			return `${hours}:${two((at / 60_000) % 60)}:${two((at / 1000) % 60)}${dot}${rest}`;
+		});
+	});
 	return new TextEncoder().encode(text);
 }
