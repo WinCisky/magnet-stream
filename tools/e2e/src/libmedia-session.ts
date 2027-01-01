@@ -5,7 +5,7 @@ import { chromium, type Browser, type Page } from "playwright-core";
 import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { freePort, startPeersStub } from "@magnet-stream/harness";
 import { mp4ToMkv } from "./mkv-from-mp4.ts";
-import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
+import { ROOT, buildSite, findChromium, openPage, reloadPage, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 import { PGS_BOX, PGS_CLIP } from "./pgs-clip.ts";
 import { trueHdClip } from "./truehd-clip.ts";
 
@@ -100,7 +100,7 @@ async function main(): Promise<void> {
 				},
 			});
 		});
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 		const box = page.locator('textarea[aria-label="Magnet link"]');
 		await box.waitFor({ timeout: 30_000 });
 		await box.click();
@@ -162,7 +162,7 @@ async function main(): Promise<void> {
 		const downloadControl = page.locator('[aria-label="Video player"] [aria-label="Download clip.mkv"]').first();
 		await waitUntil(async () => (await downloadControl.getAttribute("aria-disabled")) === null, 120_000, "the MKV was never complete");
 
-		await page.reload({ waitUntil: "domcontentloaded" });
+		await reloadPage(page);
 		await page.locator('[aria-label="Video player"][data-player="libmedia"]').waitFor({ state: "attached", timeout: 60_000 });
 		await waitUntil(
 			async () => Number(await page.locator('[role="slider"][aria-label="Seek"]').getAttribute("aria-valuemax", { timeout: 500 }).catch(() => 0)) > 0,
@@ -236,7 +236,7 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 	const context = await browser.newContext();
 	const page = await context.newPage();
 	try {
-		await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+		await openPage(page, pageUrl);
 		const box = page.locator('textarea[aria-label="Magnet link"]');
 		await box.waitFor({ timeout: 30_000 });
 		await box.click();
@@ -313,7 +313,7 @@ async function decoderChecks(browser: Browser, pageUrl: string, usePeer: (addr: 
 				if (pathname.endsWith(".wasm")) wasm.push(pathname);
 			});
 			await page.addInitScript(HEAR);
-			await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+			await openPage(page, pageUrl);
 			const box = page.locator('textarea[aria-label="Magnet link"]');
 			await box.waitFor({ timeout: 30_000 });
 			await box.click();

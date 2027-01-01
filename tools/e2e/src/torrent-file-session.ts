@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { makeTorrent, startFakeWebSeed, torrentFile, type FakeWebSeed } from "@magnet-stream/fake-peer";
 import { freePort, startPeersStub } from "@magnet-stream/harness";
-import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
+import { ROOT, buildSite, findChromium, openPage, reloadPage, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
 const MiB = 1024 * 1024;
 const LIST_MS = 5_000;
@@ -48,7 +48,7 @@ async function main(): Promise<void> {
 			if (url.pathname.endsWith("/metadata")) metadataRequests.push(url.pathname);
 			if (url.pathname === "/peers" && url.searchParams.has("ih")) peersRequests.push(url);
 		});
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 		await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 30_000 });
 
 		await page.getByTestId("torrent-file-input").setInputFiles({ name: "notes.torrent", mimeType: "application/x-bittorrent", buffer: Buffer.from("not bencode at all") });
@@ -77,7 +77,7 @@ async function main(): Promise<void> {
 
 		const servedBefore = seed.stats.served;
 		await page.waitForTimeout(16_000);
-		await page.reload({ waitUntil: "domcontentloaded" });
+		await reloadPage(page);
 		await page.locator("p", { hasText: "recovered" }).first().waitFor({ timeout: 30_000 });
 		check(metadataRequests.length === 0, `${metadataRequests.length} /metadata requests after the reload`);
 

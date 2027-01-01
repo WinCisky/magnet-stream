@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { chromium, type Locator, type Page } from "playwright-core";
 import { closedPort, freePort, startFakePlugin, type FakePlugin } from "@magnet-stream/harness";
 import { focused, startTlsFront, waitUntil, type TlsFront } from "./plugin-page.ts";
-import { ROOT, buildSite, findChromium, serveSite, waitFor } from "./site.ts";
+import { ROOT, buildSite, findChromium, openPage, serveSite, waitFor } from "./site.ts";
 import { PLUGINS_KEY as STORAGE_KEY } from "./stored-plugins.ts";
 
 const chromiumPath = findChromium();
@@ -97,7 +97,7 @@ async function main(): Promise<void> {
 		};
 		const asked = () => plugins.map((p) => p.requests.length);
 		const open = async (query = "?plugins", at: Page = page) => {
-			await at.goto(`${PAGE}${query}`, { waitUntil: "domcontentloaded" });
+			await openPage(at, `${PAGE}${query}`);
 			await at.getByRole("heading", { name: "Search plugins" }).waitFor({ timeout: 30_000 });
 		};
 
@@ -265,10 +265,10 @@ async function main(): Promise<void> {
 		await other.close();
 
 		// The addresses: the Library comes first, then the plugins; a search with no plugin on goes home.
-		await page.goto(`${PAGE}?plugins&library=saved`, { waitUntil: "domcontentloaded" });
+		await openPage(page, `${PAGE}?plugins&library=saved`);
 		await page.getByRole("heading", { name: "Library" }).waitFor({ timeout: 30_000 });
 		await open(`?magnet=${encodeURIComponent(`magnet:?xt=urn:btih:${"1".repeat(40)}`)}&plugins`);
-		await page.goto(`${PAGE}?q=films`, { waitUntil: "domcontentloaded" });
+		await openPage(page, `${PAGE}?q=films`);
 		await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 30_000 });
 		check(errors.length === 0, `the page threw: ${errors.join("; ")}`);
 

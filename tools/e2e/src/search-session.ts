@@ -7,7 +7,7 @@ import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { makeTorrent, startFakePeer, torrentFile, type FakePeer } from "@magnet-stream/fake-peer";
 import { closedPort, freePort, startFakePlugin, startPeersStub, type FakePlugin, type FakePluginOptions } from "@magnet-stream/harness";
 import { focused, startTlsFront, waitUntil, type TlsFront } from "./plugin-page.ts";
-import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
+import { ROOT, buildSite, findChromium, openPage, reloadPage, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 import { PLUGINS_KEY, storedPlugins } from "./stored-plugins.ts";
 
 const chromiumPath = findChromium();
@@ -180,7 +180,7 @@ async function main(): Promise<void> {
 			sockets.add(ws.url());
 			ws.on("close", () => sockets.delete(ws.url()));
 		});
-		await page.goto(`${PAGE}?q=${encodeURIComponent(FILMS)}`, { waitUntil: "domcontentloaded" });
+		await openPage(page, `${PAGE}?q=${encodeURIComponent(FILMS)}`);
 		await homeBox(page, "Magnet link").waitFor({ timeout: 30_000 });
 		await waitUntil(async () => !address(page).has("q"), "?q= with no plugin on keeps its address");
 		check((await placeholders(page)).join() === MAGNET_WORDS, `the placeholder went through ${JSON.stringify(await placeholders(page))}`);
@@ -190,7 +190,7 @@ async function main(): Promise<void> {
 		await page.getByText("Enter a valid magnet link.").waitFor({ timeout: 5_000 });
 
 		const other = await context.newPage();
-		await other.goto(`${PAGE}?plugins`, { waitUntil: "domcontentloaded" });
+		await openPage(other, `${PAGE}?plugins`);
 		await other.getByRole("textbox", { name: "Address of a plugin or a plugin list" }).fill(archive.manifestUrl);
 		await other.keyboard.press("Enter");
 		await other.getByTestId("found").getByRole("button", { name: "Add Fake plugin", exact: true }).click();
@@ -410,7 +410,7 @@ async function main(): Promise<void> {
 		await field(page).press("Enter");
 		await waitUntil(async () => asked(archive).slice(-2).every((a) => a === "search nothing at all"), "the same words again aren't asked for");
 		check((await page.evaluate(() => (globalThis as unknown as { history: { length: number } }).history.length)) === steps, "the same words again made another step in the history");
-		await page.reload({ waitUntil: "domcontentloaded" });
+		await reloadPage(page);
 		await page.getByText("No results for 'nothing at all'.").waitFor({ timeout: 30_000 });
 		check(asked(archive).slice(-3).every((a) => a === "search nothing at all"), "a reload doesn't search");
 		check((await placeholders(page)).length === 0, "the results show the home box first");
@@ -441,7 +441,7 @@ async function main(): Promise<void> {
 
 		// Late results: the list shows without them, and stays where it is when they arrive. On a phone.
 		const phone = await visit(WITH_LATE, { touch: true });
-		await phone.page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(phone.page, PAGE);
 		await homeBox(phone.page).waitFor({ timeout: 30_000 });
 		check((await placeholders(phone.page)).join() === SEARCH_WORDS, `the placeholder went through ${JSON.stringify(await placeholders(phone.page))}`);
 		await search(phone.page, FILMS);
@@ -457,7 +457,7 @@ async function main(): Promise<void> {
 
 		// Hostile plugins don't keep the others' results back, and nothing that they do later moves a row. On a phone.
 		const attacked = await visit(WITH_HOSTILE, { touch: true });
-		await attacked.page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(attacked.page, PAGE);
 		await homeBox(attacked.page).waitFor({ timeout: 30_000 });
 		const began = performance.now();
 		await search(attacked.page, FILMS);
@@ -486,7 +486,7 @@ async function main(): Promise<void> {
 
 		// Two searches in one tab's history, plugins changed in between: the kept rows are not shown for other plugins.
 		const changed = await visit(TWO);
-		await changed.page.goto(`${PAGE}?q=${encodeURIComponent(FILMS)}`, { waitUntil: "domcontentloaded" });
+		await openPage(changed.page, `${PAGE}?q=${encodeURIComponent(FILMS)}`);
 		await statusReads(changed.page, "41 results from 2 plugins", 30_000);
 		const setPlugins = (stored: string) =>
 			changed.page.evaluate(([key, value]) => {

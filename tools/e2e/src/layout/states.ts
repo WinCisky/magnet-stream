@@ -1,6 +1,7 @@
 import type { Locator, Page } from "playwright-core";
 import { fakeCast } from "../cast-fake.ts";
 import { plantSaved } from "../opfs-probe.ts";
+import { openPage, reloadPage } from "../site.ts";
 import type { Expected } from "./checks.ts";
 import { INSTALLED_PLUGINS, LONG_PLUGIN, type LayoutFixtures } from "./fixtures.ts";
 import { PLUGINS_KEY } from "../stored-plugins.ts";
@@ -38,14 +39,14 @@ const SAVE = { "mw-save-pieces": "on" };
 type Win = { navigator: { serviceWorker: { controller: unknown } } };
 
 async function home(page: Page, env: StateEnv): Promise<void> {
-	await page.goto(env.base, { waitUntil: "domcontentloaded" });
+	await openPage(page, env.base);
 	await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 30_000 });
 	await until(() => page.evaluate(() => (globalThis as unknown as Win).navigator.serviceWorker.controller !== null), 10_000).catch(() => {});
 }
 
 async function open(page: Page, env: StateEnv, params: Record<string, string>): Promise<void> {
 	await home(page, env);
-	await page.goto(`${env.base}?${new URLSearchParams(params)}`, { waitUntil: "domcontentloaded" });
+	await openPage(page, `${env.base}?${new URLSearchParams(params)}`);
 }
 
 const region = (page: Page) => page.locator('[aria-label="Video player"]');
@@ -107,7 +108,7 @@ async function library(page: Page, env: StateEnv, tab: "saved" | "history"): Pro
 	await page.getByRole("link", { name: "Home" }).click();
 	await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 30_000 });
 	await plantSaved(page, "e".repeat(40), { name: "Partial.Download.2023.1080p.BluRay.x265.mkv", pieceLength: 64 * 1024, pieces: 40, have: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] });
-	await page.goto(`${env.base}?library=${tab}`, { waitUntil: "domcontentloaded" });
+	await openPage(page, `${env.base}?library=${tab}`);
 	if (tab === "saved") await page.getByTestId("saved-summary").waitFor({ timeout: 30_000 });
 	else await page.getByRole("searchbox", { name: "Search the history" }).waitFor({ timeout: 30_000 });
 	await page.getByRole("listitem").first().waitFor({ timeout: 15_000 });
@@ -162,7 +163,7 @@ async function saved(page: Page, env: StateEnv, magnet: string): Promise<void> {
 	await complete(page);
 	await page.getByRole("link", { name: "Home" }).click();
 	await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 30_000 });
-	await page.goto(`${env.base}?library=saved`, { waitUntil: "domcontentloaded" });
+	await openPage(page, `${env.base}?library=saved`);
 	await page.getByTestId("saved-summary").waitFor({ timeout: 30_000 });
 	await page.getByRole("listitem").first().waitFor({ timeout: 15_000 });
 }
@@ -183,7 +184,7 @@ async function until(test: () => Promise<boolean>, timeoutMs: number): Promise<v
 }
 
 async function plugins(page: Page, env: StateEnv): Promise<void> {
-	await page.goto(`${env.base}?plugins`, { waitUntil: "domcontentloaded" });
+	await openPage(page, `${env.base}?plugins`);
 	await page.getByRole("heading", { name: "Search plugins" }).waitFor({ timeout: 30_000 });
 }
 
@@ -200,7 +201,7 @@ const WITH_PLUGINS = { [PLUGINS_KEY]: INSTALLED_PLUGINS };
 /** Starts the visit with the plugins of a search, so in search mode. */
 async function visit(page: Page, env: StateEnv, plugins: keyof LayoutFixtures["searches"], params: Record<string, string> = {}): Promise<void> {
 	await page.addInitScript(([key, value]) => globalThis.localStorage.setItem(key, value), [PLUGINS_KEY, env.fixtures.searches[plugins]] as const);
-	await page.goto(`${env.base}?${new URLSearchParams(params)}`, { waitUntil: "domcontentloaded" });
+	await openPage(page, `${env.base}?${new URLSearchParams(params)}`);
 }
 
 async function results(page: Page, env: StateEnv, plugins: keyof LayoutFixtures["searches"], status: string): Promise<void> {
@@ -482,7 +483,7 @@ export const STATES: LayoutState[] = [
 		enter: async (page, env) => {
 			await library(page, env, "history");
 			await page.evaluate(() => globalThis.localStorage.setItem("mw-incognito", "on"));
-			await page.reload({ waitUntil: "domcontentloaded" });
+			await reloadPage(page);
 			await page.getByText("Incognito is on: nothing is being added.").waitFor({ timeout: 15_000 });
 			await page.getByRole("listitem").first().waitFor({ timeout: 15_000 });
 		},

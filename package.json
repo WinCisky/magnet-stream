@@ -44,6 +44,7 @@
     "workerd": true
   },
   "overrides": {
-    "css-select": "^7.0.0"
+    "css-select": "^7.0.0",
+    "ws": "^8.23.4"
   }
 }

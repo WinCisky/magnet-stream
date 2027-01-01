@@ -5,7 +5,7 @@ import { chromium, type Locator, type Page } from "playwright-core";
 import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { freePort, startPeersStub } from "@magnet-stream/harness";
 import { plantSaved } from "./opfs-probe.ts";
-import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
+import { ROOT, buildSite, findChromium, openPage, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
 const chromiumPath = findChromium();
 if (!chromiumPath) {
@@ -62,7 +62,7 @@ async function main(): Promise<void> {
 			sockets++;
 			ws.on("close", () => sockets--);
 		});
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 
 		const tab = (name: "Saved" | "History") => page.getByRole("tab", { name, exact: true });
 		const selected = async (name: "Saved" | "History") => (await tab(name).getAttribute("aria-selected")) === "true";
@@ -193,14 +193,14 @@ async function main(): Promise<void> {
 		await shoot(page, "history-empty-incognito");
 		await page.evaluate(() => globalThis.localStorage.removeItem("mw-incognito"));
 
-		await page.goto(`${PAGE}?saved`, { waitUntil: "domcontentloaded" });
+		await openPage(page, `${PAGE}?saved`);
 		await waitUntil(async () => params().get("library") === "saved", 15_000, "?saved wasn't rewritten as ?library=saved");
 		check(await selected("Saved"), "?saved didn't open the Saved tab");
-		await page.goto(`${PAGE}?library=history`, { waitUntil: "domcontentloaded" });
+		await openPage(page, `${PAGE}?library=history`);
 		await tab("History").waitFor({ timeout: 15_000 });
 		await waitUntil(() => selected("History"), 10_000, "?library=history didn't open the History tab");
 
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 		await openLibrary(page);
 		const entered = await historyLength();
 		await tab("History").click();
@@ -214,7 +214,7 @@ async function main(): Promise<void> {
 		await waitUntil(() => selected("History"), 10_000, "forward returned to the Library on another tab");
 
 		// Left for the Library while it downloads, the player's torrent has no connection any more.
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 		await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 30_000 });
 		await paste(page, magnet(slow.infoHashHex, "slow.mkv"));
 		await page.getByTestId("progress-headline").filter({ hasText: /(?<!\d)[1-9]\d?\.\d/ }).waitFor({ timeout: 60_000 });

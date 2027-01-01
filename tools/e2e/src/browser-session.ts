@@ -6,7 +6,7 @@ import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { closedPort, freePort, startPeersStub } from "@magnet-stream/harness";
 import { DAMAGED, GENERIC, UNSUPPORTED } from "../../../apps/web/src/lib/player/errors.ts";
 import { pieceStore, plantLeftover, sweepResult } from "./opfs-probe.ts";
-import { ROOT, buildSite, cloudflareSockets, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
+import { ROOT, buildSite, cloudflareSockets, findChromium, openPage, reloadPage, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
 const BUDGET_PER_GB = 40;
 const MESSAGES_PER_REQUEST = 20;
@@ -62,7 +62,7 @@ async function main(): Promise<void> {
 			ws.on("framesent", () => entry.sent++);
 			ws.on("close", () => (entry.closed = true));
 		});
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 		const KEYS = { share: "mw-share-with-peers", save: "mw-save-pieces", incognito: "mw-incognito" } as const;
 		const ROWS = { share: /Share with peers/, save: /Save partial video chunks/, incognito: /Incognito/ } as const;
 		type Pref = keyof typeof KEYS;
@@ -96,12 +96,12 @@ async function main(): Promise<void> {
 		await turn("save", true);
 		await turn("incognito", true);
 		await closeMenu();
-		await page.reload({ waitUntil: "domcontentloaded" });
+		await reloadPage(page);
 		await openMenu();
 		for (const pref of Object.keys(KEYS) as Pref[]) check(await settle(pref, true), `the ${pref} setting (on) was not kept`);
 		await turn("incognito", false);
 		await closeMenu();
-		await page.reload({ waitUntil: "domcontentloaded" });
+		await reloadPage(page);
 		await openMenu();
 		check(await settle("share", true), "the Share with peers setting (on) was not kept");
 		check(await settle("save", true), "the save setting (on) was not kept");
@@ -187,7 +187,7 @@ async function main(): Promise<void> {
 		check(saved.names.join() === [`${ih}.data`, `${ih}.json`, `${ih}.map`].join(), `OPFS files: ${saved.names.join(" ")}`);
 		check(saved.bits === torrent.pieceCount, `OPFS map has ${saved.bits} of ${torrent.pieceCount} pieces`);
 		check(!saved.ephemeral, "the video opened with 'Save partial video chunks' on is recorded as ephemeral");
-		await page.reload({ waitUntil: "domcontentloaded" });
+		await reloadPage(page);
 		await page.getByRole("link", { name: "Library" }).click();
 		const entry = page.getByRole("button", { name: /clip\.mkv/ }).first();
 		await entry.waitFor({ timeout: 15_000 });
@@ -206,14 +206,14 @@ async function main(): Promise<void> {
 		const leecherBefore = { ...leecher.stats.received };
 		const leecherConnections = leecher.stats.connections;
 
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 		await openMenu();
 		check(await settle("share", true), "Share with peers (turned on earlier) is not on");
 		check(await settle("save", true), "Save partial video chunks (turned on earlier) is not on");
 		await turn("share", false);
 		await turn("save", false);
 		await closeMenu();
-		await page.reload({ waitUntil: "domcontentloaded" });
+		await reloadPage(page);
 		await openMenu();
 		check(await settle("share", false), "the Share with peers setting was not kept");
 		check(await settle("save", false), "the save setting (off) was not kept");
@@ -235,7 +235,7 @@ async function main(): Promise<void> {
 		const LEFT = "f".repeat(40);
 		await plantLeftover(page, LEFT);
 		const tab = await context.newPage();
-		await tab.goto(`${PAGE}?saved`, { waitUntil: "domcontentloaded" });
+		await openPage(tab, `${PAGE}?saved`);
 		const swept = await sweepResult(tab);
 		check(swept.deleted === 1 && swept.kept === 1, `the second tab's start sweep: ${JSON.stringify(swept)}`);
 		check((await pieceStore(tab, LEFT)).names.length === 0, "the second tab's start sweep left a killed tab's pieces");

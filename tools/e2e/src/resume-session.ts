@@ -5,7 +5,7 @@ import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { closedPort, freePort, startPeersStub } from "@magnet-stream/harness";
 import { pieceStore, plantLeftover, sweepResult } from "./opfs-probe.ts";
-import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
+import { ROOT, buildSite, findChromium, openPage, reloadPage, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
 const FILE_BYTES = 64 * 1024 * 1024;
 const RELOAD_AT_PERCENT = 15;
@@ -56,7 +56,7 @@ async function main(): Promise<void> {
 			if (url.pathname === "/peers" && url.searchParams.has("ih")) peersRequests.push(url.searchParams.get("ih")!);
 		});
 		await page.addInitScript(() => globalThis.localStorage.setItem("mw-save-pieces", "on"));
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 
 		await paste(page, magnet(film.infoHashHex, "film.mkv"));
 		await waitUntil(async () => (await percent(page)) >= RELOAD_AT_PERCENT, 120_000, "the film never got going");
@@ -69,7 +69,7 @@ async function main(): Promise<void> {
 		const metadataBefore = seeds.reduce((n, p) => n + p.stats.metadataRequests, 0);
 		check(peersBefore === 1, `expected 1 /peers request before the reload, got ${peersBefore}`);
 
-		await page.reload({ waitUntil: "domcontentloaded" });
+		await reloadPage(page);
 		try {
 			await page.getByText("· complete", { exact: false }).waitFor({ timeout: 180_000 });
 		} catch (e) {
@@ -114,7 +114,7 @@ async function main(): Promise<void> {
 		const has = (pieces: number[], want: number[]) => want.every((p) => pieces.includes(p));
 		const context = await browser.newContext();
 		const tabA = await context.newPage();
-		await tabA.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(tabA, PAGE);
 		await paste(tabA, magnet(ih, "show"));
 		await tabA.getByRole("button", { name: /ep1\.mkv/ }).first().click({ timeout: 60_000 });
 		await tabA.getByText("· complete", { exact: false }).waitFor({ timeout: 180_000 });
@@ -132,7 +132,7 @@ async function main(): Promise<void> {
 		await plantLeftover(tabA, LEFT);
 		check((await pieceStore(tabA, LEFT)).names.length === 3, "the leftover wasn't planted");
 		const tabB = await context.newPage();
-		await tabB.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(tabB, PAGE);
 		const sweptB = await sweepResult(tabB);
 		check(sweptB.deleted === 1 && sweptB.kept === 1, `the second tab's start sweep: ${JSON.stringify(sweptB)}`);
 		check((await pieceStore(tabB, LEFT)).names.length === 0, "the start sweep left a killed tab's pieces");
@@ -145,7 +145,7 @@ async function main(): Promise<void> {
 		await tabA.close().catch(() => {});
 		const tabC = await openAfterCrash(context, `${PAGE}favicon.svg`);
 		check(has((await pieceStore(tabC, ih)).pieces, EP1), "the killed tab's pieces were gone before the next start");
-		await tabC.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(tabC, PAGE);
 		const sweptC = await sweepResult(tabC);
 		check(sweptC.deleted === 1 && sweptC.kept === 0, `the next start's sweep: ${JSON.stringify(sweptC)}`);
 		check((await pieceStore(tabC, ih)).names.length === 0, "the next start didn't sweep the killed tab's pieces");

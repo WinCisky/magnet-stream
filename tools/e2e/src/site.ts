@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { extname, join, resolve } from "node:path";
-import { chromium } from "playwright-core";
+import { chromium, type Page } from "playwright-core";
 import { closedPort, startVpsGateway, startWranglerDev, type WranglerDev } from "@magnet-stream/harness";
 
 export const ROOT = new URL("../../../", import.meta.url).pathname;
@@ -103,6 +103,22 @@ export function serveSite(dir: string, port: number): Promise<Server> {
 		res.end(readFileSync(file));
 	});
 	return new Promise((ok) => server.listen(port, "localhost", () => ok(server)));
+}
+
+/** Opens a page of the site, and waits until it answers to clicks and keys. */
+export async function openPage(page: Page, url: string): Promise<void> {
+	await page.goto(url, { waitUntil: "domcontentloaded" });
+	await interactive(page);
+}
+
+export async function reloadPage(page: Page): Promise<void> {
+	await page.reload({ waitUntil: "domcontentloaded" });
+	await interactive(page);
+}
+
+/** The page is prerendered: until its scripts have run, what it shows does nothing. Astro then takes `ssr` off. */
+async function interactive(page: Page): Promise<void> {
+	await page.locator("astro-island:not([ssr])").waitFor({ state: "attached", timeout: 30_000 });
 }
 
 export async function waitFor(url: string, timeoutMs: number): Promise<void> {

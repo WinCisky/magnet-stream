@@ -7,7 +7,7 @@ import { freePort, startPeersStub } from "@magnet-stream/harness";
 import { fakeCast, installFakeCast, type Call } from "./cast-fake.ts";
 import { mp4ToMkv } from "./mkv-from-mp4.ts";
 import { spreadSamples } from "./mp4-spread.ts";
-import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
+import { ROOT, buildSite, findChromium, openPage, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
 const FIXTURE = new URL("../fixtures/clip-vp9.mp4", import.meta.url);
 const DEVICE = "Living Room TV";
@@ -160,7 +160,7 @@ async function main(): Promise<void> {
 			};
 		};
 
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 		await waitUntil(() => page.evaluate(() => (globalThis as unknown as { navigator: { serviceWorker: { controller: unknown } } }).navigator.serviceWorker.controller !== null), 10_000, "the streaming worker never took control");
 		await paste(page, torrent.magnet);
 		await page.locator('button.size-16[aria-label="Play"]').click({ timeout: 60_000 });

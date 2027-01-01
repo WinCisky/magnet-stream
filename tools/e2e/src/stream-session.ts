@@ -6,7 +6,7 @@ import { chromium, type Browser, type Page } from "playwright-core";
 import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { freePort, startPeersStub } from "@magnet-stream/harness";
 import { spreadSamples } from "./mp4-spread.ts";
-import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
+import { ROOT, buildSite, findChromium, openPage, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
 const FIXTURE = new URL("../fixtures/clip-vp9.mp4", import.meta.url);
 const DURATION_S = 40;
@@ -72,7 +72,7 @@ async function main(): Promise<void> {
 			streamed.push({ status: res.status(), range: res.request().headers()["range"] ?? null, contentRange: h["content-range"] ?? null, type: h["content-type"] ?? null, ranges: h["accept-ranges"] ?? null });
 		});
 
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 		check(await page.evaluate(() => (globalThis as unknown as Win).crossOriginIsolated), "the page isn't cross-origin isolated on its first load");
 		await waitUntil(() => page.evaluate(() => (globalThis as unknown as Win).navigator.serviceWorker.controller !== null), 10_000, "the streaming worker never took control");
 		const workers = await page.evaluate(async () => {
@@ -465,7 +465,7 @@ async function subtitleChecks(browser: Browser, pageUrl: string, content: Uint8A
 		try {
 			if (!keeps) await context.addInitScript(() => void delete (globalThis as unknown as { StorageManager: { prototype: { getDirectory?: unknown } } }).StorageManager.prototype.getDirectory);
 			const page = await context.newPage();
-			await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+			await openPage(page, pageUrl);
 			await waitUntil(() => page.evaluate(() => (globalThis as unknown as Win).navigator.serviceWorker.controller !== null), 10_000, "subtitles: the streaming worker never took control");
 			const box = page.locator('textarea[aria-label="Magnet link"]');
 			await box.waitFor({ timeout: 30_000 });
@@ -511,7 +511,7 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 		if (shots) await page.waitForTimeout(400).then(() => page.screenshot({ path: join(shots, name) }));
 	};
 	try {
-		await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+		await openPage(page, pageUrl);
 		await waitUntil(() => page.evaluate(() => (globalThis as unknown as Win).navigator.serviceWorker.controller !== null), 10_000, "speed: the streaming worker never took control");
 		const box = page.locator('textarea[aria-label="Magnet link"]');
 		await box.waitFor({ timeout: 30_000 });
@@ -673,7 +673,7 @@ async function speedChecks(browser: Browser, pageUrl: string, magnet: string, bi
 		for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowLeft");
 		const lowered = await volumeOf();
 		check(Math.abs(lowered.volume - 0.7) < 1e-9 && lowered.kept === "0.7", `volume after ← ×6: ${JSON.stringify(lowered)}, expected 0.7 kept`);
-		await page.goto(pageUrl, { waitUntil: "domcontentloaded" });
+		await openPage(page, pageUrl);
 		await box.waitFor({ timeout: 30_000 });
 		await box.click();
 		await page.keyboard.insertText(magnet);

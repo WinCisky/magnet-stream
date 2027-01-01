@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { makeTorrent, startFakeWebSeed, type FakeWebSeed } from "@magnet-stream/fake-peer";
 import { freePort, startPeersStub } from "@magnet-stream/harness";
-import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
+import { ROOT, buildSite, findChromium, openPage, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
 const MiB = 1024 * 1024;
 
@@ -44,7 +44,7 @@ async function main(): Promise<void> {
 
 		const browser = await chromium.launch({ executablePath: chromiumPath, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
 		const page = await browser.newPage({ acceptDownloads: true });
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 		check(await page.evaluate(() => (globalThis as unknown as { crossOriginIsolated: boolean }).crossOriginIsolated), "the page is not cross-origin isolated");
 
 		const started = Date.now();

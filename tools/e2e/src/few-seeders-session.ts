@@ -5,7 +5,7 @@ import { chromium, type Page } from "playwright-core";
 import { makeTorrent, startFakePeer, type FakePeer, type FakeTorrent } from "@magnet-stream/fake-peer";
 import { freePort, startFakeTracker, startPeersStub, startVpsGateway, startWranglerDev, type FakeTracker, type StubLine, type WranglerDev } from "@magnet-stream/harness";
 import { spreadSamples } from "./mp4-spread.ts";
-import { ROOT, buildSite, findChromium, serveSite, waitFor, type SiteGateway } from "./site.ts";
+import { ROOT, buildSite, findChromium, openPage, serveSite, waitFor, type SiteGateway } from "./site.ts";
 
 const FIXTURE = new URL("../fixtures/clip-vp9.mp4", import.meta.url);
 const ESCALATE_AFTER_S = 6;
@@ -74,7 +74,7 @@ async function main(): Promise<void> {
 		page.on("websocket", (ws) => sockets.push(ws.url()));
 		const vpsHost = new URL(vps.url).host;
 		const toVps = () => sockets.filter((u) => new URL(u).host === vpsHost);
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 
 		let started = Date.now();
 		await paste(page, magnetOf(late));

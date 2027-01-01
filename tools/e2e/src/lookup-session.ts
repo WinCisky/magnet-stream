@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { makeTorrent, startFakePeer, type FakePeer, type FakeTorrent } from "@magnet-stream/fake-peer";
 import { closedPort, freePort, startPeersStub, type StubLine } from "@magnet-stream/harness";
-import { ROOT, buildSite, cloudflareSockets, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
+import { ROOT, buildSite, cloudflareSockets, findChromium, openPage, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
 const FAIL_FAST_MS = 15_000;
 
@@ -74,7 +74,7 @@ async function main(): Promise<void> {
 			sockets.push(entry);
 			ws.on("close", () => (entry.closed = true));
 		});
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 
 		await paste(page, magnet(fromVps));
 		await listed(page, "vpsep1.mkv");

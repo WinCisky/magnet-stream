@@ -6,7 +6,7 @@ import { makeTorrent, startFakePeer } from "@magnet-stream/fake-peer";
 import { freePort, startPeersStub } from "@magnet-stream/harness";
 import { fakeCast, installFakeCast } from "./cast-fake.ts";
 import { mp4ToMkv } from "./mkv-from-mp4.ts";
-import { ROOT, buildSite, findChromium, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
+import { ROOT, buildSite, findChromium, openPage, reloadPage, serveSite, startSiteGateway, waitFor, type SiteGateway } from "./site.ts";
 
 const FIXTURE = new URL("../fixtures/clip-vp9.mp4", import.meta.url);
 const DEVICE = "Living Room TV";
@@ -88,14 +88,14 @@ async function main(): Promise<void> {
 
 		const open = async (first: boolean) => {
 			if (first) {
-				await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+				await openPage(page, PAGE);
 				const box = page.locator('textarea[aria-label="Magnet link"]');
 				await box.waitFor({ timeout: 30_000 });
 				await box.click();
 				await page.keyboard.insertText(torrent.magnet);
 				await page.locator('button[aria-label="Search"]').click();
 			} else {
-				await page.reload({ waitUntil: "domcontentloaded" });
+				await reloadPage(page);
 			}
 			await page.locator('[aria-label="Video player"][data-player="libmedia"]').waitFor({ state: "attached", timeout: 60_000 });
 			await waitUntil(

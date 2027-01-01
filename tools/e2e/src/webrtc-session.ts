@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { makeTorrent, startFakePeer, type FakePeer } from "@magnet-stream/fake-peer";
 import { closedPort, freePort, startFakeWsTracker, startPeersStub, startWsTcpBridge, type FakeWsTracker, type WsTcpBridge } from "@magnet-stream/harness";
-import { ROOT, buildSite, findChromium, serveSite, waitFor } from "./site.ts";
+import { ROOT, buildSite, findChromium, openPage, serveSite, waitFor } from "./site.ts";
 
 const REMOTE_SEED = new URL("../fixtures/webrtc-remote-seed.js", import.meta.url).pathname;
 
@@ -55,7 +55,7 @@ async function main(): Promise<void> {
 		const page = await browser.newPage();
 		const sockets: string[] = [];
 		page.on("websocket", (ws) => sockets.push(ws.url()));
-		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await openPage(page, PAGE);
 		const never = ["udp://127.0.0.1:1/announce", "https://127.0.0.1:1/announce", "ws://192.0.2.1:9/announce"];
 		const magnet = `magnet:?xt=urn:btih:${torrent.infoHashHex}&dn=${torrent.name}&tr=${encodeURIComponent(tracker.url)}${never.map((t) => `&tr=${encodeURIComponent(t)}`).join("")}`;
 		const started = Date.now();
