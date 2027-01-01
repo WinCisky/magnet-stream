@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from "svelte";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
-	import HouseIcon from "@lucide/svelte/icons/house";
 	import ListVideoIcon from "@lucide/svelte/icons/list-video";
 	import XIcon from "@lucide/svelte/icons/x";
 	import { Button } from "$lib/components/ui/button/index.js";
@@ -55,7 +54,6 @@
 		knownMeta = null,
 		seeders,
 		onSelect,
-		onHome,
 	}: {
 		file: TorrentFile;
 		fileIndex: number;
@@ -68,7 +66,6 @@
 		knownMeta?: Metainfo | null;
 		seeders: number;
 		onSelect: (index: number) => void;
-		onHome: () => void;
 	} = $props();
 
 	const folders = $derived(file.path.split("/").slice(0, -1).join(" / "));
@@ -200,6 +197,9 @@
 			status: busy ? `${textSnapshot?.message ?? "Starting"}…` : null,
 		};
 	});
+
+	/** What the percent takes the room of: a dash, while it isn't known, that of the "0.0" to come. */
+	const percentRoom = $derived(view.percent === UNKNOWN ? "0.0" : view.percent);
 
 	function mbits(bytesPerSecond: number): string {
 		return ((bytesPerSecond * 8) / 1e6).toFixed(1);
@@ -357,19 +357,6 @@
 {/snippet}
 
 <PageShell>
-	{#snippet actions()}
-		<Button variant="outline" size="icon-sm" onclick={onHome} aria-label="Home" title="Home">
-			<HouseIcon />
-		</Button>
-		{#if files.length > 1}
-			<Button variant="outline" size="sm" onclick={openPicker} aria-label={`Other videos (${files.length})`}>
-				<ListVideoIcon />
-				<span class="max-sm:sr-only">Other videos</span>
-				<span class="text-muted-foreground tabular-nums">{files.length}</span>
-			</Button>
-		{/if}
-	{/snippet}
-
 	<div class="md:mt-3">
 		{#if playerReady}
 			<VideoPlayer
@@ -390,20 +377,31 @@
 		{/if}
 	</div>
 
-	<div class="mx-auto flex w-full max-w-3xl flex-col gap-2">
-		<div class="text-center" data-testid="title-block">
+	<div class="flex flex-col gap-2">
+		<div data-testid="title-block">
 			{#if folders}<p class="text-sm text-muted-foreground"><FileName name={folders} /></p>{/if}
 			<p class="text-lg font-medium"><FileName name={baseName} /></p>
 		</div>
 
 		<div class="flex flex-col gap-5" data-testid="progress-block">
-			<div class="flex items-center justify-center gap-x-3" data-testid="progress-headline">
-				<!-- One line of text: the speed shares the baseline, size, colour and spacing of "recovered". The percent has a fixed width for "100.0", right-aligned: the line doesn't move from 0.0 to 100.0 %. -->
+			<div class="flex flex-wrap items-center gap-x-4 gap-y-2" data-testid="progress-headline">
+				<!--
+					One line of text: the speed shares the baseline, size, colour and spacing of "recovered". The percent
+					starts on the video's left edge, so what it lacks of "100.0" is kept, unseen, after "recovered": the
+					speed and the button don't move from 0.0 to 100.0 %.
+				-->
 				<p class="text-2xl font-semibold tabular-nums whitespace-nowrap">
-					<span class="inline-block min-w-[5ch] text-right">{view.percent}</span>&nbsp;%
-					<span class="text-sm font-normal text-muted-foreground">recovered</span>
+					{#if view.percent === UNKNOWN}<span class="relative"><span class="absolute left-0">{UNKNOWN}</span><span class="invisible" aria-hidden="true">{percentRoom}</span></span>{:else}{view.percent}{/if}&nbsp;%
+					<span class="text-sm font-normal text-muted-foreground">recovered</span><span class="invisible" aria-hidden="true">{"100.0".slice(0, -percentRoom.length)}</span>
 					<SpeedTag health={textHealth} swarm={textSnapshot?.phase === "recovering" ? textSnapshot.health : null} />
 				</p>
+				{#if files.length > 1}
+					<Button variant="outline" size="sm" onclick={openPicker} aria-label={`Other videos (${files.length})`}>
+						<ListVideoIcon />
+						Other videos
+						<span class="text-muted-foreground tabular-nums">{files.length}</span>
+					</Button>
+				{/if}
 			</div>
 
 			{#if snapshot && snapshot.states.length > 0}
@@ -412,7 +410,7 @@
 				<div class="h-24"></div>
 			{/if}
 
-			<ul class="flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+			<ul class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
 				{#each LEGEND as item (item.state)}
 					<li class="flex items-center gap-1.5">
 						<span class="inline-block size-2.5 rounded-[2px]" style:background-color={colors.pieces[item.state]}></span>
@@ -433,7 +431,7 @@
 				{/if}
 			</ul>
 
-			<div class="flex flex-col gap-1 text-center text-xs text-muted-foreground tabular-nums">
+			<div class="flex flex-col gap-1 text-xs text-muted-foreground tabular-nums">
 				<p>
 					<span class="whitespace-nowrap">{view.pieces}<span class="max-sm:hidden">&nbsp;pieces of {view.pieceSize}</span></span>&nbsp;·{" "}
 					<span class="whitespace-nowrap">{view.sizes}</span>&nbsp;·{" "}
@@ -449,7 +447,7 @@
 					{@render fields(view.requestFields)}
 				</p>
 				<p
-					class="flex min-h-4 min-w-0 items-center justify-center gap-1.5"
+					class="flex min-h-4 min-w-0 items-center gap-1.5"
 					class:text-destructive={view.errors.length > 0}
 					title={view.errors.length > 0 ? view.errors.join(" · ") : undefined}
 				>

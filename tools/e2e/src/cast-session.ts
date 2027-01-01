@@ -422,7 +422,7 @@ async function main(): Promise<void> {
 		check((await castButton.count()) === 0, "the Cast button shows for a file the receiver refused");
 
 		const made = (await fake.view()).created;
-		await page.getByRole("button", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		check((await fake.calls("dispose")).length === 1, "leaving the video didn't dispose of its adapter");
 		await paste(page, mp4.magnet);
 		await page.locator('video[src^="/stream/"]').waitFor({ state: "attached", timeout: 60_000 });
@@ -451,7 +451,7 @@ async function main(): Promise<void> {
 		await region.hover();
 		check((await control.getAttribute("data-cast-button")) === "hidden" && (await castButton.count()) === 0, "the Cast button shows for an MP4 the receiver refused");
 
-		await page.getByRole("button", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		await page.getByRole("button", { name: "Diagnostics" }).click();
 		const metrics = page.getByTestId("cast-metrics");
 		await metrics.waitFor({ timeout: 10_000 });

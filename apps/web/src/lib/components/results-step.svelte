@@ -2,7 +2,6 @@
 	import { tick, untrack } from "svelte";
 	import ArrowUpDownIcon from "@lucide/svelte/icons/arrow-up-down";
 	import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
-	import HouseIcon from "@lucide/svelte/icons/house";
 	import ListFilterIcon from "@lucide/svelte/icons/list-filter";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import RotateCwIcon from "@lucide/svelte/icons/rotate-cw";
@@ -33,7 +32,6 @@
 		onFilter,
 		onMore,
 		onRetry,
-		onHome,
 	}: {
 		search: ShownSearch;
 		picked: Picked | null;
@@ -46,7 +44,6 @@
 		onMore: () => void;
 		/** Asks the plugins that failed again. */
 		onRetry: () => void;
-		onHome: () => void;
 	} = $props();
 
 	let typed = $state("");
@@ -145,12 +142,6 @@
 {/snippet}
 
 <PageShell>
-	{#snippet actions()}
-		<Button variant="outline" size="icon-sm" onclick={onHome} aria-label="Home" title="Home">
-			<HouseIcon />
-		</Button>
-	{/snippet}
-
 	<h1 bind:this={title} tabindex="-1" class="text-lg font-medium outline-none">Search results</h1>
 
 	<div class="flex flex-col gap-2">

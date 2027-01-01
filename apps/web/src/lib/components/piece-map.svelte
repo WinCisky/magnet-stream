@@ -125,7 +125,7 @@
 		bind:this={canvas}
 		style:width="{drawnWidth}px"
 		style:height="{layout.height}px"
-		class="mx-auto block"
+		class="block"
 		role="img"
 		aria-label="Piece map: {snapshot.verifiedPieces} of {count} pieces recovered"
 		onpointermove={onPointerMove}

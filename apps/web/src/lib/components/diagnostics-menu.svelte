@@ -127,13 +127,12 @@
 <DropdownMenu.Root onOpenChange={refresh}>
 	<DropdownMenu.Trigger>
 		{#snippet child({ props })}
-			<Button {...props} variant="outline" size="sm-collapse" disabled={busy} aria-label="Diagnostics">
+			<Button {...props} variant="ghost" size="icon-sm" disabled={busy} aria-label="Diagnostics" title="Diagnostics">
 				<ActivityIcon />
-				<span class="max-sm:sr-only">Diagnostics</span>
 			</Button>
 		{/snippet}
 	</DropdownMenu.Trigger>
-	<DropdownMenu.Content align="start" class="w-72">
+	<DropdownMenu.Content align="end" class="w-72">
 		<DropdownMenu.Label class="flex flex-col gap-1 font-normal">
 			<span>
 				Anonymous measurements of how each part of the app performs for you. They stay in this browser until you

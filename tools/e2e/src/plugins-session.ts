@@ -174,7 +174,7 @@ async function main(): Promise<void> {
 		await field.press("Enter");
 		await page.waitForTimeout(300);
 		check(local.requests.length === before + 1, `a second press while loading made ${local.requests.length - before} requests`);
-		await page.getByRole("button", { name: "Back" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		await page.getByRole("textbox", { name: "Search for a video" }).waitFor({ timeout: 10_000 });
 		await waitUntil(async () => local.requests.at(-1)!.aborted, "leaving the page didn't give the request up");
 		await page.goBack();

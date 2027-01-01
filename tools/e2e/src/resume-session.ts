@@ -82,13 +82,13 @@ async function main(): Promise<void> {
 		check(metadataAfter === metadataBefore, `the resumed session fetched the metadata again (${metadataAfter - metadataBefore} requests)`);
 		check((await mapBits(page, film.infoHashHex)) === film.pieceCount, "the film's pieces aren't all saved");
 
-		await page.getByRole("button", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		await paste(page, magnet(show.infoHashHex, "show"));
 		const ep1 = page.getByRole("button", { name: /ep1\.mkv/ }).first();
 		await ep1.waitFor({ timeout: 60_000 });
 		await waitUntil(async () => (await memory(page, show.infoHashHex)).info, 10_000, "the looked-up metadata wasn't kept");
 		const showMetadata = showPeer.stats.metadataRequests;
-		await page.getByRole("button", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		const started = Date.now();
 		await paste(page, magnet(show.infoHashHex, "show"));
 		await ep1.waitFor({ timeout: 10_000 });
@@ -99,8 +99,8 @@ async function main(): Promise<void> {
 		const saved = await memory(page, show.infoHashHex);
 		check(!saved.saved, "a magnet only looked up is marked saved");
 
-		await page.getByRole("button", { name: "Home" }).click();
-		await page.getByRole("button", { name: "Library" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Library" }).click();
 		await page.getByRole("button", { name: "Delete film.mkv" }).click();
 		await page.waitForTimeout(500);
 		await page.getByRole("button", { name: "Delete", exact: true }).click();
@@ -153,9 +153,9 @@ async function main(): Promise<void> {
 		await tabC.getByRole("button", { name: /ep1\.mkv/ }).first().click({ timeout: 60_000 });
 		await tabC.getByText("· complete", { exact: false }).waitFor({ timeout: 180_000 });
 		check(has((await pieceStore(tabC, ih)).pieces, EP1), "ep1's pieces aren't in OPFS while it is open");
-		await tabC.getByRole("button", { name: "Home" }).click();
+		await tabC.getByRole("link", { name: "Home" }).click();
 		await waitUntil(async () => (await pieceStore(tabC, ih)).names.length === 0, 15_000, "pieces left after closing the video with saving off");
-		await tabC.getByRole("button", { name: "Library" }).click();
+		await tabC.getByRole("link", { name: "Library" }).click();
 		await tabC.getByText("Nothing saved yet. Turn on 'Save partial video chunks' in Preferences to keep what you watch.").waitFor({ timeout: 10_000 });
 		await context.close();
 		await browser.close();

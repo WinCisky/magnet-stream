@@ -101,10 +101,10 @@ async function control(page: Page, control: Locator, force = false): Promise<voi
 async function library(page: Page, env: StateEnv, tab: "saved" | "history"): Promise<void> {
 	await video(page, env, env.fixtures.magnets.fast);
 	await complete(page);
-	await page.getByRole("button", { name: "Home" }).click();
+	await page.getByRole("link", { name: "Home" }).click();
 	await open(page, env, { magnet: env.fixtures.magnets.show });
-	await page.getByRole("heading", { level: 1 }).waitFor({ timeout: 60_000 });
-	await page.getByRole("button", { name: "Home" }).click();
+	await page.getByText(/\d+ videos · pick one/).waitFor({ timeout: 60_000 });
+	await page.getByRole("link", { name: "Home" }).click();
 	await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 30_000 });
 	await plantSaved(page, "e".repeat(40), { name: "Partial.Download.2023.1080p.BluRay.x265.mkv", pieceLength: 64 * 1024, pieces: 40, have: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] });
 	await page.goto(`${env.base}?library=${tab}`, { waitUntil: "domcontentloaded" });
@@ -160,7 +160,7 @@ async function menu(page: Page, trigger: Locator): Promise<void> {
 async function saved(page: Page, env: StateEnv, magnet: string): Promise<void> {
 	await video(page, env, magnet);
 	await complete(page);
-	await page.getByRole("button", { name: "Home" }).click();
+	await page.getByRole("link", { name: "Home" }).click();
 	await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 30_000 });
 	await page.goto(`${env.base}?library=saved`, { waitUntil: "domcontentloaded" });
 	await page.getByTestId("saved-summary").waitFor({ timeout: 30_000 });
@@ -224,11 +224,11 @@ const clearTrash = (page: Page) => page.locator('button[data-confirm-delete]', {
 const diagnosticsDelete = (page: Page) => page.getByRole("menuitem", { name: "Delete diagnostics" });
 
 const t = (kind: string, name: string | RegExp, variant?: string): Expected => (variant ? { kind, name, variant } : { kind, name });
-const HOME_TOP = [t("button", "Library"), t("button", "Diagnostics"), t("button", "Toggle theme")];
-const LIBRARY_TOP = [t("button", "Back"), t("button", "Toggle theme"), t("tab", "Saved"), t("tab", "History")];
-const PLAYER_TOP = [t("button", "Home"), t("button", "Toggle theme")];
-const PLUGINS_TOP = [t("button", "Back"), t("button", "Toggle theme"), t("input", "Address of a plugin or a plugin list"), t("button", /^Find$/)];
-const RESULTS_TOP = [t("button", "Home"), t("button", "Toggle theme"), t("searchbox", "Search for a video"), t("button", /^Search$/)];
+/** The bar of every page. */
+const TOP_BAR = [t("a", "Home"), t("a", "Library"), t("button", "Diagnostics"), t("button", "Toggle theme")];
+const LIBRARY_TOP = [...TOP_BAR, t("tab", "Saved"), t("tab", "History")];
+const PLUGINS_TOP = [...TOP_BAR, t("input", "Address of a plugin or a plugin list"), t("button", /^Find$/)];
+const RESULTS_TOP = [...TOP_BAR, t("searchbox", "Search for a video"), t("button", /^Search$/)];
 const RESULTS_LIST = [t("button", "Filter"), t("button", /^Sort: Seeders/), t("button", /^Night of the Living Dead/), t("button", /^Nosferatu/)];
 const installedRow = (name: string) => [t("button", name), t("switch", `Use ${name}`), t("button", `Remove ${name}`)];
 const bar = (v: Viewport, download: "a" | "link") => [
@@ -242,11 +242,11 @@ const bar = (v: Viewport, download: "a" | "link") => [
 const MENU_HOME = (name: string) => [t("menuitem", name)];
 
 export const STATES: LayoutState[] = [
-	{ name: "home-idle", area: "home", expect: () => [...HOME_TOP, t("textarea", "Magnet link"), t("button", "Open a .torrent file"), t("button", "Preferences"), t("button", "Search plugins")], enter: home },
+	{ name: "home-idle", area: "home", expect: () => [...TOP_BAR, t("textarea", "Magnet link"), t("button", "Open a .torrent file"), t("button", "Preferences"), t("button", "Search plugins")], enter: home },
 	{
 		name: "home-looking-up",
 		area: "home",
-		expect: () => [...HOME_TOP, t("button", "Preferences")],
+		expect: () => [...TOP_BAR, t("button", "Preferences")],
 		enter: async (page, env) => {
 			await open(page, env, { magnet: env.fixtures.magnets.waiting });
 			await page.getByTestId("lookup-progress").filter({ hasText: "Looking for the file list" }).waitFor({ timeout: 30_000 });
@@ -255,7 +255,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "home-error",
 		area: "home",
-		expect: () => [...HOME_TOP, t("textarea", "Magnet link"), t("button", "Retry")],
+		expect: () => [...TOP_BAR, t("textarea", "Magnet link"), t("button", "Retry")],
 		enter: async (page, env) => {
 			await open(page, env, { magnet: env.fixtures.magnets.dead });
 			await page.getByTestId("lookup-error").waitFor({ timeout: 45_000 });
@@ -264,7 +264,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "home-error-nobody",
 		area: "home",
-		expect: () => [...HOME_TOP, t("textarea", "Magnet link"), t("button", "Retry")],
+		expect: () => [...TOP_BAR, t("textarea", "Magnet link"), t("button", "Retry")],
 		enter: async (page, env) => {
 			await open(page, env, { magnet: env.fixtures.magnets.unshared });
 			await page.getByTestId("lookup-error").filter({ hasText: "Nobody reachable is sharing this torrent" }).waitFor({ timeout: 45_000 });
@@ -285,7 +285,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "home-search",
 		area: "home",
-		expect: () => [...HOME_TOP, t("textarea", "Search for a video"), t("button", "Open a .torrent file"), t("button", "Preferences"), t("button", "Search plugins, 2 on")],
+		expect: () => [...TOP_BAR, t("textarea", "Search for a video"), t("button", "Open a .torrent file"), t("button", "Preferences"), t("button", "Search plugins, 2 on")],
 		enter: async (page, env) => {
 			await visit(page, env, "films");
 			await page.getByRole("button", { name: "Search plugins, 2 on" }).waitFor({ timeout: 30_000 });
@@ -294,7 +294,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "home-search-magnet-error",
 		area: "home",
-		expect: () => [...HOME_TOP, t("textarea", "Search for a video"), t("button", "Search plugins, 2 on"), t("button", "Retry")],
+		expect: () => [...TOP_BAR, t("textarea", "Search for a video"), t("button", "Search plugins, 2 on"), t("button", "Retry")],
 		enter: async (page, env) => {
 			await visit(page, env, "films", { magnet: env.fixtures.magnets.dead });
 			await page.getByTestId("lookup-error").waitFor({ timeout: 45_000 });
@@ -570,7 +570,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "file-select",
 		area: "select",
-		expect: () => [...PLAYER_TOP, t("searchbox", "Filter videos by name"), t("button", "Expand all"), t("button", "Collapse all"), t("button", /^Season 1/), t("button", /^Trailer\.mkv/)],
+		expect: () => [...TOP_BAR, t("searchbox", "Filter videos by name"), t("button", "Expand all"), t("button", "Collapse all"), t("button", /^Season 1/), t("button", /^Trailer\.mkv/)],
 		enter: async (page, env) => {
 			await open(page, env, { magnet: env.fixtures.magnets.show });
 			await page.getByRole("searchbox", { name: "Filter videos by name" }).waitFor({ timeout: 60_000 });
@@ -579,7 +579,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "file-select-filtered",
 		area: "select",
-		expect: () => [...PLAYER_TOP, t("searchbox", "Filter videos by name"), t("button", /^The\.Show\.2024\.S01E01/)],
+		expect: () => [...TOP_BAR, t("searchbox", "Filter videos by name"), t("button", /^The\.Show\.2024\.S01E01/)],
 		enter: async (page, env) => {
 			await open(page, env, { magnet: env.fixtures.magnets.show });
 			await page.getByRole("searchbox", { name: "Filter videos by name" }).fill("E0");
@@ -590,7 +590,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "player-loading",
 		area: "player",
-		expect: () => [...PLAYER_TOP, t("button", "Play")],
+		expect: () => [...TOP_BAR, t("button", "Play")],
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.stalled);
 			await speedTag(page, "measuring").waitFor({ timeout: 10_000 });
@@ -600,7 +600,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "player-playing",
 		area: "player",
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "link")],
+		expect: (v) => [...TOP_BAR, ...bar(v, "link")],
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.paced);
 			await play(page);
@@ -611,7 +611,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "player-complete",
 		area: "player",
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "a")],
+		expect: (v) => [...TOP_BAR, ...bar(v, "a")],
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.fast);
 			await complete(page);
@@ -623,7 +623,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "player-error",
 		area: "player",
-		expect: () => [...PLAYER_TOP, t("a", /^Download Broken\.Video/)],
+		expect: () => [...TOP_BAR, t("a", /^Download Broken\.Video/)],
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.broken);
 			await page.getByText("This video can't be played here").waitFor({ timeout: 90_000 });
@@ -634,7 +634,7 @@ export const STATES: LayoutState[] = [
 		name: "download-tooltip",
 		area: "player",
 		overlay: true,
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "link")],
+		expect: (v) => [...TOP_BAR, ...bar(v, "link")],
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.paced);
 			await region(page).locator('.control[aria-label^="Download "][aria-disabled="true"]').waitFor({ timeout: 30_000 });
@@ -675,7 +675,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "player-subtitled",
 		area: "player",
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "a"), ...(v === "desktop" ? [t("button", /^Subtitles \(/)] : [])],
+		expect: (v) => [...TOP_BAR, ...bar(v, "a"), ...(v === "desktop" ? [t("button", /^Subtitles \(/)] : [])],
 		enter: async (page, env) => {
 			await subtitled(page, env);
 		},
@@ -717,7 +717,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "player-no-decoder",
 		area: "player",
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "a"), ...(v === "desktop" ? [t("button", "Audio track")] : [])],
+		expect: (v) => [...TOP_BAR, ...bar(v, "a"), ...(v === "desktop" ? [t("button", "Audio track")] : [])],
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.noSound);
 			await complete(page);
@@ -751,14 +751,14 @@ export const STATES: LayoutState[] = [
 	{
 		name: "cast-available",
 		area: "cast",
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "a"), t("button", "Cast to a device")],
+		expect: (v) => [...TOP_BAR, ...bar(v, "a"), t("button", "Cast to a device")],
 		enter: (page, env) => cast(page, env, "available"),
 		refresh: showControls,
 	},
 	{
 		name: "cast-connecting",
 		area: "cast",
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "a"), t("button", /^Connecting to .*: cast menu$/)],
+		expect: (v) => [...TOP_BAR, ...bar(v, "a"), t("button", /^Connecting to .*: cast menu$/)],
 		enter: (page, env) => cast(page, env, "connecting"),
 		refresh: showControls,
 	},
@@ -776,14 +776,14 @@ export const STATES: LayoutState[] = [
 	{
 		name: "cast-playing",
 		area: "cast",
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "a"), t("button", /^Playing on .*: cast menu$/)],
+		expect: (v) => [...TOP_BAR, ...bar(v, "a"), t("button", /^Playing on .*: cast menu$/)],
 		enter: (page, env) => cast(page, env, "playing"),
 		refresh: showControls,
 	},
 	{
 		name: "cast-failure",
 		area: "cast",
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "a")],
+		expect: (v) => [...TOP_BAR, ...bar(v, "a")],
 		enter: (page, env) => cast(page, env, "failed"),
 		refresh: showControls,
 	},
@@ -791,7 +791,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "long-names-file-select",
 		area: "select",
-		expect: () => [...PLAYER_TOP, t("button", /^Season 01 - The Extended/), t("button", /^The\.Extraordinarily\.Long/)],
+		expect: () => [...TOP_BAR, t("button", /^Season 01 - The Extended/), t("button", /^The\.Extraordinarily\.Long/)],
 		enter: async (page, env) => {
 			await open(page, env, { magnet: env.fixtures.magnets.longShow });
 			await page.getByRole("button", { name: /^The\.Extraordinarily\.Long/ }).first().waitFor({ timeout: 60_000 });
@@ -800,7 +800,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "long-names-player",
 		area: "player",
-		expect: () => [...PLAYER_TOP, t("button", /^Other videos/), t("a", /^Download The\.Extraordinarily\.Long/)],
+		expect: () => [...TOP_BAR, t("button", /^Other videos/), t("a", /^Download The\.Extraordinarily\.Long/)],
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.longShow, 0);
 			await page.getByText("This video can't be played here").waitFor({ timeout: 90_000 });
@@ -817,7 +817,7 @@ export const STATES: LayoutState[] = [
 	{
 		name: "long-names-cast",
 		area: "cast",
-		expect: (v) => [...PLAYER_TOP, ...bar(v, "a"), t("button", /^Playing on .*: cast menu$/)],
+		expect: (v) => [...TOP_BAR, ...bar(v, "a"), t("button", /^Playing on .*: cast menu$/)],
 		enter: (page, env) => cast(page, env, "playing", env.fixtures.magnets.longClip, LONG_DEVICE),
 		refresh: showControls,
 	},
@@ -855,7 +855,7 @@ export const STATES: LayoutState[] = [
 		enter: async (page, env) => {
 			await video(page, env, env.fixtures.magnets.fast);
 			await complete(page);
-			await page.getByRole("button", { name: "Home" }).click();
+			await page.getByRole("link", { name: "Home" }).click();
 			await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 30_000 });
 			await menu(page, page.getByRole("button", { name: "Diagnostics" }));
 			await page.getByText(/[1-9]\d* visits? recorded/).waitFor({ timeout: 10_000 });

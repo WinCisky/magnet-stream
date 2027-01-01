@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount, untrack } from "svelte";
-	import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import SearchIcon from "@lucide/svelte/icons/search";
 	import { Button } from "$lib/components/ui/button/index.js";
@@ -35,12 +34,10 @@
 		tab,
 		onTab,
 		onOpen,
-		onBack,
 	}: {
 		tab: LibraryTab;
 		onTab: (tab: LibraryTab) => void;
 		onOpen: (magnet: string, index: number | null, from: LibraryTab) => void;
-		onBack: () => void;
 	} = $props();
 
 	let library: SavedLibrary | null = $state.raw(null);
@@ -216,14 +213,7 @@
 {/snippet}
 
 <PageShell>
-	{#snippet actions()}
-		<Button variant="outline" size="sm" onclick={onBack}>
-			<ArrowLeftIcon />
-			Back
-		</Button>
-	{/snippet}
-
-	<h1 class="text-lg font-medium">Library</h1>
+	<h1 class="sr-only">Library</h1>
 
 	<Tabs.Root value={tab} onValueChange={(v) => onTab(v === "history" ? "history" : "saved")} class="gap-4">
 		<Tabs.List bind:ref={tabsList}>

@@ -81,7 +81,7 @@ async function main(): Promise<void> {
 		await page.locator("p", { hasText: "recovered" }).first().waitFor({ timeout: 30_000 });
 		check(metadataRequests.length === 0, `${metadataRequests.length} /metadata requests after the reload`);
 
-		await page.getByRole("button", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 10_000 });
 		await page.waitForTimeout(5_500);
 		await page.getByRole("button", { name: "Diagnostics" }).click();

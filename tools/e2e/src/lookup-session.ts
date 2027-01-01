@@ -176,7 +176,7 @@ async function listed(page: Page, file: string): Promise<void> {
 }
 
 async function home(page: Page): Promise<void> {
-	await page.getByRole("button", { name: "Home" }).click();
+	await page.getByRole("link", { name: "Home" }).click();
 	await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 10_000 });
 }
 

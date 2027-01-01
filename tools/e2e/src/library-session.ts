@@ -36,7 +36,8 @@ async function main(): Promise<void> {
 		],
 	});
 	const clip = makeTorrent({ seed: 161, name: "clip.mkv", size: 1024 * 1024, pieceLength: 64 * 1024 });
-	const peers = await Promise.all([startFakePeer({ torrent: show }), startFakePeer({ torrent: clip })]);
+	const slow = makeTorrent({ seed: 162, name: "slow.mkv", size: 4 * 1024 * 1024, pieceLength: 64 * 1024 });
+	const peers = await Promise.all([startFakePeer({ torrent: show }), startFakePeer({ torrent: clip }), startFakePeer({ torrent: slow, blockGapMs: 250 })]);
 	const stub = await startPeersStub(peers.map((p) => p.addr));
 	const magnet = (ih: string, name: string) => `magnet:?xt=urn:btih:${ih}&dn=${name}`;
 	const showMagnet = magnet(show.infoHashHex, "show");
@@ -56,6 +57,11 @@ async function main(): Promise<void> {
 		const browser = await chromium.launch({ executablePath: chromiumPath, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
 		const page = await browser.newPage({ viewport: DEFAULT_VIEWPORT });
 		await page.addInitScript(() => globalThis.localStorage.setItem("mw-save-pieces", "on"));
+		let sockets = 0;
+		page.on("websocket", (ws) => {
+			sockets++;
+			ws.on("close", () => sockets--);
+		});
 		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
 
 		const tab = (name: "Saved" | "History") => page.getByRole("tab", { name, exact: true });
@@ -66,10 +72,10 @@ async function main(): Promise<void> {
 		const clipRow = page.getByRole("button", { name: /^clip\.mkv/ });
 		const search = page.getByRole("searchbox", { name: "Search the history" });
 
-		await page.getByRole("button", { name: "Library" }).waitFor({ timeout: 30_000 });
+		await page.getByRole("link", { name: "Library" }).waitFor({ timeout: 30_000 });
 		await shoot(page, "home");
 		await openLibrary(page);
-		check(params().get("library") === "saved", `the Library button opened ${page.url()}`);
+		check(params().get("library") === "saved", `the Library link opened ${page.url()}`);
 		check(await selected("Saved"), "the Saved tab isn't selected");
 		await page.getByText("Nothing saved yet. Turn on 'Save partial video chunks' in Preferences to keep what you watch.").waitFor({ timeout: 15_000 });
 		await shoot(page, "saved-empty");
@@ -80,15 +86,29 @@ async function main(): Promise<void> {
 		await page.getByText("Nothing here yet.").waitFor({ timeout: 10_000 });
 		check(!(await page.getByText("Incognito is on").isVisible()), "the incognito hint shows with Incognito off");
 		await shoot(page, "history-empty");
-		await page.getByRole("button", { name: "Back" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 
 		await paste(page, showMagnet);
 		await page.getByRole("button", { name: /ep1\.mkv/ }).first().click({ timeout: 60_000 });
 		await page.getByText("· complete", { exact: false }).waitFor({ timeout: 120_000 });
-		await page.getByRole("button", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		await paste(page, clipMagnet);
 		await page.getByText("· complete", { exact: false }).waitFor({ timeout: 120_000 });
-		await page.getByRole("button", { name: "Home" }).click();
+		const playing = await historyLength();
+		await page.getByRole("link", { name: "Library" }).click();
+		await page.getByRole("heading", { name: "Library" }).waitFor({ timeout: 10_000 });
+		check((await page.getByRole("link", { name: "Library" }).getAttribute("aria-current")) === "page", "the Library's link isn't marked as the current page");
+		await page.getByRole("link", { name: "Library" }).click();
+		check((await historyLength()) === playing + 1, "a click on Library in the Library added a history entry");
+		await page.getByRole("link", { name: "Home" }).click();
+		await page.locator('textarea[aria-label="Magnet link"]').fill("half a magnet");
+		await page.getByRole("link", { name: "Home" }).click();
+		check((await historyLength()) === playing + 2, "a click on Home at home added a history entry");
+		check((await page.locator('textarea[aria-label="Magnet link"]').inputValue()) === "", "a click on Home at home left the box filled");
+		const [inNewTab] = await Promise.all([page.context().waitForEvent("page", { timeout: 10_000 }), page.getByRole("link", { name: "Library" }).click({ modifiers: ["ControlOrMeta"] })]);
+		await inNewTab.getByRole("heading", { name: "Library" }).waitFor({ timeout: 30_000 });
+		await inNewTab.close();
+		check(!params().has("library"), "opening the Library in a new tab changed this one");
 		await plantSaved(page, PARTIAL, { name: "partial.mkv", pieceLength: 64 * 1024, pieces: 4, have: [0] });
 
 		await openLibrary(page);
@@ -128,7 +148,7 @@ async function main(): Promise<void> {
 		await showRow.click();
 		await waitUntil(async () => params().get("magnet") === showMagnet, 10_000, "the History row didn't open its magnet");
 		check(params().get("file") === "0", `the History row opened file ${params().get("file")}, not the last one`);
-		await page.getByRole("button", { name: "Home" }).waitFor({ timeout: 30_000 });
+		await page.getByTestId("progress-headline").waitFor({ timeout: 30_000 });
 		await page.getByText("ep1.mkv").first().waitFor({ timeout: 30_000 });
 		await page.goBack();
 		await waitUntil(async () => params().get("library") === "history", 10_000, "back didn't return to the History tab");
@@ -160,11 +180,11 @@ async function main(): Promise<void> {
 		await page.getByText("Nothing here yet.").waitFor({ timeout: 10_000 });
 
 		await page.evaluate(() => globalThis.localStorage.setItem("mw-incognito", "on"));
-		await page.getByRole("button", { name: "Back" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		await paste(page, clipMagnet);
 		await page.getByText("· complete", { exact: false }).waitFor({ timeout: 120_000 });
 		await page.waitForTimeout(1_000);
-		await page.getByRole("button", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		await openLibrary(page);
 		await tab("History").click();
 		await page.getByText("Nothing here yet. Incognito is on: nothing is being added.").waitFor({ timeout: 10_000 });
@@ -193,10 +213,20 @@ async function main(): Promise<void> {
 		await waitUntil(async () => params().get("library") === "history", 10_000, "forward didn't return to the Library");
 		await waitUntil(() => selected("History"), 10_000, "forward returned to the Library on another tab");
 
+		// Left for the Library while it downloads, the player's torrent has no connection any more.
+		await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+		await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 30_000 });
+		await paste(page, magnet(slow.infoHashHex, "slow.mkv"));
+		await page.getByTestId("progress-headline").filter({ hasText: /(?<!\d)[1-9]\d?\.\d/ }).waitFor({ timeout: 60_000 });
+		check(sockets >= 1, "the player has no connection while it downloads");
+		await page.getByRole("link", { name: "Library" }).click();
+		await page.getByRole("heading", { name: "Library" }).waitFor({ timeout: 10_000 });
+		await waitUntil(async () => sockets === 0, 10_000, `the player's session is still open in the Library (${sockets} sockets)`);
+
 		await browser.close();
 		console.log(
 			"library: History records a lookup, not in Incognito; search by name and info-hash; open at the last file; remove (no double-click delete, one confirmation armed at a time, focus kept) and clear; " +
-				"Complete only hides a partial video; ?saved and ?library= pick the tab; tab switches replace the URL, back/forward work" +
+				"the Library from the player closes its session; Home and Library add no entry for the page shown, and open in a new tab; Complete only hides a partial video; ?saved and ?library= pick the tab; tab switches replace the URL, back/forward work" +
 				(SHOTS ? `; screenshots in ${SHOTS}` : ""),
 		);
 	} finally {
@@ -209,7 +239,7 @@ async function main(): Promise<void> {
 }
 
 async function openLibrary(page: Page): Promise<void> {
-	const button = page.getByRole("button", { name: "Library" });
+	const button = page.getByRole("link", { name: "Library" });
 	await button.waitFor({ timeout: 30_000 });
 	const by = Date.now() + 30_000;
 	while (Date.now() < by) {

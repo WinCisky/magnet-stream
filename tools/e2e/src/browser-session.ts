@@ -133,7 +133,7 @@ async function main(): Promise<void> {
 		check((await downloadControl.getAttribute("aria-disabled")) === null, "the download control in the error overlay is still aria-disabled with the file complete");
 		check(/^\/stream\/[0-9a-f]{40}\/0\?download=1$/.test((await downloadControl.getAttribute("href")) ?? ""), `the download control's target: ${await downloadControl.getAttribute("href")}`);
 		check((await page.getByRole("button", { name: "Search another magnet" }).count()) === 0, "the player page still has the search button");
-		await page.getByRole("button", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		await page.getByRole("button", { name: "Diagnostics" }).click();
 		const shown = page.getByTestId("phase-metrics");
 		await shown.waitFor({ timeout: 10_000 });
@@ -188,7 +188,7 @@ async function main(): Promise<void> {
 		check(saved.bits === torrent.pieceCount, `OPFS map has ${saved.bits} of ${torrent.pieceCount} pieces`);
 		check(!saved.ephemeral, "the video opened with 'Save partial video chunks' on is recorded as ephemeral");
 		await page.reload({ waitUntil: "domcontentloaded" });
-		await page.getByRole("button", { name: "Library" }).click();
+		await page.getByRole("link", { name: "Library" }).click();
 		const entry = page.getByRole("button", { name: /clip\.mkv/ }).first();
 		await entry.waitFor({ timeout: 15_000 });
 		check((await opfs()).bits === torrent.pieceCount, "pieces gone after a reload");
@@ -242,11 +242,11 @@ async function main(): Promise<void> {
 		check((await opfs(tab)).bits === torrent.pieceCount, "the second tab's start sweep deleted the video open in the first");
 		await tab.getByText("Nothing saved yet. Turn on 'Save partial video chunks' in Preferences to keep what you watch.").waitFor({ timeout: 15_000 });
 		await tab.close();
-		await page.getByRole("button", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		const closedBy = Date.now() + 15_000;
 		while ((await opfs()).names.length > 0 && Date.now() < closedBy) await page.waitForTimeout(200);
 		check((await opfs()).names.length === 0, `OPFS files left after closing the video with saving off: ${(await opfs()).names.join(" ")}`);
-		await page.getByRole("button", { name: "Library" }).click();
+		await page.getByRole("link", { name: "Library" }).click();
 		await page.getByText("Nothing saved yet").waitFor({ timeout: 10_000 });
 		await browser.close();
 

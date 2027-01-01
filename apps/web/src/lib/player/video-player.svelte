@@ -727,7 +727,7 @@
 										max={1}
 										step={0.05}
 										variant="player"
-										class={["w-20", remote && "opacity-50"]}
+										class="w-20"
 										data-testid="volume"
 									/>
 								{/snippet}

@@ -1,7 +1,4 @@
 <script lang="ts">
-	import LibraryIcon from "@lucide/svelte/icons/library";
-	import { Button } from "$lib/components/ui/button/index.js";
-	import DiagnosticsMenu from "./diagnostics-menu.svelte";
 	import MagnetForm from "./magnet-form.svelte";
 	import PageShell from "./page-shell.svelte";
 	import type { LookupProgress } from "$lib/torrent/lookup-wait";
@@ -15,7 +12,6 @@
 		onSubmit,
 		onRetry = undefined,
 		onFile = undefined,
-		onShowLibrary,
 		onShowPlugins,
 	}: {
 		value: string;
@@ -26,20 +22,11 @@
 		onSubmit: () => void;
 		onRetry?: () => void;
 		onFile?: (file: File) => void;
-		onShowLibrary: () => void;
 		onShowPlugins: () => void;
 	} = $props();
 </script>
 
 <PageShell mainClass="justify-center">
-	{#snippet actions()}
-		<Button variant="outline" size="sm-collapse" onclick={onShowLibrary} aria-label="Library">
-			<LibraryIcon />
-			<span class="max-sm:sr-only">Library</span>
-		</Button>
-		<DiagnosticsMenu />
-	{/snippet}
-
 	<div class="mx-auto flex w-full max-w-2xl flex-col gap-6 pb-[12dvh]">
 		<h1 class="flex items-center justify-center gap-3 text-2xl font-medium tracking-tight sm:text-3xl">
 			<img src={`${import.meta.env.BASE_URL.replace(/\/?$/, "/")}favicon.svg`} alt="" class="size-8 shrink-0 sm:size-9" />

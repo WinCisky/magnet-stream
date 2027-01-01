@@ -75,7 +75,7 @@ async function main(): Promise<void> {
 		check(other.length === 0, `WebSockets to other hosts: ${other.join(" ")}`);
 		check(sockets.some((u) => new URL(u).host === trackerHost), "no WebSocket to the tracker");
 
-		await page.getByRole("button", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		await page.locator('textarea[aria-label="Magnet link"]').waitFor({ timeout: 10_000 });
 		await page.waitForTimeout(5_500);
 		await page.getByRole("button", { name: "Diagnostics" }).click();

@@ -60,7 +60,7 @@ describe("ui primitives", () => {
 	});
 
 	it("32 px buttons and toggles reach 44 px on touch through a ::after hit area (design §7)", () => {
-		for (const size of ["sm", "icon-sm", "sm-collapse"] as const) {
+		for (const size of ["sm", "icon-sm"] as const) {
 			const cls = buttonVariants({ size });
 			expect(cls).toContain("relative");
 			expect(cls).toContain("pointer-coarse:after:-inset-1.75");

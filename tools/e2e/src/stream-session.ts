@@ -86,6 +86,7 @@ async function main(): Promise<void> {
 		await box.waitFor({ timeout: 30_000 });
 		await box.click();
 		await page.keyboard.insertText(torrent.magnet);
+		await page.evaluate(watchLine, DESKTOP.width);
 		await page.locator('button[aria-label="Search"]').click();
 		const openedAt = Date.now();
 		await page.locator('[data-testid="progress-block"] [aria-label^="Piece map"]').waitFor({ state: "attached", timeout: 60_000 });
@@ -160,6 +161,12 @@ async function main(): Promise<void> {
 		check(polled.length >= 20, `only ${polled.length} height samples of the progress block from the first snapshot to complete`);
 		const spread = Math.max(...polled) - Math.min(...polled);
 		check(spread <= 0.5, `the progress block's height changed at ${DESKTOP.width}x${DESKTOP.height}: ${Math.min(...polled)} to ${Math.max(...polled)} px over ${polled.length} samples`);
+		await page.waitForFunction(() => (globalThis as unknown as { __line: LineSample[] }).__line.some((l) => l.percent === "100.0"), undefined, { timeout: 5_000 });
+		const line = await page.evaluate(() => (globalThis as unknown as { __line: LineSample[] }).__line);
+		check(new Set(line.map((l) => l.percent.length)).size >= 3, `the percent was seen only as ${line.map((l) => l.percent).join(" ")}`);
+		check(line.every((l) => Math.abs(l.percentLeft) <= 0.5), `the percent left the video's left edge: ${JSON.stringify(line.filter((l) => Math.abs(l.percentLeft) > 0.5))}`);
+		const speedLefts = line.map((l) => l.speedLeft);
+		check(Math.max(...speedLefts) - Math.min(...speedLefts) <= 0.5, `the speed moved as the percent grew: ${JSON.stringify(line)}`);
 		mobile.push({ when: "complete", height: await blockHeightAt(page, MOBILE) });
 		check(mobile.every((h) => h.height > 0 && Math.abs(h.height - mobile[0].height) <= 0.5), `the progress block's height changed at ${MOBILE.width}x${MOBILE.height}: ${mobile.map((h) => `${h.when} ${h.height}`).join(", ")}`);
 		const tag = page.locator('[data-testid="progress-block"] [data-testid="progress-headline"] [data-testid="speed-tag"]');
@@ -283,6 +290,46 @@ function watchTag(): void {
 	};
 	new w.MutationObserver(record).observe(w.document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-state", "data-level", "data-ratio", "data-escalation"] });
 	record();
+}
+
+type LineSample = { percent: string; percentLeft: number; speedLeft: number };
+
+/** Keeps, for each width the percent takes ("—", "0.0", "10.0", "100.0"), where it and the speed start, from the video's left edge. */
+function watchLine(viewportWidth: number): void {
+	type Box = { left: number };
+	type Node = { textContent: string | null };
+	type El = Node & { getBoundingClientRect(): Box; querySelector(s: string): El | null };
+	const w = globalThis as unknown as {
+		__line: LineSample[];
+		innerWidth: number;
+		document: {
+			querySelector(s: string): El | null;
+			createTreeWalker(root: El, show: number): { nextNode(): Node | null };
+			createRange(): { setStart(n: Node, at: number): void; setEnd(n: Node, at: number): void; getBoundingClientRect(): Box };
+		};
+		requestAnimationFrame(f: () => void): void;
+	};
+	w.__line = [];
+	const sample = () => {
+		w.requestAnimationFrame(sample);
+		const text = w.document.querySelector('[data-testid="progress-headline"] p');
+		const speed = text?.querySelector('[data-testid="speed-tag"]');
+		const frame = w.document.querySelector(".aspect-video");
+		if (!text || !speed || !frame || w.innerWidth !== viewportWidth) return;
+		const nodes = w.document.createTreeWalker(text, 4);
+		let first = nodes.nextNode();
+		while (first && !/\S/.test(first.textContent ?? "")) first = nodes.nextNode();
+		const percent = /[\d.]+|—/.exec(first?.textContent ?? "");
+		if (!first || !percent) return;
+		const range = w.document.createRange();
+		range.setStart(first, percent.index);
+		range.setEnd(first, percent.index + percent[0].length);
+		const edge = frame.getBoundingClientRect().left;
+		const now = { percent: percent[0], percentLeft: range.getBoundingClientRect().left - edge, speedLeft: speed.getBoundingClientRect().left - edge };
+		const same = w.__line.some((l) => l.percent.length === now.percent.length && l.percentLeft === now.percentLeft && l.speedLeft === now.speedLeft);
+		if (!same) w.__line.push(now);
+	};
+	sample();
 }
 
 async function tagLog(page: Page): Promise<TagSample[]> {

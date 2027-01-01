@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount, tick } from "svelte";
-	import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
 	import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
 	import { mergeProps } from "bits-ui";
 	import { Button } from "$lib/components/ui/button/index.js";
@@ -16,8 +15,6 @@
 	import FileName from "./file-name.svelte";
 	import ListRow, { LIST_CLASS } from "./list-row.svelte";
 	import PageShell from "./page-shell.svelte";
-
-	let { onBack }: { onBack: () => void } = $props();
 
 	let address = $state("");
 	let field: HTMLInputElement | null = $state(null);
@@ -99,13 +96,6 @@
 {/snippet}
 
 <PageShell>
-	{#snippet actions()}
-		<Button variant="outline" size="sm" onclick={onBack}>
-			<ArrowLeftIcon />
-			Back
-		</Button>
-	{/snippet}
-
 	<h1 class="text-lg font-medium">Search plugins</h1>
 	<p class="text-muted-foreground text-sm">Plugins are made and hosted by others. A plugin that is on sees what you search for and your IP address.</p>
 

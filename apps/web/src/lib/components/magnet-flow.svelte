@@ -20,6 +20,7 @@
 	import LibraryStep from "./library-step.svelte";
 	import PluginsStep from "./plugins-step.svelte";
 	import ResultsStep from "./results-step.svelte";
+	import TopBar from "./top-bar.svelte";
 
 	let step = $state<"input" | "results" | "select" | "view" | "library" | "plugins">("input");
 	let libraryTab = $state<LibraryTab>("saved");
@@ -61,6 +62,22 @@
 
 	function navigate(route: Route) {
 		updateUrl(route, "push");
+		syncFromUrl();
+	}
+
+	/** Home and Library, in the bar of every page. The page already shown is no new entry, and home starts afresh. */
+	function navigateTo(page: "home" | "library") {
+		const route: Route = page === "home" ? { page } : { page, tab: "saved" };
+		const shown = step === page || routeUrl(route, window.location.href) === window.location.href;
+		if (page === "library") {
+			if (!shown) diagnostics.count("library_opened");
+			// Left for the Library, the player's torrent is closed, as it is for home: nothing stays connected.
+			if (opened) {
+				lookup.close();
+				opened = null;
+			}
+		}
+		updateUrl(route, shown ? "replace" : "push");
 		syncFromUrl();
 	}
 
@@ -267,68 +284,64 @@
 
 <ModeWatcher />
 
-{#if step === "library"}
-	<LibraryStep
-		tab={libraryTab}
-		onTab={(tab) => {
-			// A tab switch replaces the entry: back leaves the Library.
-			libraryTab = tab;
-			updateUrl({ page: "library", tab }, "replace");
-		}}
-		onOpen={(magnet, file, from) => {
-			diagnostics.count(from === "history" ? "history_entry_opened" : "saved_video_opened");
-			navigate(file === null ? { page: "magnet", magnet } : { page: "magnet", magnet, file });
-		}}
-		onBack={() => navigate({ page: "home" })}
-	/>
-{:else if step === "plugins"}
-	<PluginsStep onBack={() => navigate({ page: "home" })} />
-{:else if step === "results" && results}
-	<ResultsStep
-		search={results}
-		{picked}
-		progress={lookupState.progress}
-		onSearch={submit}
-		onPick={(row) => void pick(row)}
-		onSort={(order) => kept.setOrder(order)}
-		onFilter={(filter) => kept.setFilter(filter)}
-		onMore={() => kept.showMore()}
-		onRetry={() => kept.retry()}
-		onHome={() => navigate({ page: "home" })}
-	/>
-{:else if step === "select" && opened}
-	<FileSelectStep name={opened.metadata.name} infoHash={opened.metadata.info_hash} files={opened.videos} onSelect={handleSelect} onHome={() => navigate({ page: "home" })} />
-{:else if step === "view" && opened && selectedFile && selectedFileIndex != null}
-	{#key `${opened.magnet}#${selectedFileIndex}`}
-		<FileViewStep
-			file={selectedFile}
-			fileIndex={selectedFileIndex}
-			files={opened.videos}
-			allFiles={opened.metadata.files}
-			torrentName={opened.metadata.name}
-			magnet={opened.magnet}
-			infoHash={opened.metadata.info_hash}
-			session={opened.session}
-			knownMeta={opened.meta}
-			seeders={opened.seeders}
-			onSelect={handleSelect}
-			onHome={() => navigate({ page: "home" })}
+<div class="flex min-h-dvh flex-col">
+	<TopBar current={step === "library" ? "library" : step === "input" ? "home" : null} onNavigate={navigateTo} />
+	{#if step === "library"}
+		<LibraryStep
+			tab={libraryTab}
+			onTab={(tab) => {
+				// A tab switch replaces the entry: back leaves the Library.
+				libraryTab = tab;
+				updateUrl({ page: "library", tab }, "replace");
+			}}
+			onOpen={(magnet, file, from) => {
+				diagnostics.count(from === "history" ? "history_entry_opened" : "saved_video_opened");
+				navigate(file === null ? { page: "magnet", magnet } : { page: "magnet", magnet, file });
+			}}
 		/>
-	{/key}
-{:else}
-	<MagnetInputStep
-		bind:value={inputValue}
-		verifying={lookupState.looking}
-		{error}
-		progress={lookupState.progress}
-		pluginsOn={plugins?.length ?? null}
-		onSubmit={() => (error = submit(inputValue))}
-		onRetry={failedHere && (searching || lookupState.failed) ? handleRetry : undefined}
-		onFile={(file) => void handleFile(file)}
-		onShowLibrary={() => {
-			diagnostics.count("library_opened");
-			navigate({ page: "library", tab: "saved" });
-		}}
-		onShowPlugins={() => navigate({ page: "plugins" })}
-	/>
-{/if}
+	{:else if step === "plugins"}
+		<PluginsStep />
+	{:else if step === "results" && results}
+		<ResultsStep
+			search={results}
+			{picked}
+			progress={lookupState.progress}
+			onSearch={submit}
+			onPick={(row) => void pick(row)}
+			onSort={(order) => kept.setOrder(order)}
+			onFilter={(filter) => kept.setFilter(filter)}
+			onMore={() => kept.showMore()}
+			onRetry={() => kept.retry()}
+		/>
+	{:else if step === "select" && opened}
+		<FileSelectStep name={opened.metadata.name} infoHash={opened.metadata.info_hash} files={opened.videos} onSelect={handleSelect} />
+	{:else if step === "view" && opened && selectedFile && selectedFileIndex != null}
+		{#key `${opened.magnet}#${selectedFileIndex}`}
+			<FileViewStep
+				file={selectedFile}
+				fileIndex={selectedFileIndex}
+				files={opened.videos}
+				allFiles={opened.metadata.files}
+				torrentName={opened.metadata.name}
+				magnet={opened.magnet}
+				infoHash={opened.metadata.info_hash}
+				session={opened.session}
+				knownMeta={opened.meta}
+				seeders={opened.seeders}
+				onSelect={handleSelect}
+			/>
+		{/key}
+	{:else}
+		<MagnetInputStep
+			bind:value={inputValue}
+			verifying={lookupState.looking}
+			{error}
+			progress={lookupState.progress}
+			pluginsOn={plugins?.length ?? null}
+			onSubmit={() => (error = submit(inputValue))}
+			onRetry={failedHere && (searching || lookupState.failed) ? handleRetry : undefined}
+			onFile={(file) => void handleFile(file)}
+			onShowPlugins={() => navigate({ page: "plugins" })}
+		/>
+	{/if}
+</div>

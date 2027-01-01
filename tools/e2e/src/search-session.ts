@@ -222,7 +222,7 @@ async function main(): Promise<void> {
 		await inPlayer(page);
 		await page.getByText("· complete", { exact: false }).waitFor({ timeout: 60_000 });
 		check(requests() === 0, `a magnet in search mode made ${requests()} requests to plugins: ${plugins.flatMap(asked).join(", ")}`);
-		await page.getByRole("button", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 
 		// A search: one request to each plugin, copies merged, one plugin that the browser won't let the page read.
 		const title = await page.title();
@@ -341,7 +341,7 @@ async function main(): Promise<void> {
 		check((await inRow(page).count()) === 1 && sockets.size >= 1, "the second row isn't the one that loads");
 		await row(page, "Tamarind by ref").click();
 		await waitUntil(async () => sockets.size === 0, `the session of the lookup given up is still open (${sockets.size} sockets)`);
-		await page.getByRole("button", { name: "Home" }).click();
+		await page.getByRole("link", { name: "Home" }).click();
 		await homeBox(page).waitFor({ timeout: 10_000 });
 		await page.waitForTimeout(2_500);
 		check((await homeBox(page).isVisible()) && !address(page).has("magnet") && sockets.size === 0, `a resolve left behind opened ${page.url()}`);

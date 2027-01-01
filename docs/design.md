@@ -43,10 +43,11 @@ features open, and lists the inconsistencies found so far.
   scroll, nothing clipped, nothing overlapping.
 - `sm` (640 px) is the only breakpoint for layout changes such as label
   to icon, or row to column. `md` only adds vertical room, as in the
-  `md:mt-3` under the top bar.
+  `md:mt-3` above the video.
 - The page width is `PAGE_WIDTH` from `page-shell.svelte`
-  (`mx-auto w-full max-w-5xl px-4`). Narrow content (the home prompt,
-  progress text) uses `max-w-2xl` or `max-w-3xl`, centred.
+  (`mx-auto w-full max-w-5xl px-4`). Narrow content (the home prompt)
+  uses `max-w-2xl`, centred. Only the top bar is as wide as the window
+  (§4.3).
 - The video is full content width, `aspect-video`. In fullscreen it fills
   the screen.
 
@@ -99,7 +100,7 @@ features open, and lists the inconsistencies found so far.
 
 | primitive | variants in use | rule |
 |---|---|---|
-| `Button` | `default` (the primary action, one per screen), `outline` (top bar, secondary actions), `ghost` (row actions, inline actions), `destructive` (the confirm step of a delete only) | Sizes: `sm` with a label, `icon-sm` icon-only, `sm-collapse` (a labelled top-bar button that is `sm` from `sm` up and `icon-sm` below it, its label in `max-sm:sr-only`). Nothing else outside the player. It keeps an `aria-label`. |
+| `Button` | `default` (the primary action, one per screen), `outline` (secondary actions), `ghost` (top bar, row actions, inline actions), `destructive` (the confirm step of a delete only) | Sizes: `sm` with a label, `icon-sm` icon-only, with an `aria-label`. Nothing else outside the player. |
 | `Input` / `Textarea` | default | Search and filter fields use `Input` with a leading search icon; the plugin address field (§5.7) has none. A field that needs a button has it on its right, `gap-2`, on the same line at every width. 44 px tall on touch (`pointer: coarse`), 36 px otherwise. |
 | `Switch` (new) | default | Every on/off preference or filter: preferences menu, "Complete only", a search plugin. There are no bare checkboxes. |
 | `Slider` (new) | `default` (the speed, in menus), `player` (volume, on the player's control bar: the seek bar's white on `white/20`, a 12 px white thumb) | The playback speed and volume. |
@@ -113,7 +114,8 @@ features open, and lists the inconsistencies found so far.
 
 | composite | used by | anatomy |
 |---|---|---|
-| `PageShell` (TopBar) | every page | Left: navigation (Home `outline icon-sm`, or Back `outline sm` with label) and page actions. Right: page-level tools, then the theme toggle. Height 32 px. |
+| `TopBar` | once, above every page (`magnet-flow.svelte`) | Left: Home and Library, words only. Right: Diagnostics and the theme, icons only. §4.3. |
+| `PageShell` | every page | The page's content, at `PAGE_WIDTH`, under the top bar. |
 | `ListRow` (new) | Saved, History, file tree, "Other videos", search results, search plugins (added, and found at an address) | One clickable area (`hover:bg-accent rounded-md px-2 py-1.5`): line 1 is the name (`text-sm font-medium`, `FileName` truncation) with an optional badge right-aligned (at every width: a long name wraps beside the badge, the badge never takes a line of its own); line 2 is the meta (`text-xs text-muted-foreground tabular-nums`). Trailing actions are `ghost icon-sm` (on the plugins page also a `Switch`, or an `outline sm` "Add", §5.7), vertically centred, in a fixed-width slot so rows align. The list is `divide-y rounded-md border`. |
 | `ConfirmDelete` (new, out of `saved-step`) | Saved row, "Delete all", History row, "Clear history", search plugin row | Trash `ghost icon-sm` (in toolbars `ghost sm` with its label), then on click a `destructive sm` confirm for 4 s ("Delete" in rows; in toolbars it repeats the action: "Delete all", "Clear history"), then a spinner while working. Same timings everywhere; one confirm armed per page; a click within 400 ms of arming is ignored. |
 | `StatusLine` | lookup progress, errors, player status, a search's progress and its failed plugins | One line of `text-xs` or `text-sm`: muted for progress, `text-destructive` for errors, with an optional spinner `size-4` on the left. Inside the player frame: white 80 %. |
@@ -127,14 +129,27 @@ features open, and lists the inconsistencies found so far.
 
 - One component per kind of thing. A row of a list is a `ListRow`, a
   yes/no is a `Switch`, a status word is a `Badge`.
-- **Top bars:**
-  - every navigation button sits on the left: Home `outline icon-sm`, Back `outline sm` with label
-  - page tools sit on the right
-  - labelled top-bar buttons collapse to icons on mobile, the same way everywhere (`sm-collapse`); Back is the one exception: it keeps its label
-- **Titles:** pages without a player (Library, file select, search
-  results, search plugins) have a
-  left-aligned `text-lg` title. The player page centres the file name under
-  the video. Home has the headline.
+- **Top bar:** one, the same on every page and at every width. A page adds
+  nothing to it: its own actions are in its content.
+  - As wide as the window, 56 px tall, with margins of 16 px (24 px from
+    `sm` up). The words and the icons sit on the margins, not their hover
+    boxes. No border and no background. It scrolls away with the page.
+  - Left: Home and Library, links (`ghost sm`) without an icon. The link of
+    the page shown is in `--foreground`, with `aria-current="page"`; a link
+    to another page is muted. Search results, file select, player and search
+    plugins have no link of their own.
+  - Right: Diagnostics (lucide `activity`), then the theme (lucide
+    `contrast`), both `ghost icon-sm`. Their menus are aligned to the right
+    (`align="end"`).
+  - A plain click on a link changes page in place. Any other is the
+    browser's, such as a new tab. A click on the page shown adds no history
+    entry; on Home it also gives up a lookup and empties the box.
+  - Library from the player closes the torrent, as Home does.
+  - There is no Back button: Home and the browser's own do it.
+- **Titles:** file select, search results and search plugins have a
+  left-aligned `text-lg` title. The Library's is `sr-only`: the top bar
+  already says where you are. On the player page the file name is under
+  the video, on its left edge. Home has the headline.
 - **Destructive actions** always use `ConfirmDelete`.
 - **Loading** always uses `LoaderCircle animate-spin size-4` plus a
   muted word ending in "…".
@@ -146,7 +161,7 @@ features open, and lists the inconsistencies found so far.
 ```
 Mobile (375)                         Desktop (1920, content max 1024)
 +-------------------------------+    +----------------------------------------------+
-|[Library] [Diag]          [o]  |    |[Library] [Diagnostics]                   [o] |
+|Home  Library          (~) (%) |    |Home  Library                         (~) (%) |
 |                               |    |                                              |
 |   * What do you want to       |    |        * What do you want to watch?          |
 |     watch?                    |    |  +----------------------------------------+  |
@@ -158,10 +173,8 @@ Mobile (375)                         Desktop (1920, content max 1024)
 +-------------------------------+    +----------------------------------------------+
 ```
 
-- **Top bar:**
-  - "Library" (`outline sm`, icon plus label; icon only on mobile), then Diagnostics.
-  - The theme toggle sits on the right.
-  - The "Share with peers" toggle is gone from the top bar.
+In the drawings `(~)` is Diagnostics and `(%)` the theme (§4.3).
+
 - **Preferences:** a `ghost sm` button with a settings icon, the label
   "Preferences" and a chevron. It sits directly under the prompt,
   left-aligned with it. It opens a `DropdownMenu` (`align="start"`,
@@ -188,7 +201,7 @@ Mobile (375)                         Desktop (1920, content max 1024)
 ```
 Mobile (375), search mode            Desktop (1920), search mode
 +-------------------------------+    +----------------------------------------------+
-|[Library] [Diag]          [o]  |    |[Library] [Diagnostics]                   [o] |
+|Home  Library          (~) (%) |    |Home  Library                         (~) (%) |
 |                               |    |                                              |
 |   * What do you want to       |    |        * What do you want to watch?          |
 |     watch?                    |    |  +----------------------------------------+  |
@@ -241,8 +254,7 @@ Mobile (375), search mode            Desktop (1920), search mode
 ```
 Mobile                                 Desktop
 +-------------------------------+      +--------------------------------------------+
-|[<- Back]                 [o]  |      |[<- Back]                               [o] |
-| Library                       |      | Library                                    |
+|Home  Library          (~) (%) |      |Home  Library                       (~) (%) |
 | [ Saved | History ]           |      | [ Saved | History ]                        |
 | 3 videos . 4.2 GB . 1 partial |      | 3 videos . 4.2 GB . 1 partial              |
 | (o) Complete only  [Delete..] |      |          (o) Complete only   [x Delete all]|
@@ -253,7 +265,8 @@ Mobile                                 Desktop
 +-------------------------------+      +--------------------------------------------+
 ```
 
-- Title "Library", then `Tabs`, then a toolbar row, then the list.
+- `Tabs`, then a toolbar row, then the list. The title "Library" is for
+  screen readers only (§4.3).
 - **Saved toolbar:**
   - on the left, the summary (`text-xs muted`)
   - on the right, the "Complete only" `Switch` with its label, then "Delete all" (`ConfirmDelete`)
@@ -276,7 +289,6 @@ Mobile                                 Desktop
 
 ### 5.3 File select
 
-- The top bar holds Home only.
 - The left-aligned `text-lg` title is the torrent name, with the subtitle
   "N videos · pick one".
 - Below it, the file tree, made of `ListRow`s with the folder rows' tree
@@ -287,35 +299,38 @@ Mobile                                 Desktop
 ```
 Mobile                                  Desktop
 +-------------------------------+       +----------------------------------------------+
-|[H] [= 12]                [o]  |       |[H] [= Other videos 12]                   [o] |
+|Home  Library          (~) (%) |       |Home  Library                         (~) (%) |
 |+-----------------------------+|       |+--------------------------------------------+|
 ||           VIDEO             ||       ||                  VIDEO                     ||
 ||> 0:12/45:00    [C][v][*][F] ||       ||> << >> vol- 0:12/45:00 [C][v][S][A][*][F]  ||
 |+-----------------------------+|       |+--------------------------------------------+|
-|        Show / Season 1        |       |               Show / Season 1                |
-|        Episode 01.mkv         |       |               Episode 01.mkv                 |
-|  42.3 % recovered  * 2.1 MB/s |       |        42.3 % recovered  * 2.1 MB/s          |
-|  [piece map]                  |       |  [piece map]                                 |
-|  legend                       |       |  legend                                      |
-|  296 / 702 . 0.6 of 1.4 GB    |       |  296 / 702 pieces of 2 MB . 0.6 of 1.4 GB    |
-|  peers . details              |       |  peers . playback window . requests          |
+|Show / Season 1                |       |Show / Season 1                               |
+|Episode 01.mkv                 |       |Episode 01.mkv                                |
+|42.3 % recovered  * 2.1 MB/s   |       |42.3 % recovered * 2.1 MB/s [Other videos 12] |
+|[Other videos 12]              |       |[piece map]                                   |
+|[piece map]                    |       |legend                                        |
+|legend                         |       |296 / 702 pieces of 2 MB . 0.6 of 1.4 GB      |
+|296 / 702 . 0.6 of 1.4 GB      |       |peers . playback window . requests            |
+|peers . details                |       |                                              |
 +-------------------------------+       +----------------------------------------------+
 Controls: C cast, v download, S subtitles, A audio, * settings, F fullscreen.
 ```
 
-- **Top bar:**
-  - left: Home and "Other videos" (the count only on mobile)
-  - right: the theme toggle only
-  - the search button is gone, and so is the top-bar download: download lives in the player (§6)
 - **Order:** the video first (under the top bar), then the title block,
   then the progress block.
-- **Title block:** under the video, centred. Folders in `text-sm muted`
+- Everything under the video starts on its left edge and has its width.
+- **Title block:** under the video. Folders in `text-sm muted`
   (only when the file is in a folder), the file name in `text-lg
   font-medium`. The size and piece count are in the progress block only.
-- **Progress block** (`max-w-3xl`, centred, fixed height):
-  1. "NN.N % recovered" (the percent always has one decimal, in a
-     fixed-width box sized for "100.0", right-aligned), with the **speed
-     tag** on the same line to the right, at every width.
+- **Progress block** (fixed height):
+  1. "NN.N % recovered" (the percent always has one decimal), with the
+     **speed tag** on the same line to the right, at every width. The
+     percent starts on the left edge. The room it lacks of "100.0" is kept
+     after "recovered", so from 0.0 to 100.0 the tag and the button don't
+     move, and "% recovered" only does at 10 % and at 100 %, by a digit.
+     With more videos in the torrent, **"Other videos"** (`outline sm`,
+     icon, label and count) follows the tag, `gap-x-4`, or takes the line
+     below, on the left, where it doesn't fit (375 px).
   2. The piece map, then the legend.
   3. The details lines (`text-xs muted`), each always rendered:
      "verified / total pieces of P · X of Y · ETA m:ss" (every field
@@ -354,7 +369,7 @@ Controls: C cast, v download, S subtitles, A audio, * settings, F fullscreen.
 ```
 Mobile (375)                           Desktop (1920, content max 1024)
 +-------------------------------+      +--------------------------------------------+
-|[H]                       [o]  |      |[H]                                     [o] |
+|Home  Library          (~) (%) |      |Home  Library                       (~) (%) |
 | Search results                |      | Search results                             |
 | [s night of the liv…][Search] |      | [s night of the living dead      ] [Search]|
 | 84 results · 1 of 3 plugins   |      | 84 results · 1 of 3 plugins failed         |
@@ -383,20 +398,19 @@ cut: the page wraps, it doesn't clip.
 
 Top to bottom:
 
-1. **Top bar:** Home (`outline icon-sm`) only, as in file select.
-2. **Title** "Search results" (`h1`, `text-lg`).
-3. **Search field:** `Input` with the search icon, holding the term,
+1. **Title** "Search results" (`h1`, `text-lg`).
+2. **Search field:** `Input` with the search icon, holding the term,
    accessible name "Search for a video", and a `default sm` button
    "Search", the page's primary action. Enter does the same. A magnet
    pasted here opens on the home page, with its progress there. With the
    field empty the button is `aria-disabled`, with the tooltip "Type what to
    search for first". What can't be used gets the home page's sentence
    under the field (`text-sm text-destructive`), until the next key.
-4. **Toolbar:** the status line on the left, the filter and sort menus on
+3. **Toolbar:** the status line on the left, the filter and sort menus on
    the right. Below `sm` it wraps onto two lines, as the Library's does.
-5. **The list,** or an empty state.
-6. **"Show more" button,** only when there is more.
-7. **Failed plugins**, only when there are some. While there are no rows they
+4. **The list,** or an empty state.
+5. **"Show more" button,** only when there is more.
+6. **Failed plugins**, only when there are some. While there are no rows they
    are right under the toolbar, above the empty state.
 
 **Status line** (`text-xs` muted, `tabular-nums`, polite live region).
@@ -544,8 +558,8 @@ requests go on meanwhile. It ends with:
 **Keyboard and focus:** arriving from the home page, focus goes to the title
 (`tabindex="-1"`), so a phone doesn't open its keyboard and a screen reader
 says where it is. A search from this page's field leaves the focus in it,
-except on a touch screen, where it goes to the title too. Order: Home,
-theme, field, Search, Filter, Sort, rows, "Show more", Retry. Each row is one stop
+except on a touch screen, where it goes to the title too. Order: the
+top bar, field, Search, Filter, Sort, rows, "Show more", Retry. Each row is one stop
 (two when its Retry shows). A polite, `sr-only` live region repeats the
 picked row's status block, without the counts of peers, which change twice a
 second: the block is inside the row's button, where a live region isn't
@@ -556,7 +570,7 @@ reliable.
 ```
 Mobile (375)                           Desktop (1920, content max 1024)
 +-------------------------------+      +--------------------------------------------+
-|[<- Back]                 [o]  |      |[<- Back]                               [o] |
+|Home  Library          (~) (%) |      |Home  Library                       (~) (%) |
 | Search plugins                |      | Search plugins                             |
 | Plugins are made and hosted   |      | Plugins are made and hosted by others. A   |
 | by others. A plugin that is   |      | plugin that is on sees what you search for |
@@ -582,7 +596,6 @@ Mobile (375)                           Desktop (1920, content max 1024)
 +-------------------------------+      +--------------------------------------------+
 ```
 
-- **Top bar:** Back (`outline sm`), to the home page.
 - **Title** "Search plugins", then one `text-sm` muted sentence: "Plugins
   are made and hosted by others. A plugin that is on sees what you search
   for and your IP address." It is always there.
@@ -670,7 +683,7 @@ Its line is there only from the first Find on, and stays:
   description. No Retry button: Find is the retry. Typing clears the error.
 
 **Keyboard and focus:** the page doesn't take the focus when it opens (on a
-phone that would raise the keyboard). Order: Back, theme, field, Find,
+phone that would raise the keyboard). Order: the top bar, field, Find,
 Close, the rows found, the rows added. In a row: the name, then its actions.
 
 ### 5.8 What a plugin's failure reads

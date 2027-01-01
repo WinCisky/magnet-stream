@@ -25,7 +25,6 @@
 				"icon-xs": "size-6 rounded-[min(var(--radius-md),8px)] in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
 				"icon-sm": `size-8 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-md ${coarseHitArea}`,
 				"icon-lg": "size-10",
-				"sm-collapse": `h-8 gap-1 rounded-[min(var(--radius-md),10px)] px-2.5 in-data-[slot=button-group]:rounded-md has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 max-sm:w-8 max-sm:gap-0 max-sm:px-0 ${coarseHitArea}`,
 			},
 		},
 		defaultVariants: {
